@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 import db_persistence
+import time_utils
 
 
 def _dict_item_clo_points(it: Dict[str, Any], aligned_clos: List[str]) -> Dict[str, float]:
@@ -86,7 +87,9 @@ def compute_cqi_revisit_schedule(
       - Target Term: Next Academic Year under the same Semester
         (e.g. '1st Semester, A.Y. 2026-2027' -> '1st Semester, A.Y. 2027-2028').
     """
-    dt = submitted_dt or datetime.now()
+    dt = time_utils.parse_manila_dt(submitted_dt) if submitted_dt is not None else time_utils.now_manila()
+    if dt is None:
+        dt = time_utils.now_manila()
     revisit_date = (dt + timedelta(days=365)).strftime("%Y-%m-%d")
 
     raw = str(semester_ay or "").strip()
@@ -122,7 +125,7 @@ def evaluate_revisit_status(
         return "Closed/Verified"
 
     rev_date = str(plan_row.get("revisit_date") or "").strip()
-    today_str = datetime.now().strftime("%Y-%m-%d")
+    today_str = time_utils.now_str("%Y-%m-%d")
     if rev_date and today_str >= rev_date:
         return "Due for Re-Evaluation"
 
@@ -308,6 +311,16 @@ def collect_three_source_cqi_data(course_doc: Dict[str, Any]) -> Dict[str, Any]:
             if tot_items and pass_items == 0:
                 at_risk_students += 1
 
+    cdio_iga_gaps: List[Dict[str, Any]] = []
+    cdio_iga_summary: Dict[str, Any] = {}
+    try:
+        import cdio_iga_engine
+        cdio_rep = cdio_iga_engine.compute_course_cdio_iga_report(course_doc)
+        cdio_iga_gaps = cdio_rep.get("cqi_gap_feed") or []
+        cdio_iga_summary = cdio_rep.get("summary") or {}
+    except Exception:
+        pass
+
     return {
         "course_id": cid,
         "course_code": course_doc.get("course_code") or meta.get("course_code") or "",
@@ -322,6 +335,8 @@ def collect_three_source_cqi_data(course_doc: Dict[str, Any]) -> Dict[str, Any]:
         "unmet_clos": unmet_clos,
         "borderline_clos": borderline_clos,
         "exit_survey": survey_agg,
+        "cdio_iga_gaps": cdio_iga_gaps,
+        "cdio_iga_summary": cdio_iga_summary,
     }
 
 
@@ -345,6 +360,7 @@ def synthesize_cqi_plan(
     anchors = srv.get("cqi_anchors_summary") or {}
     challenging = srv.get("challenging_topics") or []
     comments = srv.get("comments") or []
+    cdio_iga_gaps = data.get("cdio_iga_gaps") or []
 
     # Build Strengths
     strong_clos = [c for c in clo_corr if c["direct_passed"] and not c["is_borderline"]]
@@ -372,12 +388,23 @@ def synthesize_cqi_plan(
         srv_str = f"{c['survey_avg_rating']:.2f}/5 ({c['survey_pct_equiv']}%)" if c["survey_avg_rating"] is not None else "No responses"
         status_tag = "UNMET" if (c["direct_attainment_pct"] is not None and not c["direct_passed"]) else ("BORDERLINE" if c["is_borderline"] else "MET")
         gap_lines.append(f"• {c['co_id']} [{status_tag}]: Direct MID-10 = {dir_str} (Target >= {c['cohort_target_pct']}%) | Indirect Exit Survey = {srv_str} — {c['correlation_note']}.")
+    for g in cdio_iga_gaps[:10]:
+        gap_lines.append(
+            f"• [{g['framework']} {g['code']}] {g['title']} (CLOs: {', '.join(g['aligned_clos']) or 'N/A'}): "
+            f"{g['attainment_rate_pct']}% vs {g['target_pct']}% target (Gap: {g['gap_pct']}%)."
+        )
 
     impr_lines = []
     if unmet:
         impr_lines.append("Priority unmet CLOs requiring curriculum intervention: " + ", ".join(f"{c['co_id']} ({c['direct_attainment_pct']}%)" for c in unmet) + ".")
     if borderline:
         impr_lines.append("Borderline/low-confidence CLOs needing reinforcement: " + ", ".join(c["co_id"] for c in borderline) + ".")
+    if cdio_iga_gaps:
+        impr_lines.append(
+            "CDIO & IGA attainment gaps flagged: "
+            + ", ".join(f"{g['framework']} {g['code']} ({g['attainment_rate_pct']}% vs {g['target_pct']}%)" for g in cdio_iga_gaps[:5])
+            + "."
+        )
     if bottlenecks:
         impr_lines.append(
             "Low-performing Step 4 assessment tasks: "
@@ -422,6 +449,12 @@ def synthesize_cqi_plan(
         action_lines.append("3. Cohort Feedback Integration: Address student recommendations regarding laboratory guides and consultation scheduling in next offering's Part IX Learning Plan.")
     else:
         action_lines.append("3. Resource Enhancement: Update Part X references and digital handouts ahead of next academic year same-semester offering.")
+    if cdio_iga_gaps:
+        iga_gaps = [g for g in cdio_iga_gaps if g.get("framework") == "IGA"][:3]
+        cdio_gaps = [g for g in cdio_iga_gaps if g.get("framework") == "CDIO"][:5]
+        combined_gaps = iga_gaps + cdio_gaps
+        gap_actions = "; ".join(f"{g['framework']} {g['code']} ({g['title']})" for g in combined_gaps)
+        action_lines.append(f"4. CDIO & IGA Outcome Alignment Intervention ({gap_actions}): {combined_gaps[0]['recommendation']}")
 
     revisit_date, revisit_term = compute_cqi_revisit_schedule(data["semester_ay"])
     kpi_lines = [
@@ -468,6 +501,7 @@ def synthesize_cqi_plan(
         "indicators": indicators,
         "revisit_date": revisit_date,
         "revisit_term": revisit_term,
+        "cdio_iga_gaps": cdio_iga_gaps,
         "three_source_summary": data,
     }
 

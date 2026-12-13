@@ -8,10 +8,11 @@ import os
 import copy
 import base64
 import tempfile
-from datetime import datetime
 from typing import Dict, Any, List, Optional
 from fpdf import FPDF
 from fpdf.fonts import FontFace
+
+import time_utils
 
 
 def _save_data_url_image(data_url: str) -> Optional[str]:
@@ -282,7 +283,7 @@ def generate_syllabus_acknowledgment_pdf(bp_or_doc: Any, doc: Optional[Dict[str,
                 has_signed = bool(ack and (ack.get("signature_data") or ack.get("acknowledged_at")))
                 sig_raw = ack.get("signature_data") if (ack and ack.get("signature_data")) else ""
                 ack_ts = (ack.get("acknowledged_at") or ack.get("date") or "") if ack else ""
-                date_display = ack_ts.replace("T", " ")[:16] if ack_ts else ""
+                date_display = time_utils.format_pst(ack_ts, "%Y-%m-%d %H:%M PST") if ack_ts else ""
 
                 curr_digits = "".join(filter(str.isdigit, s_id))
                 is_self = False

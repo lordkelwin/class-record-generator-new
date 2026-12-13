@@ -14,8 +14,9 @@ Manages:
 """
 import copy
 import re
-from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
+
+import time_utils
 
 TOS_STAGES = [
     {"stage": 1, "key": "drafting", "label": "Faculty Drafting & Signature", "status": "draft"},
@@ -40,7 +41,7 @@ EDITABLE_STATUSES = {"draft", "returned"}
 
 
 def _now() -> str:
-    return datetime.now().isoformat(timespec="seconds")
+    return time_utils.now_iso()
 
 
 def get_default_cognitive_weights() -> Dict[str, float]:

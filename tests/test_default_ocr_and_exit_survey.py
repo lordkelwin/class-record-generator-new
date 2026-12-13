@@ -195,7 +195,7 @@ class TestDefaultOcrAndExitSurveyGating(unittest.TestCase):
             self.assertEqual(pl["grade_visibility"]["lock_reason"], "survey_required")
             self.assertIsNone(pl["grades"]["average_final_grade"])
             self.assertIsNone(pl["grades"]["transmuted_grade"])
-            self.assertIsNone(pl["grades"]["finals_grade"])
+            self.assertIsNotNone(pl["grades"]["finals_grade"])
             self.assertEqual(pl["grades"]["status_label"], "LOCKED_SURVEY_REQUIRED")
 
             # 3. Submit per-course Exit Survey

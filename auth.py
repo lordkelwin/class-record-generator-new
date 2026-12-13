@@ -8,17 +8,21 @@ Authentication for the USeP OBE Syllabus Creator & Class Record Generator.
   forced to change its password on first login.
 """
 import json
+import logging
 import os
 import re
 import secrets
 import threading
 import time
-from datetime import datetime
 from functools import wraps
+from typing import Any, Dict, Optional, Tuple
+
+import session_tracker
+import time_utils
 
 from flask import (
-    Blueprint, abort, flash, jsonify, redirect, render_template, request,
-    session, url_for, current_app, make_response,
+    Blueprint, abort, flash, has_request_context, jsonify, redirect,
+    render_template, request, session, url_for, current_app, make_response,
 )
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -284,7 +288,7 @@ def _save_users(users: dict) -> None:
 def ensure_default_admin() -> None:
     with _lock:
         users = _load_users()
-        now_ts = datetime.now().isoformat(timespec="seconds")
+        now_ts = time_utils.now_iso()
 
         # Standard default admin
         if DEFAULT_ADMIN_USERNAME not in users:
@@ -508,8 +512,285 @@ def admin_required(view):
     return wrapper
 
 
-PUBLIC_ENDPOINTS = {"auth.login", "auth.logout", "student_login", "student_logout", "static", "api_download_roster_template", "healthz"}
-PASSWORD_CHANGE_ALLOWED = {"auth.change_password", "auth.logout", "static"}
+PUBLIC_ENDPOINTS = {
+    "auth.login", "auth.logout", "auth.google_login",
+    "student_login", "student_logout", "student_google_login",
+    "static", "api_download_roster_template", "healthz",
+    "pwa_manifest", "pwa_service_worker", "pwa_offline_page",
+}
+PASSWORD_CHANGE_ALLOWED = {
+    "auth.change_password", "auth.logout", "static",
+    "pwa_manifest", "pwa_service_worker", "pwa_offline_page",
+}
+
+IDLE_TIMEOUT_SECONDS = 300
+ALLOWED_GOOGLE_DOMAINS = ("usep.edu.ph",)
+logger = logging.getLogger(__name__)
+
+
+def _client_ip() -> str:
+    if not has_request_context():
+        return ""
+    xff = (request.headers.get("X-Forwarded-For") or "").strip()
+    if xff:
+        return xff.split(",")[0].strip()
+    return str(request.remote_addr or "").strip()
+
+
+def _is_allowed_usep_email(email: str) -> bool:
+    e = str(email or "").strip().lower()
+    if "@" not in e:
+        return False
+    domain = e.rsplit("@", 1)[-1]
+    return domain in ALLOWED_GOOGLE_DOMAINS
+
+
+def verify_usep_google_id_token(id_token: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """
+    Verify a Firebase/Google ID token and strictly enforce verified @usep.edu.ph email.
+    Uses firebase_admin.auth.verify_id_token with fallback to Firebase Identity Toolkit REST API.
+    """
+    token = str(id_token or "").strip()
+    if not token:
+        return None, "Missing Google ID token."
+
+    claims: Optional[Dict[str, Any]] = None
+    email = ""
+    email_verified = False
+    name = ""
+    uid = ""
+
+    # 1. Primary path: firebase_admin.auth.verify_id_token
+    try:
+        import firebase_admin
+        from firebase_admin import auth as fb_auth
+
+        if not firebase_admin._apps:
+            proj = getattr(config, "FIREBASE_PROJECT_ID", "") if "config" in globals() else "faculty-student-studio-usep"
+            firebase_admin.initialize_app(options={"projectId": proj or "faculty-student-studio-usep"})
+        claims = fb_auth.verify_id_token(token)
+        if isinstance(claims, dict):
+            email = str(claims.get("email") or "").strip().lower()
+            email_verified = bool(claims.get("email_verified"))
+            name = str(claims.get("name") or "").strip()
+            uid = str(claims.get("uid") or claims.get("sub") or "").strip()
+    except Exception as admin_err:
+        logger.debug("firebase_admin verify_id_token fallback triggered: %s", admin_err)
+        claims = None
+
+    # 2. Fallback path: Firebase Identity Toolkit REST accounts:lookup
+    if claims is None:
+        web_cfg = getattr(config, "FIREBASE_WEB_CONFIG", {}) if "config" in globals() else {}
+        api_key = str((web_cfg or {}).get("apiKey") or os.environ.get("FIREBASE_WEB_API_KEY") or "").strip()
+        if api_key:
+            try:
+                import requests
+
+                url = f"https://identitytoolkit.googleapis.com/v1/accounts:lookup?key={api_key}"
+                resp = requests.post(url, json={"idToken": token}, timeout=10)
+                if resp.status_code == 200:
+                    data = resp.json() or {}
+                    users_list = data.get("users") or []
+                    if users_list and isinstance(users_list[0], dict):
+                        u = users_list[0]
+                        claims = u
+                        email = str(u.get("email") or "").strip().lower()
+                        email_verified = bool(u.get("emailVerified"))
+                        name = str(u.get("displayName") or "").strip()
+                        uid = str(u.get("localId") or "").strip()
+            except Exception as rest_err:
+                logger.debug("Identity Toolkit accounts:lookup fallback failed: %s", rest_err)
+
+    if claims is None:
+        return None, "Invalid or expired Google sign-in token."
+
+    if not email_verified:
+        return None, "Your Google account email is not verified."
+
+    if not _is_allowed_usep_email(email):
+        return None, "Only official @usep.edu.ph institutional Google accounts are permitted."
+
+    return {
+        "email": email,
+        "email_verified": True,
+        "name": name,
+        "uid": uid,
+        "claims": claims,
+    }, None
+
+
+def find_faculty_user_by_email(email: str) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """
+    Match a verified @usep.edu.ph email (case-insensitive) against provisioned faculty/staff/admin
+    users by explicit email, derive_email(uname, full_name), or username prefix.
+    """
+    target_email = str(email or "").strip().lower()
+    if "@" not in target_email:
+        return None
+    local_part = target_email.split("@", 1)[0]
+    users = _load_users()
+
+    # Pass 1: explicit email field
+    for uname, u in users.items():
+        if not isinstance(u, dict):
+            continue
+        stored_email = str(u.get("email") or "").strip().lower()
+        if stored_email and stored_email == target_email:
+            return uname, u
+
+    # Pass 2: derived institutional email
+    for uname, u in users.items():
+        if not isinstance(u, dict):
+            continue
+        derived = derive_email(uname, u.get("full_name", "")).strip().lower()
+        if derived and derived == target_email:
+            return uname, u
+
+    # Pass 3: username or stripped prefix match
+    for uname, u in users.items():
+        if not isinstance(u, dict):
+            continue
+        uname_l = str(uname).strip().lower()
+        clean_u = uname_l.replace("faculty_", "").replace("programhead_", "").replace("committee_", "")
+        if local_part == uname_l or (len(clean_u) >= 3 and local_part == clean_u):
+            return uname, u
+
+    return None
+
+
+def current_account_key_and_session() -> Tuple[str, str]:
+    """Return `(account_key, session_id)` for the currently active Flask session."""
+    sid = str(session.get("session_id") or "").strip()
+    if session.get("role") == "student":
+        ident = str(session.get("student_id") or session.get("username") or "").strip()
+        return (session_tracker.make_account_key("student", ident) if ident else "", sid)
+    uname = _normalize_username(session.get("username") or "")
+    return (session_tracker.make_account_key("faculty", uname) if uname else "", sid)
+
+
+def establish_faculty_session(
+    username: str,
+    auth_provider: str = "password",
+    user_record: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Establish a tracked Faculty/Staff/Admin session and register it in `session_tracker`."""
+    uname = _normalize_username(username)
+    user = user_record if isinstance(user_record, dict) else (_load_users().get(uname) or {})
+    provider = (auth_provider or "password").strip().lower()
+    session_id = secrets.token_urlsafe(24)
+
+    session.clear()
+    session.permanent = True
+    session["username"] = uname
+    session["is_admin_session"] = bool(user.get("role") == "admin")
+    session["session_id"] = session_id
+    session["auth_provider"] = provider
+    touch_session_activity(force=True)
+    get_csrf_token()
+
+    with _lock:
+        users = _load_users()
+        if uname in users:
+            users[uname]["last_login"] = time_utils.now_iso()
+            _save_users(users)
+
+    ua = request.headers.get("User-Agent", "") if has_request_context() else ""
+    session_tracker.register_session(
+        account_key=session_tracker.make_account_key("faculty", uname),
+        session_id=session_id,
+        portal="faculty",
+        username=uname,
+        user_agent=ua,
+        ip_address=_client_ip(),
+        auth_provider=provider,
+    )
+    return session_id
+
+
+def establish_student_session(
+    student_profile: Dict[str, Any],
+    auth_provider: str = "password",
+) -> str:
+    """Establish a tracked Student session and register it in `session_tracker`."""
+    prof = student_profile if isinstance(student_profile, dict) else {}
+    sid = str(prof.get("student_id") or prof.get("username") or "").strip()
+    provider = (auth_provider or "password").strip().lower()
+    session_id = secrets.token_urlsafe(24)
+
+    session.clear()
+    session.permanent = True
+    session["username"] = sid
+    session["student_id"] = sid
+    session["student_name"] = prof.get("full_name") or prof.get("name") or sid
+    session["role"] = "student"
+    session["email"] = prof.get("email") or f"{sid}@usep.edu.ph"
+    session["has_signature"] = bool(prof.get("signature_data"))
+    session["session_id"] = session_id
+    session["auth_provider"] = provider
+    touch_session_activity(force=True)
+    get_csrf_token()
+
+    ua = request.headers.get("User-Agent", "") if has_request_context() else ""
+    session_tracker.register_session(
+        account_key=session_tracker.make_account_key("student", sid),
+        session_id=session_id,
+        portal="student",
+        username=sid,
+        user_agent=ua,
+        ip_address=_client_ip(),
+        auth_provider=provider,
+    )
+    return session_id
+
+
+def touch_session_activity(force: bool = False) -> None:
+    """Record current Asia/Manila (PST) session activity timestamp, throttling writes < 10s unless forced."""
+    now_dt = time_utils.now_manila()
+    now_ts = int(now_dt.timestamp())
+    if not force:
+        last_ts = session.get("last_activity_ts")
+        if last_ts is not None:
+            try:
+                if (now_ts - int(last_ts)) < 10:
+                    return
+            except (TypeError, ValueError):
+                pass
+    session["last_activity_ts"] = now_ts
+    session["last_activity_pst"] = now_dt.isoformat(timespec="seconds")
+    session.modified = True
+
+
+def is_session_idle_expired() -> bool:
+    """
+    Returns True ONLY when `last_activity_ts` is present in the session AND elapsed idle time
+    strictly exceeds IDLE_TIMEOUT_SECONDS (300s). Sessions lacking `last_activity_ts` (e.g. unit
+    tests injecting synthetic session usernames) are not treated as expired.
+    """
+    last_ts = session.get("last_activity_ts")
+    if last_ts is None:
+        return False
+    try:
+        last_int = int(last_ts)
+    except (TypeError, ValueError):
+        return False
+    now_ts = int(time_utils.now_manila().timestamp())
+    return (now_ts - last_int) > IDLE_TIMEOUT_SECONDS
+
+
+def expire_session_cookies(resp) -> None:
+    """Expire all auth/session cookies cleanly and apply strict no-store headers."""
+    cookie_name = current_app.config.get("SESSION_COOKIE_NAME", "__session")
+    remember_name = current_app.config.get("REMEMBER_COOKIE_NAME", "__session_remember")
+    is_secure = bool(current_app.config.get("SESSION_COOKIE_SECURE", False))
+    for cname in {cookie_name, "__session", "session", remember_name}:
+        resp.delete_cookie(cname, path="/")
+        resp.delete_cookie(cname, path="/student")
+        resp.delete_cookie(cname)
+        resp.set_cookie(cname, "", expires=0, max_age=0, path="/", secure=is_secure, httponly=True, samesite="Lax")
+    resp.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
+    resp.headers["Pragma"] = "no-cache"
+    resp.headers["Expires"] = "0"
+    resp.headers["Vary"] = "Cookie"
 
 
 def install_auth(app) -> None:
@@ -527,13 +808,24 @@ def install_auth(app) -> None:
 
     @app.context_processor
     def _inject_auth():
-        return {"current_user": current_user(), "csrf_token": get_csrf_token}
+        fb_web_cfg = getattr(config, "FIREBASE_WEB_CONFIG", {}) if "config" in globals() else {}
+        return {
+            "current_user": current_user(),
+            "csrf_token": get_csrf_token,
+            "firebase_web_config": fb_web_cfg,
+        }
 
     @app.before_request
     def _require_login():
         endpoint = request.endpoint or ""
         path = request.path or ""
-        if endpoint in PUBLIC_ENDPOINTS or path.startswith("/student/login") or path.startswith("/static") or path == "/api/roster-template.csv":
+        if (
+            endpoint in PUBLIC_ENDPOINTS
+            or path.startswith("/student/login")
+            or path in ("/auth/google-login", "/student/google-login")
+            or path.startswith("/static")
+            or path == "/api/roster-template.csv"
+        ):
             return None
         user = current_user()
         is_api = path.startswith("/api/") or path.startswith("/curriculum/advisor")
@@ -544,11 +836,73 @@ def install_auth(app) -> None:
                 return redirect(url_for("student_login", next=request.full_path.rstrip("?")))
             return redirect(url_for("auth.login", next=request.full_path.rstrip("?")))
 
+        if is_session_idle_expired():
+            is_student_ctx = (user.get("role") == "student") or path.startswith("/student")
+            ak, sid = current_account_key_and_session()
+            if ak and sid:
+                try:
+                    session_tracker.remove_session(ak, sid)
+                except Exception:
+                    pass
+            session.clear()
+            session.modified = True
+            if is_api:
+                resp = make_response(jsonify({
+                    "error": "Session timed out after 5 minutes of inactivity. Please sign in again.",
+                    "reason": "idle_timeout",
+                }), 401)
+                expire_session_cookies(resp)
+                return resp
+            target = (
+                url_for("student_login", reason="idle_timeout")
+                if is_student_ctx
+                else url_for("auth.login", reason="idle_timeout")
+            )
+            resp = make_response(redirect(target))
+            expire_session_cookies(resp)
+            return resp
+
+        ak, sid = current_account_key_and_session()
+        if ak and sid and session_tracker.is_session_revoked(ak, sid):
+            is_student_ctx = (user.get("role") == "student") or path.startswith("/student")
+            session.clear()
+            session.modified = True
+            if is_api:
+                resp = make_response(jsonify({
+                    "error": "Your account was signed out from another device. Please sign in again.",
+                    "reason": "signed_out_elsewhere",
+                }), 401)
+                expire_session_cookies(resp)
+                return resp
+            target = (
+                url_for("student_login", reason="signed_out_elsewhere")
+                if is_student_ctx
+                else url_for("auth.login", reason="signed_out_elsewhere")
+            )
+            resp = make_response(redirect(target))
+            expire_session_cookies(resp)
+            return resp
+
+        is_bg_poll = (
+            (request.headers.get("X-Idle-Ignore") or "").strip() == "1"
+            or (request.args.get("bg") or "").strip() == "1"
+        )
+        if not is_bg_poll:
+            touch_session_activity(force=False)
+            if ak and sid:
+                try:
+                    session_tracker.touch_session(ak, sid, min_interval_sec=30)
+                except Exception:
+                    pass
+
         # If logged in user is a student:
         if user.get("role") == "student":
             if (
                 path.startswith("/student")
                 or path.startswith("/api/student")
+                or path.startswith("/api/session/")
+                or path.startswith("/api/auth/sessions")
+                or path.startswith("/api/notifications")
                 or path.startswith("/api/courses/")
                 or path.startswith("/api/curriculum")
                 or path.startswith("/curriculum")
@@ -606,14 +960,17 @@ def _safe_next(target: str) -> str:
 # --------------------------------------------------------------------------
 @auth_bp.route("/login", methods=["GET", "POST"])
 def login():
+    reason = (request.args.get("reason") or "").strip()
+    is_idle_timeout = (reason == "idle_timeout")
+    is_signed_out_elsewhere = (reason == "signed_out_elsewhere")
     is_signed_out = bool(request.args.get("signed_out"))
-    if request.method == "GET" and is_signed_out:
+    if request.method == "GET" and (is_signed_out or is_idle_timeout or is_signed_out_elsewhere):
         session.clear()
         get_csrf_token()
         session.modified = True
 
     curr = current_user()
-    if curr and not (request.method == "GET" and is_signed_out):
+    if curr and not (request.method == "GET" and (is_signed_out or is_idle_timeout or is_signed_out_elsewhere)):
         if curr.get("role") == "student":
             return redirect(url_for("student_dashboard"))
         return redirect(url_for("index"))
@@ -623,7 +980,14 @@ def login():
         session.modified = True
 
     error = None
-    info = "You have been signed out." if is_signed_out else None
+    if is_idle_timeout:
+        info = "Your session timed out after 5 minutes of inactivity. Please sign in again."
+    elif is_signed_out_elsewhere:
+        info = "You were signed out because your account was signed in on another device or signed out remotely."
+    elif is_signed_out:
+        info = "You have been signed out."
+    else:
+        info = None
     username = ""
     if request.method == "POST":
         raw_username = (request.form.get("username") or "").strip()
@@ -647,16 +1011,7 @@ def login():
                 user = users.get(username)
                 if user and check_password_hash(user.get("password_hash", ""), password):
                     _clear_failures(key)
-                    session.clear()
-                    session.permanent = True
-                    session["username"] = username
-                    session["is_admin_session"] = bool(user.get("role") == "admin")
-                    get_csrf_token()
-                    with _lock:
-                        users = _load_users()
-                        if username in users:
-                            users[username]["last_login"] = datetime.now().isoformat(timespec="seconds")
-                            _save_users(users)
+                    establish_faculty_session(username, auth_provider="password", user_record=user)
                     if user.get("must_change_password"):
                         return redirect(url_for("auth.change_password"))
                     return redirect(_safe_next(request.args.get("next", "")))
@@ -666,15 +1021,7 @@ def login():
                 ok_st, st_obj, _ = student_store.verify_student_login(raw_username, password)
                 if ok_st and st_obj:
                     _clear_failures(key)
-                    session.clear()
-                    session.permanent = True
-                    session["username"] = st_obj["student_id"]
-                    session["student_id"] = st_obj["student_id"]
-                    session["student_name"] = st_obj.get("full_name") or st_obj.get("name") or st_obj.get("student_id")
-                    session["role"] = "student"
-                    session["email"] = st_obj.get("email") or f"{st_obj['student_id']}@usep.edu.ph"
-                    session["has_signature"] = bool(st_obj.get("signature_data"))
-                    get_csrf_token()
+                    establish_student_session(st_obj, auth_provider="password")
                     return redirect(url_for("student_dashboard"))
 
                 _register_failure(key)
@@ -688,23 +1035,58 @@ def login():
     return resp
 
 
+@auth_bp.route("/auth/google-login", methods=["POST"], endpoint="google_login")
+def google_login():
+    csrf_required = current_app.config.get("WTF_CSRF_ENABLED", True)
+    if csrf_required and not _is_csrf_valid():
+        return jsonify({
+            "success": False,
+            "error": "Invalid or expired security token. Please reload the page and try again.",
+        }), 400
+
+    data = request.get_json(silent=True) or request.form or {}
+    id_token = str(data.get("id_token") or "").strip()
+    next_url = str(data.get("next") or request.args.get("next") or "").strip()
+
+    claims, err = verify_usep_google_id_token(id_token)
+    if err or not claims:
+        return jsonify({
+            "success": False,
+            "error": err or "Google Sign-In verification failed.",
+        }), 403
+
+    email = claims["email"]
+    match = find_faculty_user_by_email(email)
+    if not match:
+        return jsonify({
+            "success": False,
+            "error": f"No Faculty/Reviewer account is provisioned for {email}. Please contact your College administrator.",
+        }), 403
+
+    uname, user_rec = match
+    establish_faculty_session(uname, auth_provider="google", user_record=user_rec)
+    redirect_url = url_for("auth.change_password") if user_rec.get("must_change_password") else _safe_next(next_url)
+    return jsonify({
+        "success": True,
+        "redirect": redirect_url,
+        "user": current_user(),
+    }), 200
+
+
 @auth_bp.route("/logout", methods=["GET", "POST"])
 def logout():
+    reason = (request.args.get("reason") or request.form.get("reason") or "").strip()
+    ak, sid = current_account_key_and_session()
+    if ak and sid:
+        try:
+            session_tracker.remove_session(ak, sid)
+        except Exception:
+            pass
     session.clear()
     session.modified = True
-    cookie_name = current_app.config.get("SESSION_COOKIE_NAME", "__session")
-    remember_name = current_app.config.get("REMEMBER_COOKIE_NAME", "__session_remember")
-    is_secure = bool(current_app.config.get("SESSION_COOKIE_SECURE", False))
-    resp = make_response(redirect(url_for("auth.login", signed_out=1)))
-    for cname in {cookie_name, "__session", "session", remember_name}:
-        resp.delete_cookie(cname, path="/")
-        resp.delete_cookie(cname, path="/student")
-        resp.delete_cookie(cname)
-        resp.set_cookie(cname, "", expires=0, max_age=0, path="/", secure=is_secure, httponly=True, samesite="Lax")
-    resp.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
-    resp.headers["Pragma"] = "no-cache"
-    resp.headers["Expires"] = "0"
-    resp.headers["Vary"] = "Cookie"
+    target = url_for("auth.login", reason=reason) if reason else url_for("auth.login", signed_out=1)
+    resp = make_response(redirect(target))
+    expire_session_cookies(resp)
     return resp
 
 
@@ -831,7 +1213,7 @@ def create_user():
             "role": "admin" if is_admin else "faculty",
             "password_hash": generate_password_hash(password),
             "must_change_password": True,
-            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "created_at": time_utils.now_iso(),
             "last_login": None,
         }
         apply_roles_to_user_dict(new_user, roles, prog_codes, custom_title, is_admin)
@@ -1041,3 +1423,53 @@ def api_switch_demo_account():
     session["is_admin_session"] = True
     get_csrf_token()
     return jsonify({"success": True, "user": current_user()})
+
+
+@auth_bp.route("/api/auth/sessions", methods=["GET"])
+def api_auth_list_sessions():
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    account_key, current_session_id = current_account_key_and_session()
+    active_sessions = session_tracker.list_sessions_for_account(
+        account_key,
+        current_session_id=current_session_id,
+        active_window_sec=session_tracker.DEFAULT_ACTIVE_WINDOW_SEC,
+    )
+    if current_session_id:
+        other_active_count = sum(1 for s in active_sessions if s.get("session_id") != current_session_id)
+    else:
+        other_active_count = len(active_sessions)
+    return jsonify({
+        "current_session_id": current_session_id,
+        "account_key": account_key,
+        "active_sessions": active_sessions,
+        "other_active_count": other_active_count,
+        "has_concurrent_sessions": other_active_count > 0,
+    }), 200
+
+
+@auth_bp.route("/api/auth/sessions/revoke-others", methods=["POST"])
+def api_auth_revoke_other_sessions():
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    csrf_required = current_app.config.get("WTF_CSRF_ENABLED", True)
+    if csrf_required and not _is_csrf_valid():
+        return jsonify({"success": False, "error": "Invalid or missing security token."}), 400
+    account_key, current_session_id = current_account_key_and_session()
+    revoked_count = session_tracker.revoke_other_sessions(account_key, current_session_id)
+    active_sessions = session_tracker.list_sessions_for_account(
+        account_key,
+        current_session_id=current_session_id,
+        active_window_sec=session_tracker.DEFAULT_ACTIVE_WINDOW_SEC,
+    )
+    return jsonify({
+        "success": True,
+        "revoked_count": revoked_count,
+        "current_session_id": current_session_id,
+        "account_key": account_key,
+        "active_sessions": active_sessions,
+        "other_active_count": 0,
+        "has_concurrent_sessions": False,
+    }), 200

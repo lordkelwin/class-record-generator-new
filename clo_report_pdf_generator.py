@@ -1,50 +1,79 @@
 """
 Generates the official University of Southeastern Philippines (USeP)
-Course Learning Outcome (CLO) Assessment Report PDF, matching the exact layout,
-colors, typography, tables, and signatory blocks of 'AEE 321_EE 3A_CLO Report.pdf'.
+Course Learning Outcome Evaluation Result PDF (FM-USeP-MID-10, Issue Status 01, Rev 00),
+strictly conforming to:
+  - controlled documents/FM-USeP-MID-10 Course Learning Outcome Evaluation Result.xlsx
+  - AEE 321_EE 3A_CLO Report.pdf
 """
 
+import base64
 import os
 import re
-from datetime import datetime
+import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 from fpdf import FPDF
 
-from models import SyllabusBlueprint, AssessmentItem
+import time_utils
+
+from models import SyllabusBlueprint
 from excel_generator import _get_item_clo_points, _get_student_clo_score
 
 
-def _clean_pdf_text(val: str) -> str:
-    """Sanitizes text to Latin-1 safe characters for standard PDF core fonts."""
+def _clean_pdf_text(val: Any, has_ttf: bool = True) -> str:
+    """Sanitizes text cleanly for Arial TrueType or Helvetica Latin-1 fallback."""
     if val is None:
         return ""
     s = str(val)
     replacements = {
-        "\u2013": "-",
-        "\u2014": "--",
+        "\u2013": "–" if has_ttf else "-",
+        "\u2014": "—" if has_ttf else "--",
         "\u2018": "'",
         "\u2019": "'",
         "\u201c": '"',
         "\u201d": '"',
-        "\u2022": "*",
-        "\u25cf": "*",
+        "\u2022": "•" if has_ttf else "*",
+        "\u25cf": "•" if has_ttf else "*",
         "\u2713": "[/]",
         "\u2714": "[/]",
         "\u2717": "[x]",
         "\u2718": "[x]",
-        "\u2192": "->",
-        "\u2265": ">=",
-        "\u2264": "<=",
+        "\u2192": "→" if has_ttf else "->",
+        "\u2265": "≥" if has_ttf else ">=",
+        "\u2264": "≤" if has_ttf else "<=",
+        "\u00a0": " ",
+        "\u200b": "",
+        "\ufeff": "",
     }
     for k, v in replacements.items():
         s = s.replace(k, v)
-    return s.encode("latin-1", "replace").decode("latin-1")
+    s = re.sub(r"[\U00010000-\U0010ffff]", "", s)
+    if not has_ttf:
+        return s.encode("latin-1", "replace").decode("latin-1")
+    return s
 
 
-def _wrap_pdf_text_lines(pdf: FPDF, text: str, max_w: float) -> List[str]:
+def _save_data_url_image(data_url: str) -> Optional[str]:
+    if not data_url or not isinstance(data_url, str):
+        return None
+    if not data_url.startswith("data:image"):
+        return data_url if os.path.exists(data_url) else None
+    try:
+        header, b64_data = data_url.split(",", 1)
+        ext = ".png" if "png" in header else ".jpg"
+        raw_bytes = base64.b64decode(b64_data)
+        tmp = tempfile.NamedTemporaryFile(delete=False, suffix=ext)
+        tmp.write(raw_bytes)
+        tmp.close()
+        return tmp.name
+    except Exception:
+        return None
+
+
+def _wrap_pdf_text_lines(pdf: FPDF, text: str, max_w: float, has_ttf: bool = True) -> List[str]:
     """Wraps text into lines fitting within max_w mm at the current font settings."""
+    clean = _clean_pdf_text(text, has_ttf)
     lines: List[str] = []
-    for raw_para in str(text or "").split("\n"):
+    for raw_para in clean.split("\n"):
         raw_para = raw_para.strip()
         if not raw_para:
             continue
@@ -65,7 +94,7 @@ def _wrap_pdf_text_lines(pdf: FPDF, text: str, max_w: float) -> List[str]:
 
 def _short_sa_component_label(cat_name: str, sa_code: str, weight_pct: float) -> str:
     """
-    Formats Summative Assessment component label to match 'AEE 321_EE 3A_CLO Report.pdf':
+    Formats Summative Assessment component label to match official FM-USeP-MID-10:
       - 'Summative Assessment 1 (Quizzes)' (40%) -> 'Quiz (40%)'
       - 'Summative Assessment 2 (Term Examination)' (60%) -> 'Exam (60%)'
     """
@@ -75,7 +104,6 @@ def _short_sa_component_label(cat_name: str, sa_code: str, weight_pct: float) ->
         return f"Quiz ({wt_str})"
     if "exam" in low:
         return f"Exam ({wt_str})"
-    # Extract parenthetical label if present
     m_par = re.search(r"\(([^)]+)\)", cat_name or "")
     if m_par:
         inner = m_par.group(1).strip()
@@ -103,7 +131,11 @@ def _format_program_short(program_name: str, department: str, program_code: str)
     """Formats 'Bachelor of Science in Electrical Engineering' -> 'Electrical Engineering'."""
     pname = str(program_name or "").strip()
     if "," in pname:
-        parts = [re.sub(r"^Bachelor\s+of\s+Science\s+in\s+", "", p.strip(), flags=re.I).strip() for p in pname.split(",") if p.strip()]
+        parts = [
+            re.sub(r"^Bachelor\s+of\s+Science\s+in\s+", "", p.strip(), flags=re.I).strip()
+            for p in pname.split(",")
+            if p.strip()
+        ]
         if parts:
             return ", ".join(parts)
     cleaned = re.sub(r"^Bachelor\s+of\s+Science\s+in\s+", "", pname, flags=re.I).strip()
@@ -124,16 +156,67 @@ DEFAULT_ASSESSMENT_PLAN_CELL_TEXT = (
 )
 
 
+class USePCLOReportPDF(FPDF):
+    """Official USeP FM-USeP-MID-10 A4 Portrait PDF with Cinzel Bold + Arial TrueType + Footer."""
+
+    def __init__(self, academic_unit: str = "College of Engineering"):
+        super().__init__(orientation="P", unit="mm", format="A4")
+        self.set_auto_page_break(auto=False)
+        self.set_margins(left=18.0, top=12.0, right=18.0)
+        self.academic_unit = academic_unit
+
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        win_fonts = "C:/Windows/Fonts"
+        self.has_ttf = False
+        arial_path = os.path.join(win_fonts, "arial.ttf")
+        arialbd_path = os.path.join(win_fonts, "arialbd.ttf")
+        if os.path.exists(arial_path) and os.path.exists(arialbd_path):
+            try:
+                self.add_font("Arial", "", arial_path)
+                self.add_font("Arial", "B", arialbd_path)
+                if os.path.exists(os.path.join(win_fonts, "ariali.ttf")):
+                    self.add_font("Arial", "I", os.path.join(win_fonts, "ariali.ttf"))
+                self.font_main = "Arial"
+                self.has_ttf = True
+            except Exception:
+                self.font_main = "Helvetica"
+        else:
+            self.font_main = "Helvetica"
+
+        cinzel_local = os.path.join(base_dir, "fonts", "Cinzel-Bold.otf")
+        cinzel_win = os.path.join(win_fonts, "Cinzel-Bold.otf")
+        cinzel_path = cinzel_local if os.path.exists(cinzel_local) else cinzel_win
+        if os.path.exists(cinzel_path):
+            try:
+                self.add_font("Cinzel", "B", cinzel_path)
+                self.font_cinzel = "Cinzel"
+            except Exception:
+                self.font_cinzel = self.font_main
+        else:
+            self.font_cinzel = self.font_main
+
+    def footer(self):
+        self.set_xy(18.0, 283.0)
+        self.set_draw_color(180, 180, 180)
+        self.set_line_width(0.2)
+        self.line(18.0, 282.2, 192.0, 282.2)
+        self.set_draw_color(0, 0, 0)
+        self.set_text_color(0, 0, 0)
+        self.set_font(self.font_main, "I", 8.0)
+        self.cell(125.0, 5.5, _clean_pdf_text(self.academic_unit, self.has_ttf), border=0, align="L")
+        self.cell(49.0, 5.5, f"Page {self.page_no()} of {{nb}}", border=0, align="R")
+
+
 def _compute_clo_report_metrics(blueprint: SyllabusBlueprint) -> Tuple[List[Dict], Dict[str, float]]:
     """
     Computes the per-SA CLO achievement percentages and Overall Weighted Average (%)
     using the exact separated per-CLO student scores and weights from the Class Record.
+    Falls back cleanly to syllabus summative assessment activities when no categories exist yet.
     """
     outcomes = blueprint.course_outcomes or []
     students = blueprint.students or []
     n_students = max(1, len(students))
 
-    # Expand all SA items into separated per-CLO score columns
     all_sa_clo_cols: List[Dict] = []
     sa_codes_ordered: List[str] = []
     sa_code_names: Dict[str, str] = {}
@@ -223,6 +306,30 @@ def _compute_clo_report_metrics(blueprint: SyllabusBlueprint) -> Tuple[List[Dict
             "clo_pass_pcts": clo_pass_pcts,
         })
 
+    # Graceful fallback when Class Record categories haven't been populated yet
+    if not sa_rows:
+        raw_acts = getattr(blueprint.metadata, "syllabus_assessment_activities", None) or []
+        for act in raw_acts:
+            a_type = str(act.get("type") or "").strip().lower()
+            a_code = str(act.get("code") or "").strip().upper()
+            if a_type.startswith("form") or a_code.startswith("FA"):
+                continue
+            wt = float(act.get("weight_pct") or 0.0)
+            act_name = str(act.get("activity") or a_code or "Summative Assessment").strip()
+            aligned_raw = str(act.get("clo_aligned") or "").upper()
+            aligned_tokens = [tok.strip() for tok in re.split(r"[,;/]+", aligned_raw) if tok.strip()]
+            clo_aligned_flags = {
+                co.co_id: (True if not aligned_tokens else any(co.co_id.upper() in t or t in co.co_id.upper() for t in aligned_tokens))
+                for co in outcomes
+            }
+            sa_rows.append({
+                "sa_code": a_code or "SA",
+                "label": _short_sa_component_label(act_name, a_code or "SA", wt),
+                "weight_pct": wt,
+                "clo_aligned": clo_aligned_flags,
+                "clo_pass_pcts": {co.co_id: 0.0 for co in outcomes},
+            })
+
     for co in outcomes:
         w_tot = weight_sums.get(co.co_id, 0.0)
         if w_tot > 0:
@@ -239,392 +346,466 @@ def generate_clo_report_pdf_bytes(
 ) -> bytes:
     """
     Generates the official USeP Course Learning Outcome Evaluation Result PDF
-    conforming strictly to the controlled form FM-USeP-MID-10.
+    conforming strictly to the controlled form FM-USeP-MID-10 (Issue Status 01, Rev 00).
     """
     meta = blueprint.metadata
     doc = doc or {}
     outcomes = blueprint.course_outcomes or []
     sa_rows, overall_weighted = _compute_clo_report_metrics(blueprint)
 
-    pdf = FPDF(orientation="P", unit="mm", format="A4")
-    pdf.set_auto_page_break(auto=True, margin=10.0)
-    pdf.set_margins(left=18.0, top=12.0, right=18.0)
+    academic_unit_str = (
+        doc.get("academic_unit")
+        or meta.academic_unit
+        or doc.get("college")
+        or meta.college
+        or "College of Engineering"
+    ).strip()
+
+    pdf = USePCLOReportPDF(academic_unit=academic_unit_str)
+    pdf.alias_nb_pages()
     pdf.add_page()
 
+    fn = pdf.font_main
+    has_ttf = pdf.has_ttf
     page_w = 210.0
     left_m = 18.0
     usable_w = page_w - 2 * left_m  # 174.0 mm
+    y_max = 276.0
+    temp_sig_files: List[str] = []
 
-    # 1. Official Header (FM-USeP-MID-10 Controlled Form Header: Logo | Address | Doc Control Box)
-    hdr_top_y = 12.0
-    hdr_h = 22.0
-    logo_box_w = 22.0
-    ctrl_box_w = 48.0
-    mid_addr_w = usable_w - logo_box_w - ctrl_box_w  # 104.0 mm
+    try:
+        # 1. Official Header (FM-USeP-MID-10 Controlled Form Header: Logo | Address | Doc Control Box)
+        hdr_top_y = 12.0
+        hdr_h = 26.5
+        logo_box_w = 25.0
+        ctrl_box_w = 50.0
+        mid_addr_w = usable_w - logo_box_w - ctrl_box_w  # 99.0 mm
 
-    pdf.set_draw_color(0, 0, 0)
-    pdf.set_line_width(0.25)
+        pdf.set_draw_color(0, 0, 0)
+        pdf.set_line_width(0.25)
 
-    # 1a. Logo Box (Left)
-    pdf.rect(left_m, hdr_top_y, logo_box_w, hdr_h)
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    logo_path = os.path.join(base_dir, "static", "image1.jpg")
-    if not os.path.exists(logo_path):
+        # 1a. Logo Box (Left)
+        pdf.rect(left_m, hdr_top_y, logo_box_w, hdr_h)
+        base_dir = os.path.dirname(os.path.abspath(__file__))
         logo_path = os.path.join(base_dir, "static", "logo_1_Image39.jpg")
-    if os.path.exists(logo_path):
-        try:
-            pdf.image(logo_path, x=left_m + 1.0, y=hdr_top_y + 1.0, w=20.0, h=20.0)
-        except Exception:
-            pass
+        if not os.path.exists(logo_path):
+            logo_path = os.path.join(base_dir, "static", "image1.jpg")
+        if os.path.exists(logo_path):
+            try:
+                pdf.image(logo_path, x=left_m + 2.0, y=hdr_top_y + 2.7, w=21.0, h=21.0)
+            except Exception:
+                pass
 
-    # 1b. Address Block (Middle)
-    mid_x = left_m + logo_box_w
-    pdf.rect(mid_x, hdr_top_y, mid_addr_w, hdr_h)
-    pdf.set_xy(mid_x, hdr_top_y + 1.2)
-    pdf.set_font("Helvetica", "B", 8.5)
-    pdf.cell(mid_addr_w, 3.8, "Republic of the Philippines", align="C", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_x(mid_x)
-    pdf.set_font("Helvetica", "B", 9.0)
-    pdf.cell(mid_addr_w, 4.0, "University of Southeastern Philippines", align="C", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_x(mid_x)
-    pdf.set_font("Helvetica", "", 7.5)
-    pdf.cell(mid_addr_w, 3.4, _clean_pdf_text("Iñigo St., Bo. Obrero, Davao City 8000"), align="C", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_x(mid_x)
-    pdf.cell(mid_addr_w, 3.2, "Telephone: (082) 227-8192", align="C", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_x(mid_x)
-    pdf.cell(mid_addr_w, 3.2, "Website: www.usep.edu.ph | Email: president@usep.edu.ph", align="C", new_x="LMARGIN", new_y="NEXT")
+        # 1b. Address Block (Middle — Cinzel Bold University Name + Arial address lines)
+        mid_x = left_m + logo_box_w
+        pdf.rect(mid_x, hdr_top_y, mid_addr_w, hdr_h)
+        pdf.set_xy(mid_x, hdr_top_y + 1.4)
+        pdf.set_font(fn, "", 8.0)
+        pdf.cell(mid_addr_w, 3.8, "Republic of the Philippines", align="C", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_x(mid_x)
+        pdf.set_font(pdf.font_cinzel, "B", 9.6)
+        pdf.cell(mid_addr_w, 4.4, "University of Southeastern Philippines", align="C", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_x(mid_x)
+        pdf.set_font(fn, "", 7.4)
+        pdf.cell(mid_addr_w, 3.5, _clean_pdf_text("Iñigo St., Bo. Obrero, Davao City 8000", has_ttf), align="C", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_x(mid_x)
+        pdf.cell(mid_addr_w, 3.5, "Telephone: (082) 227-8192", align="C", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_x(mid_x)
+        pdf.cell(mid_addr_w, 3.5, "Website: www.usep.edu.ph", align="C", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_x(mid_x)
+        pdf.cell(mid_addr_w, 3.5, "Email: president@usep.edu.ph", align="C", new_x="LMARGIN", new_y="NEXT")
 
-    # 1c. Document Control Box (Right: FM-USeP-MID-10)
-    ctrl_x = mid_x + mid_addr_w
-    pdf.rect(ctrl_x, hdr_top_y, ctrl_box_w, hdr_h)
-    ctrl_rows = [
-        ("Form No.", "FM-USeP-MID-10"),
-        ("Issue Status", "01"),
-        ("Revision No.", "00"),
-        ("Date Effective", "18 August 2026"),
-        ("Approved by", "President"),
-    ]
-    lbl_ctrl_w = 22.0
-    val_ctrl_w = ctrl_box_w - lbl_ctrl_w
-    cell_ctrl_h = hdr_h / len(ctrl_rows)  # 4.4 mm
-    for c_idx, (c_lbl, c_val) in enumerate(ctrl_rows):
-        cy = hdr_top_y + c_idx * cell_ctrl_h
-        pdf.line(ctrl_x, cy, ctrl_x + ctrl_box_w, cy)
-        pdf.set_xy(ctrl_x + 1.0, cy)
-        pdf.set_font("Helvetica", "B", 7.2)
-        pdf.cell(lbl_ctrl_w - 1.0, cell_ctrl_h, _clean_pdf_text(c_lbl), border=0, align="L")
-        pdf.line(ctrl_x + lbl_ctrl_w, cy, ctrl_x + lbl_ctrl_w, cy + cell_ctrl_h)
-        pdf.set_xy(ctrl_x + lbl_ctrl_w + 1.0, cy)
-        pdf.set_font("Helvetica", "", 7.2)
-        pdf.cell(val_ctrl_w - 1.0, cell_ctrl_h, _clean_pdf_text(c_val), border=0, align="L")
-
-    # 2. Document Title (Centered Box)
-    title_y = hdr_top_y + hdr_h
-    title_h = 6.2
-    pdf.rect(left_m, title_y, usable_w, title_h)
-    pdf.set_xy(left_m, title_y)
-    pdf.set_font("Helvetica", "B", 11.5)
-    pdf.cell(usable_w, title_h, "COURSE LEARNING OUTCOME EVALUATION RESULT", align="C", border=0)
-
-    # 3. Basic Details Block (Rows 9-13 retrieved from syllabus creation)
-    pdf.set_y(title_y + title_h + 1.8)
-
-    faculty_name = (doc.get("faculty_name") or meta.faculty_name or "").strip()
-    if faculty_name.isupper():
-        faculty_name = faculty_name.title()
-
-    course_code = (doc.get("course_code") or meta.course_code or "").strip()
-    course_title = (doc.get("course_title") or meta.course_title or "").strip()
-    if course_code and course_title.upper().startswith(course_code.upper()):
-        course_title = re.sub(r"^" + re.escape(course_code) + r"\s*[-–:]?\s*", "", course_title, flags=re.I).strip()
-
-    # Exclude course description in basic details as requested
-    credit_units_raw = doc.get("credit_units") or meta.credit_units or "3 Units"
-    units_short = _format_units_short(credit_units_raw)
-    course_full_info = f"{course_code} - {course_title} ({units_short})"
-
-    semester_ay = (doc.get("semester_ay") or meta.semester_ay or "").strip()
-    program_str = (doc.get("program_name") or meta.program_name or doc.get("department") or meta.department or "").strip()
-    academic_unit_str = (doc.get("academic_unit") or meta.academic_unit or doc.get("college") or meta.college or "Engineering").strip()
-
-    meta_rows = [
-        ("Name of Faculty:", faculty_name),
-        ("Course Title, Description and Units:", course_full_info),
-        ("Semester and Academic Year:", semester_ay),
-        ("Program:", program_str),
-        ("Academic Unit:", academic_unit_str),
-    ]
-
-    lbl_w = 58.0
-    val_w = usable_w - lbl_w
-
-    pdf.set_draw_color(0, 0, 0)
-    pdf.set_line_width(0.25)
-    for idx, (k_lbl, v_txt) in enumerate(meta_rows):
-        cur_y = pdf.get_y()
-        pdf.set_font("Helvetica", "", 8.5)
-        wrapped_val_lines = _wrap_pdf_text_lines(pdf, v_txt, val_w - 3.0)
-        line_cnt = len(wrapped_val_lines)
-        row_h = max(4.8, line_cnt * 3.6 + 1.2)
-
-        # Draw left label cell
-        pdf.rect(left_m, cur_y, lbl_w, row_h)
-        pdf.set_xy(left_m + 1.5, cur_y + max(0.6, (row_h - 3.8) / 2.0))
-        pdf.set_font("Helvetica", "B", 8.5)
-        pdf.cell(lbl_w - 3.0, 3.8, _clean_pdf_text(k_lbl), border=0, align="L")
-
-        # Draw right value cell
-        pdf.rect(left_m + lbl_w, cur_y, val_w, row_h)
-        pdf.set_font("Helvetica", "", 8.5)
-        total_txt_h = line_cnt * 3.6
-        val_start_y = cur_y + max(0.6, (row_h - total_txt_h) / 2.0)
-        for l_i, l_str in enumerate(wrapped_val_lines):
-            pdf.set_xy(left_m + lbl_w + 1.5, val_start_y + l_i * 3.6)
-            pdf.cell(val_w - 3.0, 3.6, _clean_pdf_text(l_str), border=0, align="L")
-
-        pdf.set_y(cur_y + row_h)
-
-    pdf.ln(2.2)
-
-    # 4. TABLE 1: COURSE ASSESSMENT PLAN (As declared in the Syllabus)
-    pdf.set_font("Helvetica", "B", 9.0)
-    pdf.cell(usable_w, 4.8, "COURSE ASSESSMENT PLAN (As declared in the Syllabus)", align="C", new_x="LMARGIN", new_y="NEXT")
-
-    n_clos = max(1, len(outcomes))
-    comp_col_w = 56.0
-    clo_area_w = usable_w - comp_col_w  # 118.0 mm
-    clo_col_w = clo_area_w / n_clos
-
-    # Gold/Amber Header matching sample
-    y_cap_hdr = pdf.get_y()
-    hdr_h1 = 4.8
-    hdr_h2 = 4.8
-
-    pdf.set_draw_color(0, 0, 0)
-    pdf.set_line_width(0.25)
-
-    # Left merged header cell: "Assessment Component"
-    pdf.set_fill_color(255, 217, 102)  # #FFD966
-    pdf.rect(left_m, y_cap_hdr, comp_col_w, hdr_h1 + hdr_h2, style="DF")
-    pdf.set_xy(left_m + 1.5, y_cap_hdr + 2.4)
-    pdf.set_font("Helvetica", "B", 8.5)
-    pdf.cell(comp_col_w - 3.0, 4.8, "Assessment Component", border=0, align="L")
-
-    # Right top header cell: "Course Assessment Plan"
-    pdf.set_fill_color(241, 194, 50)  # #F1C232
-    pdf.set_xy(left_m + comp_col_w, y_cap_hdr)
-    pdf.cell(clo_area_w, hdr_h1, "Course Assessment Plan", border=1, align="C", fill=True)
-
-    # Right sub-header cells: CLO1, CLO2, ...
-    pdf.set_fill_color(255, 217, 102)  # #FFD966
-    pdf.set_xy(left_m + comp_col_w, y_cap_hdr + hdr_h1)
-    for co in outcomes:
-        pdf.cell(clo_col_w, hdr_h2, _clean_pdf_text(co.co_id), border=1, align="C", fill=True)
-
-    pdf.set_y(y_cap_hdr + hdr_h1 + hdr_h2)
-
-    # Table 1 Data Rows (Cream background #FFF2CC, thin black grid lines)
-    cap_data = meta.course_assessment_plan if getattr(meta, "course_assessment_plan", None) else []
-    if cap_data:
-        plan_rows = [
-            {
-                "label": r.get("component_name") or r.get("code") or "Summative Assessment",
-                "clo_plans": r.get("clo_plans") or {},
-                "custom_h": float(r.get("block_height") or 0.0) if r.get("block_height") else None,
-            }
-            for r in cap_data
-            if not str(r.get("code") or "").upper().startswith("FA")
+        # 1c. Document Control Box (Right: FM-USeP-MID-10)
+        ctrl_x = mid_x + mid_addr_w
+        pdf.rect(ctrl_x, hdr_top_y, ctrl_box_w, hdr_h)
+        ctrl_rows = [
+            ("Form No.", "FM-USeP-MID-10"),
+            ("Issue Status", "01"),
+            ("Revision No.", "00"),
+            ("Date Effective", "18 August 2026"),
+            ("Approved by", "President"),
         ]
-    else:
-        plan_rows = [
-            {
-                "label": sa_r["label"],
-                "clo_plans": {
-                    co.co_id: (DEFAULT_ASSESSMENT_PLAN_CELL_TEXT if sa_r["clo_aligned"].get(co.co_id, True) else "")
-                    for co in outcomes
-                },
-                "custom_h": None,
-            }
-            for sa_r in sa_rows
+        lbl_ctrl_w = 22.5
+        val_ctrl_w = ctrl_box_w - lbl_ctrl_w
+        cell_ctrl_h = hdr_h / len(ctrl_rows)  # 5.3 mm
+        for c_idx, (c_lbl, c_val) in enumerate(ctrl_rows):
+            cy = hdr_top_y + c_idx * cell_ctrl_h
+            pdf.line(ctrl_x, cy, ctrl_x + ctrl_box_w, cy)
+            pdf.set_xy(ctrl_x + 1.0, cy)
+            pdf.set_font(fn, "", 7.3)
+            pdf.cell(lbl_ctrl_w - 1.0, cell_ctrl_h, _clean_pdf_text(c_lbl, has_ttf), border=0, align="L")
+            pdf.line(ctrl_x + lbl_ctrl_w, cy, ctrl_x + lbl_ctrl_w, cy + cell_ctrl_h)
+            pdf.set_xy(ctrl_x + lbl_ctrl_w + 1.0, cy)
+            pdf.set_font(fn, "B" if c_idx == 0 else "", 7.3)
+            pdf.cell(val_ctrl_w - 1.0, cell_ctrl_h, _clean_pdf_text(c_val, has_ttf), border=0, align="L")
+
+        # 2. Document Title (Centered Box)
+        title_y = hdr_top_y + hdr_h
+        title_h = 6.6
+        pdf.rect(left_m, title_y, usable_w, title_h)
+        pdf.set_xy(left_m, title_y)
+        pdf.set_font(fn, "B", 11.2)
+        pdf.cell(usable_w, title_h, "COURSE LEARNING OUTCOME EVALUATION RESULT", align="C", border=0)
+
+        # 3. Basic Details Block (Rows 9-13 retrieved from syllabus creation)
+        pdf.set_y(title_y + title_h + 2.0)
+
+        faculty_name = (doc.get("faculty_name") or meta.faculty_name or "").strip()
+        if faculty_name.isupper():
+            faculty_name = faculty_name.title()
+
+        course_code = (doc.get("course_code") or meta.course_code or "").strip()
+        course_title = (doc.get("course_title") or meta.course_title or "").strip()
+        if course_code and course_title.upper().startswith(course_code.upper()):
+            course_title = re.sub(r"^" + re.escape(course_code) + r"\s*[-–:]?\s*", "", course_title, flags=re.I).strip()
+
+        # Strictly exclude course description in basic details (per test & USeP spec)
+        credit_units_raw = doc.get("credit_units") or meta.credit_units or "3 Units"
+        units_short = _format_units_short(credit_units_raw)
+        course_full_info = f"{course_code} - {course_title} ({units_short})"
+
+        semester_ay = (doc.get("semester_ay") or meta.semester_ay or "1st Semester, A.Y. 2026-2027").strip()
+        program_str = (
+            doc.get("program_name")
+            or meta.program_name
+            or doc.get("department")
+            or meta.department
+            or "Bachelor of Science in Electrical Engineering"
+        ).strip()
+
+        meta_rows = [
+            ("Name of Faculty:", faculty_name or "Faculty"),
+            ("Course Title, Description and Units:", course_full_info),
+            ("Semester and Academic Year:", semester_ay),
+            ("Program:", program_str),
+            ("Academic Unit:", academic_unit_str),
         ]
 
-    # Dynamically optimizes table size with available text to maximize space and avoid wastage!
-    line_h = 3.4
-    for r_idx, pr in enumerate(plan_rows):
-        y_r = pdf.get_y()
-        pdf.set_fill_color(255, 242, 204)  # #FFF2CC
+        lbl_w = 58.0
+        val_w = usable_w - lbl_w
 
-        # 1. Calculate wrapped lines for left component label
-        pdf.set_font("Helvetica", "B", 8.5)
-        lbl_lines = _wrap_pdf_text_lines(pdf, pr["label"], comp_col_w - 4.0)
-        max_cell_lines = len(lbl_lines)
+        pdf.set_draw_color(0, 0, 0)
+        pdf.set_line_width(0.25)
+        for k_lbl, v_txt in meta_rows:
+            cur_y = pdf.get_y()
+            pdf.set_font(fn, "", 8.4)
+            wrapped_val_lines = _wrap_pdf_text_lines(pdf, v_txt, val_w - 3.0, has_ttf)
+            line_cnt = len(wrapped_val_lines)
+            row_h = max(5.2, line_cnt * 3.8 + 1.4)
 
-        # 2. Calculate wrapped lines for each CLO cell block
-        pdf.set_font("Helvetica", "", 7.8)
-        wrapped_clo_cells = {}
+            pdf.rect(left_m, cur_y, lbl_w, row_h)
+            pdf.set_xy(left_m + 1.5, cur_y + max(0.6, (row_h - 3.8) / 2.0))
+            pdf.set_font(fn, "B", 8.4)
+            pdf.cell(lbl_w - 3.0, 3.8, _clean_pdf_text(k_lbl, has_ttf), border=0, align="L")
+
+            pdf.rect(left_m + lbl_w, cur_y, val_w, row_h)
+            pdf.set_font(fn, "", 8.4)
+            total_txt_h = line_cnt * 3.8
+            val_start_y = cur_y + max(0.6, (row_h - total_txt_h) / 2.0)
+            for l_i, l_str in enumerate(wrapped_val_lines):
+                pdf.set_xy(left_m + lbl_w + 1.5, val_start_y + l_i * 3.8)
+                pdf.cell(val_w - 3.0, 3.8, l_str, border=0, align="L")
+
+            pdf.set_y(cur_y + row_h)
+
+        pdf.ln(2.5)
+
+        n_clos = max(1, len(outcomes))
+        comp_col_w = 54.0
+        clo_area_w = usable_w - comp_col_w  # 120.0 mm
+        clo_col_w = clo_area_w / n_clos
+        hdr_h1 = 5.0
+        hdr_h2 = 5.0
+
+        def draw_table1_header(include_title: bool = True):
+            if include_title:
+                pdf.set_font(fn, "B", 9.0)
+                pdf.cell(usable_w, 5.0, "COURSE ASSESSMENT PLAN (As declared in the Syllabus)", align="C", new_x="LMARGIN", new_y="NEXT")
+            y_h = pdf.get_y()
+            pdf.set_draw_color(0, 0, 0)
+            pdf.set_line_width(0.25)
+
+            pdf.set_fill_color(255, 217, 102)  # #FFD966
+            pdf.rect(left_m, y_h, comp_col_w, hdr_h1 + hdr_h2, style="DF")
+            pdf.set_xy(left_m + 1.5, y_h + 2.6)
+            pdf.set_font(fn, "B", 8.4)
+            pdf.cell(comp_col_w - 3.0, 4.8, "Assessment Component", border=0, align="L")
+
+            pdf.set_fill_color(241, 194, 50)  # #F1C232
+            pdf.set_xy(left_m + comp_col_w, y_h)
+            pdf.cell(clo_area_w, hdr_h1, "Course Assessment Plan", border=1, align="C", fill=True)
+
+            pdf.set_fill_color(255, 217, 102)  # #FFD966
+            pdf.set_xy(left_m + comp_col_w, y_h + hdr_h1)
+            for co in outcomes:
+                pdf.cell(clo_col_w, hdr_h2, _clean_pdf_text(co.co_id, has_ttf), border=1, align="C", fill=True)
+            pdf.set_y(y_h + hdr_h1 + hdr_h2)
+
+        def draw_table2_header(include_title: bool = True):
+            if include_title:
+                pdf.set_font(fn, "B", 9.0)
+                pdf.cell(
+                    usable_w,
+                    5.0,
+                    "COURSE LEARNING OUTCOME EVALUATION RESULT (Based on Class Record)",
+                    align="C",
+                    new_x="LMARGIN",
+                    new_y="NEXT",
+                )
+            y_h = pdf.get_y()
+            pdf.set_draw_color(0, 0, 0)
+            pdf.set_line_width(0.25)
+
+            pdf.set_fill_color(147, 196, 125)  # #93C47D
+            pdf.rect(left_m, y_h, comp_col_w, hdr_h1 + hdr_h2, style="DF")
+            pdf.set_xy(left_m + 1.5, y_h + 2.6)
+            pdf.set_font(fn, "B", 8.4)
+            pdf.cell(comp_col_w - 3.0, 4.8, "Assessment Component", border=0, align="L")
+
+            pdf.set_fill_color(106, 168, 79)  # #6AA84F
+            pdf.set_xy(left_m + comp_col_w, y_h)
+            pdf.cell(clo_area_w, hdr_h1, "Course Assessment Plan", border=1, align="C", fill=True)
+
+            pdf.set_fill_color(147, 196, 125)  # #93C47D
+            pdf.set_xy(left_m + comp_col_w, y_h + hdr_h1)
+            for co in outcomes:
+                pdf.cell(clo_col_w, hdr_h2, _clean_pdf_text(co.co_id, has_ttf), border=1, align="C", fill=True)
+            pdf.set_y(y_h + hdr_h1 + hdr_h2)
+
+        # 4. TABLE 1: COURSE ASSESSMENT PLAN (As declared in the Syllabus)
+        draw_table1_header(include_title=True)
+
+        cap_data = meta.course_assessment_plan if getattr(meta, "course_assessment_plan", None) else []
+        if cap_data:
+            plan_rows = [
+                {
+                    "label": r.get("component_name") or r.get("code") or "Summative Assessment",
+                    "clo_plans": r.get("clo_plans") or {},
+                }
+                for r in cap_data
+                if not str(r.get("code") or "").upper().startswith("FA")
+            ]
+        else:
+            plan_rows = [
+                {
+                    "label": sa_r["label"],
+                    "clo_plans": {
+                        co.co_id: (DEFAULT_ASSESSMENT_PLAN_CELL_TEXT if sa_r["clo_aligned"].get(co.co_id, True) else "N/A")
+                        for co in outcomes
+                    },
+                }
+                for sa_r in sa_rows
+            ]
+
+        line_h = 3.5
+        for pr in plan_rows:
+            pdf.set_font(fn, "B", 8.2)
+            lbl_lines = _wrap_pdf_text_lines(pdf, pr["label"], comp_col_w - 3.5, has_ttf)
+            max_cell_lines = len(lbl_lines)
+
+            pdf.set_font(fn, "", 7.6)
+            wrapped_clo_cells = {}
+            for co in outcomes:
+                cell_txt = pr["clo_plans"].get(co.co_id, "") or "N/A"
+                c_lines = _wrap_pdf_text_lines(pdf, cell_txt, clo_col_w - 2.6, has_ttf)
+                wrapped_clo_cells[co.co_id] = c_lines
+                if len(c_lines) > max_cell_lines:
+                    max_cell_lines = len(c_lines)
+
+            body_row_h = max(8.5, max_cell_lines * line_h + 2.6)
+
+            # Prevent mid-row split & repeat Table 1 header cleanly on continuation page
+            if pdf.get_y() + body_row_h > y_max:
+                pdf.add_page()
+                pdf.set_y(14.0)
+                draw_table1_header(include_title=False)
+
+            y_r = pdf.get_y()
+            pdf.set_fill_color(255, 242, 204)  # #FFF2CC
+
+            pdf.rect(left_m, y_r, comp_col_w, body_row_h, style="DF")
+            pdf.set_font(fn, "B", 8.2)
+            lbl_total_h = len(lbl_lines) * 3.7
+            start_lbl_y = y_r + max(1.0, (body_row_h - lbl_total_h) / 2.0)
+            for l_i, l_txt in enumerate(lbl_lines):
+                pdf.set_xy(left_m + 1.5, start_lbl_y + l_i * 3.7)
+                pdf.cell(comp_col_w - 3.0, 3.7, l_txt, border=0, align="L")
+
+            pdf.set_font(fn, "", 7.6)
+            for c_idx, co in enumerate(outcomes):
+                cx = left_m + comp_col_w + c_idx * clo_col_w
+                pdf.rect(cx, y_r, clo_col_w, body_row_h, style="DF")
+                lines = wrapped_clo_cells.get(co.co_id, [])
+                if lines:
+                    total_txt_h = len(lines) * line_h
+                    start_y = y_r + max(1.0, (body_row_h - total_txt_h) / 2.0)
+                    for l_i, line_str in enumerate(lines):
+                        pdf.set_xy(cx + 1.0, start_y + l_i * line_h)
+                        pdf.cell(clo_col_w - 2.0, line_h, line_str, border=0, align="C")
+
+            pdf.set_y(y_r + body_row_h)
+
+        pdf.ln(3.0)
+
+        # 5. TABLE 2: COURSE LEARNING OUTCOME EVALUATION RESULT (Based on Class Record)
+        # Ensure Table 2 title + header + at least 1 row fit before starting
+        if pdf.get_y() + 26.0 > y_max:
+            pdf.add_page()
+            pdf.set_y(14.0)
+
+        draw_table2_header(include_title=True)
+
+        eval_row_h = 5.4
+        for sa_r in sa_rows:
+            pdf.set_font(fn, "B", 8.2)
+            lbl_lines = _wrap_pdf_text_lines(pdf, sa_r["label"], comp_col_w - 3.0, has_ttf)
+            rh = max(eval_row_h, len(lbl_lines) * 3.8 + 1.6)
+
+            if pdf.get_y() + rh > y_max:
+                pdf.add_page()
+                pdf.set_y(14.0)
+                draw_table2_header(include_title=False)
+
+            y_r = pdf.get_y()
+            pdf.set_fill_color(217, 234, 211)  # #D9EAD3
+            pdf.rect(left_m, y_r, comp_col_w, rh, style="DF")
+            pdf.set_font(fn, "B", 8.2)
+            start_lbl_y = y_r + max(0.8, (rh - len(lbl_lines) * 3.8) / 2.0)
+            for l_i, l_txt in enumerate(lbl_lines):
+                pdf.set_xy(left_m + 1.5, start_lbl_y + l_i * 3.8)
+                pdf.cell(comp_col_w - 3.0, 3.8, l_txt, border=0, align="L")
+
+            pdf.set_font(fn, "", 8.4)
+            for c_idx, co in enumerate(outcomes):
+                cx = left_m + comp_col_w + c_idx * clo_col_w
+                is_aligned = sa_r["clo_aligned"].get(co.co_id, False)
+                val_display = f"{sa_r['clo_pass_pcts'].get(co.co_id, 0.0):.0f}%" if is_aligned else ""
+                pdf.set_xy(cx, y_r)
+                pdf.cell(clo_col_w, rh, val_display, border=1, align="C", fill=True)
+            pdf.set_y(y_r + rh)
+
+        # Overall (Weighted Average %) Row
+        if pdf.get_y() + eval_row_h + 10.0 > y_max:
+            pdf.add_page()
+            pdf.set_y(14.0)
+            draw_table2_header(include_title=False)
+
+        pdf.set_fill_color(217, 234, 211)
+        pdf.set_font(fn, "B", 8.3)
+        pdf.set_x(left_m)
+        pdf.cell(comp_col_w, eval_row_h, " Overall (Weighted Average %)", border=1, align="L", fill=True)
         for co in outcomes:
-            cell_txt = pr["clo_plans"].get(co.co_id, "")
-            if not cell_txt:
-                cell_txt = "N/A"
-            c_lines = _wrap_pdf_text_lines(pdf, cell_txt, clo_col_w - 3.0) if cell_txt else []
-            wrapped_clo_cells[co.co_id] = c_lines
-            if len(c_lines) > max_cell_lines:
-                max_cell_lines = len(c_lines)
+            ov_pct = overall_weighted.get(co.co_id, 0.0)
+            pdf.cell(clo_col_w, eval_row_h, f"{ov_pct:.2f}%", border=1, align="C", fill=True)
+        pdf.ln(eval_row_h + 1.8)
 
-        # Dynamic space optimization: compact height adapts to content
-        needed_h = max(8.5, max_cell_lines * line_h + 2.5)
-        body_row_h = needed_h
+        # 6. Explanatory Note below Table 2
+        pdf.set_text_color(0, 0, 0)
+        pdf.set_font(fn, "", 7.5)
+        note_text = (
+            "Note: Weighted Average is computed as **Summation of Score x (weight/total applicable weights)**. "
+            "An overall rating of below 50% indicates non-attainment of the course outcome and adjustment in "
+            "the TLAs and assessment activities may be required. Submit this together with the Class Record."
+        )
+        pdf.set_x(left_m)
+        pdf.multi_cell(usable_w, 3.6, _clean_pdf_text(note_text, has_ttf), align="L", markdown=True)
+        pdf.ln(3.0)
 
-        # Draw left component cell block
-        pdf.rect(left_m, y_r, comp_col_w, body_row_h, style="DF")
-        pdf.set_font("Helvetica", "B", 8.5)
-        lbl_total_h = len(lbl_lines) * 3.8
-        start_lbl_y = y_r + max(1.0, (body_row_h - lbl_total_h) / 2.0)
-        for l_i, l_txt in enumerate(lbl_lines):
-            pdf.set_xy(left_m + 1.5, start_lbl_y + l_i * 3.8)
-            pdf.cell(comp_col_w - 3.0, 3.8, _clean_pdf_text(l_txt), border=0, align="L")
+        # 7. Signatories & Actions Needed Boxes (Keep whole block intact; ~48 mm height)
+        if pdf.get_y() + 48.0 > y_max:
+            pdf.add_page()
+            pdf.set_y(16.0)
 
-        # Draw each CLO column cell block with wrapped, centered text
-        pdf.set_font("Helvetica", "", 7.8)
-        for c_idx, co in enumerate(outcomes):
-            cx = left_m + comp_col_w + c_idx * clo_col_w
-            pdf.rect(cx, y_r, clo_col_w, body_row_h, style="DF")
-            lines = wrapped_clo_cells.get(co.co_id, [])
-            if lines:
-                total_txt_h = len(lines) * line_h
-                start_y = y_r + max(1.0, (body_row_h - total_txt_h) / 2.0)
-                for l_i, line_str in enumerate(lines):
-                    pdf.set_xy(cx + 1.0, start_y + l_i * line_h)
-                    pdf.cell(clo_col_w - 2.0, line_h, _clean_pdf_text(line_str), border=0, align="C")
+        sig_y = pdf.get_y()
+        left_sig_x = left_m
+        right_sig_x = left_m + 96.0
+        sig_w = 78.0
 
-        pdf.set_y(y_r + body_row_h)
+        # Resolve optional e-signatures from workflow if available
+        wf_sigs = {}
+        for s in (doc.get("workflow", {}).get("signatures") or []):
+            if s.get("role"):
+                wf_sigs[s["role"]] = s
 
-    pdf.ln(2.2)
+        fac_sig_obj = wf_sigs.get("faculty") or {}
+        ph_sig_obj = wf_sigs.get("program_head") or {}
 
-    # 5. TABLE 2: COURSE LEARNING OUTCOME EVALUATION RESULT (Based on Class Record)
-    pdf.set_font("Helvetica", "B", 9.0)
-    pdf.cell(
-        usable_w,
-        4.8,
-        "COURSE LEARNING OUTCOME EVALUATION RESULT (Based on Class Record)",
-        align="C",
-        new_x="LMARGIN",
-        new_y="NEXT",
-    )
+        pdf.set_font(fn, "", 8.4)
+        pdf.set_xy(left_sig_x, sig_y)
+        pdf.cell(sig_w, 4.2, "Prepared by:", border=0, align="L")
+        pdf.set_xy(right_sig_x, sig_y)
+        pdf.cell(sig_w, 4.2, "Reviewed and Noted by:", border=0, align="L")
 
-    y_eval_hdr = pdf.get_y()
-    pdf.set_draw_color(0, 0, 0)
-    pdf.set_line_width(0.25)
+        # Optional embedded e-signatures
+        fac_tmp = _save_data_url_image(fac_sig_obj.get("signature_data") or "")
+        if fac_tmp:
+            if str(fac_sig_obj.get("signature_data") or "").startswith("data:image"):
+                temp_sig_files.append(fac_tmp)
+            try:
+                pdf.image(fac_tmp, x=left_sig_x + 6.0, y=sig_y + 3.5, w=30.0, h=9.0)
+            except Exception:
+                pass
 
-    # Left merged header cell: "Assessment Component" (Green #93C47D)
-    pdf.set_fill_color(147, 196, 125)  # #93C47D
-    pdf.rect(left_m, y_eval_hdr, comp_col_w, hdr_h1 + hdr_h2, style="DF")
-    pdf.set_xy(left_m + 1.5, y_eval_hdr + 2.4)
-    pdf.set_font("Helvetica", "B", 8.5)
-    pdf.cell(comp_col_w - 3.0, 4.8, "Assessment Component", border=0, align="L")
+        ph_tmp = _save_data_url_image(ph_sig_obj.get("signature_data") or "")
+        if ph_tmp:
+            if str(ph_sig_obj.get("signature_data") or "").startswith("data:image"):
+                temp_sig_files.append(ph_tmp)
+            try:
+                pdf.image(ph_tmp, x=right_sig_x + 6.0, y=sig_y + 3.5, w=30.0, h=9.0)
+            except Exception:
+                pass
 
-    # Right top header cell: "Course Assessment Plan" (Green #6AA84F)
-    pdf.set_fill_color(106, 168, 79)  # #6AA84F
-    pdf.set_xy(left_m + comp_col_w, y_eval_hdr)
-    pdf.cell(clo_area_w, hdr_h1, "Course Assessment Plan", border=1, align="C", fill=True)
+        # Crisp signature lines
+        pdf.set_draw_color(0, 0, 0)
+        pdf.set_line_width(0.22)
+        pdf.line(left_sig_x, sig_y + 12.2, left_sig_x + 68.0, sig_y + 12.2)
+        pdf.line(right_sig_x, sig_y + 12.2, right_sig_x + 68.0, sig_y + 12.2)
 
-    # Right sub-header cells: CLO1, CLO2, ...
-    pdf.set_fill_color(147, 196, 125)  # #93C47D
-    pdf.set_xy(left_m + comp_col_w, y_eval_hdr + hdr_h1)
-    for co in outcomes:
-        pdf.cell(clo_col_w, hdr_h2, _clean_pdf_text(co.co_id), border=1, align="C", fill=True)
+        name_y = sig_y + 13.0
+        faculty_sig = (faculty_name or meta.faculty_name or "FACULTY").upper()
+        prog_head_sig = (doc.get("program_head") or meta.program_head or ph_sig_obj.get("full_name") or "PROGRAM HEAD").strip().upper()
 
-    pdf.set_y(y_eval_hdr + hdr_h1 + hdr_h2)
+        pdf.set_font(fn, "B", 8.8)
+        pdf.set_xy(left_sig_x, name_y)
+        pdf.cell(sig_w, 4.2, _clean_pdf_text(faculty_sig, has_ttf), border=0, align="L")
+        pdf.set_xy(right_sig_x, name_y)
+        pdf.cell(sig_w, 4.2, _clean_pdf_text(prog_head_sig, has_ttf), border=0, align="L")
 
-    eval_row_h = 5.0
-    for r_idx, sa_r in enumerate(sa_rows):
-        pdf.set_fill_color(217, 234, 211)  # #D9EAD3
+        pdf.set_font(fn, "", 8.0)
+        pdf.set_xy(left_sig_x, name_y + 4.0)
+        pdf.cell(sig_w, 3.8, "Faculty", border=0, align="L")
+        pdf.set_xy(right_sig_x, name_y + 4.0)
+        pdf.cell(sig_w, 3.8, "Program Head", border=0, align="L")
 
-        pdf.set_font("Helvetica", "B", 8.5)
-        pdf.cell(comp_col_w, eval_row_h, _clean_pdf_text(sa_r["label"]), border=1, align="L", fill=True)
+        date_str = f"Date: {time_utils.now_str('%B %d, %Y')}"
+        date_y = name_y + 8.0
+        pdf.set_xy(left_sig_x, date_y)
+        pdf.cell(sig_w, 3.8, date_str, border=0, align="L")
+        pdf.set_xy(right_sig_x, date_y)
+        pdf.cell(sig_w, 3.8, date_str, border=0, align="L")
 
-        pdf.set_font("Helvetica", "", 8.5)
-        for co in outcomes:
-            is_aligned = sa_r["clo_aligned"].get(co.co_id, False)
-            if is_aligned:
-                pct = sa_r["clo_pass_pcts"].get(co.co_id, 0.0)
-                val_display = f"{pct:.0f}%"
-            else:
-                val_display = ""
-            pdf.cell(clo_col_w, eval_row_h, val_display, border=1, align="C", fill=True)
-        pdf.ln(eval_row_h)
+        # Actions Needed bordered rectangular boxes
+        box_y = date_y + 5.2
+        box_h = 18.0
+        left_box_w = 87.0
+        right_box_w = usable_w - left_box_w  # 87.0 mm
 
-    # Overall (Weighted Average %) Row
-    pdf.set_fill_color(217, 234, 211)
-    pdf.set_font("Helvetica", "B", 8.5)
-    pdf.cell(comp_col_w, eval_row_h, "Overall (Weighted Average %)", border=1, align="L", fill=True)
-    for co in outcomes:
-        ov_pct = overall_weighted.get(co.co_id, 0.0)
-        pdf.cell(clo_col_w, eval_row_h, f"{ov_pct:.2f}%", border=1, align="C", fill=True)
-    pdf.ln(eval_row_h + 1.5)
+        pdf.set_draw_color(0, 0, 0)
+        pdf.set_line_width(0.25)
+        pdf.rect(left_m, box_y, left_box_w, box_h)
+        pdf.rect(left_m + left_box_w, box_y, right_box_w, box_h)
 
-    # 6. Explanatory Note below Table 2
-    pdf.set_text_color(0, 0, 0)
-    pdf.set_font("Helvetica", "", 7.5)
-    note_text = (
-        "Note: Weighted Average is computed as **Summation of Score x (weight/total applicable weights)**. "
-        "An overall rating of below 50% indicates non-attainment of the course outcome and adjustment in "
-        "the TLAs and assessment activities may be required. Submit this together with the Class Record."
-    )
-    pdf.multi_cell(usable_w, 3.4, _clean_pdf_text(note_text), align="L", markdown=True)
-    pdf.ln(2.5)
+        pdf.set_font(fn, "B", 8.0)
+        pdf.set_xy(left_m + 1.5, box_y + 1.2)
+        pdf.cell(50.0, 3.6, "Actions Needed:", border=0, align="L")
+        pdf.set_xy(left_m + left_box_w + 1.5, box_y + 1.2)
+        pdf.cell(50.0, 3.6, "Actions Needed:", border=0, align="L")
 
-    # 7. Signatories & Actions Needed Boxes (Conforming to FM-USeP-MID-10)
-    sig_y = pdf.get_y()
-    left_sig_x = left_m
-    right_sig_x = left_m + 104.0
-    sig_w = 68.0
-
-    pdf.set_font("Helvetica", "", 8.5)
-    pdf.set_xy(left_sig_x, sig_y)
-    pdf.cell(60.0, 4.2, "Prepared by:", border=0, align="L")
-    pdf.set_xy(right_sig_x, sig_y)
-    pdf.cell(60.0, 4.2, "Reviewed and Noted by:", border=0, align="L")
-
-    name_y = sig_y + 8.5
-    faculty_sig = faculty_name.upper() if faculty_name else (meta.faculty_name or "").upper()
-    prog_head_sig = (doc.get("program_head") or meta.program_head or "").strip().upper()
-
-    pdf.set_font("Helvetica", "B", 9.0)
-    pdf.set_xy(left_sig_x, name_y)
-    pdf.cell(85.0, 4.4, _clean_pdf_text(faculty_sig), border=0, align="L")
-    pdf.set_xy(right_sig_x, name_y)
-    pdf.cell(sig_w, 4.4, _clean_pdf_text(prog_head_sig), border=0, align="L")
-
-    pdf.set_font("Helvetica", "", 8.0)
-    pdf.set_xy(left_sig_x, name_y + 4.0)
-    pdf.cell(85.0, 3.8, "Faculty", border=0, align="L")
-    pdf.set_xy(right_sig_x, name_y + 4.0)
-    pdf.cell(sig_w, 3.8, "Program Head", border=0, align="L")
-
-    now = datetime.now()
-    date_str = f"Date: {now.strftime('%B %d, %Y')}"
-    date_y = name_y + 8.0
-    pdf.set_xy(left_sig_x, date_y)
-    pdf.cell(85.0, 3.8, date_str, border=0, align="L")
-    pdf.set_xy(right_sig_x, date_y)
-    pdf.cell(sig_w, 3.8, date_str, border=0, align="L")
-
-    # Actions Needed bordered rectangular boxes
-    box_y = date_y + 5.0
-    box_h = 16.0
-    left_box_w = 85.0
-    right_box_w = usable_w - left_box_w  # 89.0 mm
-
-    pdf.set_draw_color(0, 0, 0)
-    pdf.set_line_width(0.25)
-    pdf.rect(left_m, box_y, left_box_w, box_h)
-    pdf.rect(left_m + left_box_w, box_y, right_box_w, box_h)
-
-    pdf.set_font("Helvetica", "", 8.0)
-    pdf.set_xy(left_m + 1.5, box_y + 1.2)
-    pdf.cell(50.0, 3.6, "Actions Needed:", border=0, align="L")
-    pdf.set_xy(left_m + left_box_w + 1.5, box_y + 1.2)
-    pdf.cell(50.0, 3.6, "Actions Needed:", border=0, align="L")
-
-    return bytes(pdf.output())
+        return bytes(pdf.output())
+    finally:
+        for tf in temp_sig_files:
+            try:
+                if os.path.exists(tf):
+                    os.remove(tf)
+            except Exception:
+                pass

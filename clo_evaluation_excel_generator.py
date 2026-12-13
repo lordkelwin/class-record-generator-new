@@ -19,8 +19,9 @@ Features:
 import io
 import os
 import re
-from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
+
+import time_utils
 
 import openpyxl
 from openpyxl.drawing.image import Image
@@ -557,8 +558,7 @@ def generate_clo_evaluation_excel_bytes(
     c_pt.alignment = Alignment(horizontal="center", vertical="center")
 
     # Date
-    now = datetime.now()
-    date_display = f"Date: {now.strftime('%B %d, %Y')}"
+    date_display = f"Date: {time_utils.now_str('%B %d, %Y')}"
     ws.merge_cells(f"A{sig_r5}:B{sig_r5}")
     ws.merge_cells(f"D{sig_r5}:{last_col_let}{sig_r5}")
     c_fd = ws.cell(row=sig_r5, column=1, value=date_display)

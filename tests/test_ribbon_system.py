@@ -79,6 +79,7 @@ class TestRibbonSystem(unittest.TestCase):
             "stepBtnTabReceiptAck",
             "stepBtnTabTos",
             "stepBtnTabCloreport",
+            "stepBtnTabCdioIga",
             "stepBtnTabCqi"
         ]
 
@@ -99,9 +100,10 @@ class TestRibbonSystem(unittest.TestCase):
             ("stepBtnTabReceiptAck", "5"),
             ("stepBtnTabTos", "6"),
             ("stepBtnTabCloreport", "7"),
-            ("stepBtnTabCqi", "8")
+            ("stepBtnTabCdioIga", "8"),
+            ("stepBtnTabCqi", "9")
         ]
-        self.assertEqual(len(matches), 8)
+        self.assertEqual(len(matches), 9)
         for i, (btn_id, num) in enumerate(expected_badges):
             self.assertEqual(matches[i][0], btn_id)
             self.assertEqual(matches[i][1].strip(), num)

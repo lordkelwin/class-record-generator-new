@@ -12,7 +12,8 @@ import json
 import sqlite3
 import logging
 from typing import Dict, List, Any, Optional
-from datetime import datetime
+
+import time_utils
 
 logger = logging.getLogger(__name__)
 
@@ -265,6 +266,28 @@ def init_db() -> None:
             )
         """)
 
+        # 11. User-Scoped In-App Notifications table
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS user_notifications (
+                id TEXT PRIMARY KEY,
+                recipient_username TEXT NOT NULL,
+                event_type TEXT,
+                title TEXT,
+                message TEXT,
+                course_id TEXT,
+                course_code TEXT,
+                course_title TEXT,
+                target_tab TEXT,
+                target_ribbon TEXT,
+                actor_username TEXT,
+                actor_name TEXT,
+                dedupe_key TEXT,
+                is_read INTEGER DEFAULT 0,
+                created_at TEXT,
+                read_at TEXT
+            )
+        """)
+
         # Create helpful indexes
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cr_owner ON course_records(owner);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cr_code ON course_records(course_code);")
@@ -274,6 +297,8 @@ def init_db() -> None:
         cur.execute("CREATE INDEX IF NOT EXISTS idx_srs_cid ON syllabus_reviews_and_signatures(course_id);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_sr_sub_sid ON survey_responses(subject_id, student_id);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cqi_status_sem ON cqi_plans(status, semester_ay);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_un_recipient_created ON user_notifications(recipient_username, created_at DESC);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_un_dedupe ON user_notifications(recipient_username, dedupe_key);")
 
         # Dynamic schema migrations
         try:
@@ -353,7 +378,7 @@ def save_user_to_db(u: Dict[str, Any]) -> None:
     init_db()
     conn = get_db_connection()
     try:
-        now_iso = datetime.now().isoformat()
+        now_iso = time_utils.now_iso()
         username = u.get("username", "").strip()
         if not username:
             return
@@ -438,7 +463,7 @@ def save_users_dict_to_db(users_dict: Dict[str, Dict[str, Any]], purge_missing: 
     conn = get_db_connection()
     try:
         cur = conn.cursor()
-        now_iso = datetime.now().isoformat()
+        now_iso = time_utils.now_iso()
         known_keys = {
             "username", "password_hash", "full_name", "email", "role",
             "workflow_roles", "program_codes", "department", "college",
@@ -610,7 +635,7 @@ def save_students_dict_to_db(students_dict: Dict[str, Dict[str, Any]], purge_mis
     conn = get_db_connection()
     try:
         cur = conn.cursor()
-        now_iso = datetime.now().isoformat()
+        now_iso = time_utils.now_iso()
         if purge_missing and students_dict:
             valid_sids = [str(k).strip() for k in students_dict.keys()]
             placeholders = ",".join("?" for _ in valid_sids)
@@ -703,8 +728,37 @@ def save_course_to_db(doc: Dict[str, Any]) -> None:
     except (ValueError, TypeError):
         credit_units = 3.0
 
-    wf_status = wf.get("status") or "draft"
-    now_iso = datetime.now().isoformat()
+    wf_status = str(wf.get("status") or doc.get("workflow_status") or "draft").strip()
+    is_editable = wf_status in ("draft", "returned")
+    is_approved_flag = (wf_status == "approved") or (
+        not is_editable and bool(wf.get("dean_approved") or doc.get("dean_approved"))
+    )
+    is_locked_flag = not is_editable
+    if isinstance(wf, dict):
+        wf["status"] = wf_status
+        wf["is_locked"] = is_locked_flag
+        wf["approved"] = (wf_status == "approved")
+        wf["dean_approved"] = bool(is_approved_flag)
+        if is_approved_flag:
+            if not wf.get("dean_approved_at"):
+                wf["dean_approved_at"] = doc.get("dean_approved_at") or wf.get("approved_at")
+            if not wf.get("dean_approved_by") and doc.get("dean_approved_by"):
+                wf["dean_approved_by"] = doc.get("dean_approved_by")
+        elif is_editable:
+            wf["dean_approved"] = False
+            wf["approved"] = False
+
+    doc["workflow_status"] = wf_status
+    doc["is_approved"] = (wf_status == "approved")
+    doc["is_locked"] = is_locked_flag
+    doc["dean_approved"] = bool(is_approved_flag)
+    doc["dean_approved_at"] = wf.get("dean_approved_at") or doc.get("dean_approved_at") or wf.get("approved_at")
+    doc["dean_approved_by"] = wf.get("dean_approved_by") or doc.get("dean_approved_by")
+    doc["resolved"] = (wf_status == "approved")
+    if wf_status == "approved":
+        doc["status"] = "Approved"
+
+    now_iso = time_utils.now_iso()
     created_at = doc.get("created_at") or now_iso
 
     # Ensure student_acknowledgments is preserved in workflow, blueprint, and doc
@@ -1151,6 +1205,13 @@ def load_course_from_db(course_id: str) -> Optional[Dict[str, Any]]:
         if not acks:
             acks = wf.get("student_acknowledgments") or bp.get("student_acknowledgments") or []
 
+        wf_status = wf.get("status") or row["workflow_status"] or "draft"
+        if wf and not wf.get("status") and wf_status:
+            wf["status"] = wf_status
+        is_editable = wf_status in ("draft", "returned")
+        is_approved_flag = (wf_status == "approved") or (not is_editable and bool(wf.get("dean_approved")))
+        is_locked_flag = not is_editable
+
         doc = {
             "id": row["course_id"],
             "course_id": row["course_id"],
@@ -1161,6 +1222,13 @@ def load_course_from_db(course_id: str) -> Optional[Dict[str, Any]]:
             "semester_ay": row["semester_ay"],
             "schedule": row["schedule"],
             "program": row["program_code"],
+            "workflow_status": wf_status,
+            "is_approved": (wf_status == "approved"),
+            "is_locked": is_locked_flag,
+            "dean_approved": is_approved_flag,
+            "dean_approved_at": wf.get("dean_approved_at") or wf.get("approved_at"),
+            "dean_approved_by": wf.get("dean_approved_by"),
+            "resolved": (wf_status == "approved"),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             "blueprint": bp,
@@ -1168,6 +1236,8 @@ def load_course_from_db(course_id: str) -> Optional[Dict[str, Any]]:
             "class_record_workflow": cr_wf,
             "student_acknowledgments": acks
         }
+        if wf_status == "approved":
+            doc["status"] = "Approved"
         if isinstance(bp, dict) and "tos" in bp:
             doc["tos"] = bp["tos"]
         return doc
@@ -1228,7 +1298,17 @@ def list_all_courses_from_db() -> List[Dict[str, Any]]:
         rows = cur.execute("SELECT * FROM course_records ORDER BY course_code, section").fetchall()
         courses = []
         for r in rows:
-            courses.append({
+            wf = json.loads(r["workflow_json"] or "{}")
+            wf_status = wf.get("status") or r["workflow_status"] or "draft"
+            is_editable = wf_status in ("draft", "returned")
+            is_approved_flag = (wf_status == "approved") or (not is_editable and bool(wf.get("dean_approved")))
+            acks = []
+            try:
+                if "student_acknowledgments_json" in r.keys() and r["student_acknowledgments_json"]:
+                    acks = json.loads(r["student_acknowledgments_json"])
+            except Exception:
+                pass
+            item = {
                 "id": r["course_id"],
                 "course_id": r["course_id"],
                 "owner": r["owner"],
@@ -1238,13 +1318,23 @@ def list_all_courses_from_db() -> List[Dict[str, Any]]:
                 "semester_ay": r["semester_ay"],
                 "schedule": r["schedule"],
                 "program": r["program_code"],
-                "workflow_status": r["workflow_status"],
+                "workflow_status": wf_status,
+                "is_approved": (wf_status == "approved"),
+                "is_locked": not is_editable,
+                "dean_approved": is_approved_flag,
+                "dean_approved_at": wf.get("dean_approved_at") or wf.get("approved_at"),
+                "dean_approved_by": wf.get("dean_approved_by"),
+                "resolved": (wf_status == "approved"),
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
                 "blueprint": json.loads(r["blueprint_json"] or "{}"),
-                "workflow": json.loads(r["workflow_json"] or "{}"),
-                "class_record_workflow": json.loads(r["class_record_workflow_json"] or "{}")
-            })
+                "workflow": wf,
+                "class_record_workflow": json.loads(r["class_record_workflow_json"] or "{}"),
+                "student_acknowledgments": acks,
+            }
+            if wf_status == "approved":
+                item["status"] = "Approved"
+            courses.append(item)
         return courses
     finally:
         conn.close()
@@ -1358,7 +1448,7 @@ def save_survey_response_db(
     init_db()
     sid_clean = str(student_id or "").strip()
     sub_clean = str(subject_id or "").strip()
-    now_ts = datetime.now().isoformat(timespec="seconds")
+    now_ts = time_utils.now_iso()
 
     conn = get_db_connection()
     try:
@@ -1646,7 +1736,7 @@ def save_cqi_plan_db(plan_data: Dict[str, Any]) -> Dict[str, Any]:
         import firebase_persistence
         return firebase_persistence.save_cqi_plan_db(plan_data)
     init_db()
-    now_ts = datetime.now().isoformat(timespec="seconds")
+    now_ts = time_utils.now_iso()
     cid = str(plan_data.get("course_id") or "").strip()
     conn = get_db_connection()
     try:
@@ -1775,7 +1865,7 @@ def update_cqi_plan_review_db(
             revisit_status=revisit_status,
         )
     init_db()
-    now_ts = datetime.now().isoformat(timespec="seconds")
+    now_ts = time_utils.now_iso()
     cid = str(course_id or "").strip()
     conn = get_db_connection()
     try:
@@ -1796,5 +1886,162 @@ def update_cqi_plan_review_db(
         conn.commit()
         updated = conn.execute("SELECT * FROM cqi_plans WHERE course_id = ?", (cid,)).fetchone()
         return _row_to_cqi_plan_dict(updated) if updated else None
+    finally:
+        conn.close()
+
+
+# ==============================================================================
+# USER-SCOPED IN-APP NOTIFICATIONS PERSISTENCE
+# ==============================================================================
+
+def _row_to_user_notification_dict(r: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": r["id"],
+        "recipient_username": r["recipient_username"],
+        "event_type": r["event_type"] or "",
+        "title": r["title"] or "",
+        "message": r["message"] or "",
+        "course_id": r["course_id"] or "",
+        "course_code": r["course_code"] or "",
+        "course_title": r["course_title"] or "",
+        "target_tab": r["target_tab"] or "",
+        "target_ribbon": r["target_ribbon"] or "",
+        "actor_username": r["actor_username"] or "",
+        "actor_name": r["actor_name"] or "",
+        "dedupe_key": r["dedupe_key"] or "",
+        "is_read": bool(r["is_read"]),
+        "created_at": r["created_at"] or "",
+        "read_at": r["read_at"],
+    }
+
+
+def save_user_notification_to_db(notif: Dict[str, Any]) -> Dict[str, Any]:
+    """Persists a user-scoped notification (deduplicated by recipient + dedupe_key when provided)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.save_user_notification_to_db(notif)
+    init_db()
+    recipient = str(notif.get("recipient_username") or "").strip().lower()
+    if not recipient:
+        return notif
+    dedupe_key = str(notif.get("dedupe_key") or "").strip()
+    nid = str(notif.get("id") or "").strip()
+    if not nid:
+        import uuid
+        nid = f"notif_{uuid.uuid4().hex[:16]}"
+    created_at = str(notif.get("created_at") or "").strip() or time_utils.now_iso()
+    is_read_int = 1 if notif.get("is_read") else 0
+    read_at = notif.get("read_at")
+
+    conn = get_db_connection()
+    try:
+        if dedupe_key:
+            existing = conn.execute(
+                "SELECT * FROM user_notifications WHERE recipient_username = ? AND dedupe_key = ? LIMIT 1",
+                (recipient, dedupe_key),
+            ).fetchone()
+            if existing:
+                return _row_to_user_notification_dict(existing)
+
+        conn.execute(
+            """
+            INSERT INTO user_notifications (
+                id, recipient_username, event_type, title, message,
+                course_id, course_code, course_title, target_tab, target_ribbon,
+                actor_username, actor_name, dedupe_key, is_read, created_at, read_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                message = excluded.message,
+                is_read = excluded.is_read,
+                read_at = excluded.read_at
+            """,
+            (
+                nid,
+                recipient,
+                str(notif.get("event_type") or "").strip(),
+                str(notif.get("title") or "").strip(),
+                str(notif.get("message") or "").strip(),
+                str(notif.get("course_id") or "").strip(),
+                str(notif.get("course_code") or "").strip(),
+                str(notif.get("course_title") or "").strip(),
+                str(notif.get("target_tab") or "").strip(),
+                str(notif.get("target_ribbon") or "").strip(),
+                str(notif.get("actor_username") or "").strip(),
+                str(notif.get("actor_name") or "").strip(),
+                dedupe_key,
+                is_read_int,
+                created_at,
+                read_at,
+            ),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM user_notifications WHERE id = ?", (nid,)).fetchone()
+        return _row_to_user_notification_dict(row) if row else dict(notif, id=nid, recipient_username=recipient, created_at=created_at)
+    finally:
+        conn.close()
+
+
+def list_user_notifications_from_db(recipient_username: str, limit: int = 40) -> List[Dict[str, Any]]:
+    """Lists persisted notifications scoped strictly to recipient_username, newest first."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.list_user_notifications_from_db(recipient_username, limit=limit)
+    recipient = str(recipient_username or "").strip().lower()
+    if not recipient:
+        return []
+    init_db()
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM user_notifications WHERE LOWER(recipient_username) = ? ORDER BY created_at DESC LIMIT ?",
+            (recipient, max(1, int(limit or 40))),
+        ).fetchall()
+        return [_row_to_user_notification_dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def mark_user_notification_read_in_db(recipient_username: str, notif_id: str) -> bool:
+    """Marks a single notification as read only if owned by recipient_username."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.mark_user_notification_read_in_db(recipient_username, notif_id)
+    recipient = str(recipient_username or "").strip().lower()
+    nid = str(notif_id or "").strip()
+    if not recipient or not nid:
+        return False
+    init_db()
+    now_ts = time_utils.now_iso()
+    conn = get_db_connection()
+    try:
+        cur = conn.execute(
+            "UPDATE user_notifications SET is_read = 1, read_at = COALESCE(read_at, ?) WHERE id = ? AND LOWER(recipient_username) = ?",
+            (now_ts, nid, recipient),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def mark_all_user_notifications_read_in_db(recipient_username: str) -> int:
+    """Marks all unread notifications for recipient_username as read."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.mark_all_user_notifications_read_in_db(recipient_username)
+    recipient = str(recipient_username or "").strip().lower()
+    if not recipient:
+        return 0
+    init_db()
+    now_ts = time_utils.now_iso()
+    conn = get_db_connection()
+    try:
+        cur = conn.execute(
+            "UPDATE user_notifications SET is_read = 1, read_at = COALESCE(read_at, ?) WHERE LOWER(recipient_username) = ? AND is_read = 0",
+            (now_ts, recipient),
+        )
+        conn.commit()
+        return int(cur.rowcount or 0)
     finally:
         conn.close()

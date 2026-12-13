@@ -12,18 +12,83 @@ Maps every operation from db_persistence.py onto Cloud Firestore collections:
 """
 
 import copy
+import json
 import logging
+import os
 import re
 import threading
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
 import config
+import time_utils
+
+COURSE_PAYLOAD_SOFT_LIMIT = 500_000
+BLOB_CHUNK_MAX_BYTES = 350_000
+BLOB_REF_PREFIX = "__blob_ref__:"
 
 logger = logging.getLogger(__name__)
 
 _FS_LOCK = threading.RLock()
 _FS_CLIENT = None
+
+# Short-lived thread-safe in-memory TTL cache to prevent repeated full-collection Firestore
+# streams on concurrent saves / cell edits. Explicitly invalidated on writes.
+_CACHE_LOCK = threading.RLock()
+DEFAULT_CACHE_TTL_SECONDS = float(os.environ.get("FIRESTORE_CACHE_TTL_SECONDS", "20.0") or 20.0)
+_USERS_CACHE: Optional[Tuple[float, int, Dict[str, Dict[str, Any]]]] = None
+_STUDENTS_CACHE: Optional[Tuple[float, int, Dict[str, Dict[str, Any]]]] = None
+_COURSES_CACHE: Dict[str, Tuple[float, int, Dict[str, Any]]] = {}
+_NOTIFS_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
+_COURSE_CHUNK_META: Dict[str, int] = {}
+
+
+def invalidate_users_cache() -> None:
+    """Clears the in-memory users TTL cache."""
+    global _USERS_CACHE
+    with _CACHE_LOCK:
+        _USERS_CACHE = None
+
+
+def invalidate_students_cache() -> None:
+    """Clears the in-memory students TTL cache."""
+    global _STUDENTS_CACHE
+    with _CACHE_LOCK:
+        _STUDENTS_CACHE = None
+
+
+def invalidate_course_cache(course_id: Optional[str] = None) -> None:
+    """Clears cached course entry for course_id, or all courses when course_id is None."""
+    with _CACHE_LOCK:
+        if course_id is None:
+            _COURSES_CACHE.clear()
+        else:
+            cid = str(course_id or "").strip()
+            if cid:
+                _COURSES_CACHE.pop(cid, None)
+                _COURSES_CACHE.pop(_safe_doc_id(cid), None)
+
+
+def invalidate_notifications_cache(recipient_username: Optional[str] = None) -> None:
+    """Clears cached user notifications for recipient_username, or all users when None."""
+    with _CACHE_LOCK:
+        if recipient_username is None:
+            _NOTIFS_CACHE.clear()
+        else:
+            uname = str(recipient_username or "").strip().lower()
+            if uname:
+                _NOTIFS_CACHE.pop(uname, None)
+
+
+def invalidate_all_caches() -> None:
+    """Clears all Firestore in-memory TTL caches."""
+    global _USERS_CACHE, _STUDENTS_CACHE
+    with _CACHE_LOCK:
+        _USERS_CACHE = None
+        _STUDENTS_CACHE = None
+        _COURSES_CACHE.clear()
+        _NOTIFS_CACHE.clear()
+        _COURSE_CHUNK_META.clear()
 
 
 def set_firestore_client_for_tests(client: Any) -> None:
@@ -31,6 +96,7 @@ def set_firestore_client_for_tests(client: Any) -> None:
     global _FS_CLIENT
     with _FS_LOCK:
         _FS_CLIENT = client
+    invalidate_all_caches()
 
 
 def _get_db():
@@ -179,13 +245,24 @@ def aggregate_course_surveys_from_dicts(
 # ==============================================================================
 
 def load_users_from_db() -> Dict[str, Dict[str, Any]]:
+    global _USERS_CACHE
     db = _get_db()
+    db_ident = id(db)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        if _USERS_CACHE is not None:
+            exp, cached_db_id, cached_data = _USERS_CACHE
+            if cached_db_id == db_ident and exp > now:
+                return copy.deepcopy(cached_data)
+
     out: Dict[str, Dict[str, Any]] = {}
     for snap in db.collection("app_users").stream():
         data = snap.to_dict() or {}
         uname = str(data.get("username") or snap.id).strip()
         if uname:
             out[uname] = data
+    with _CACHE_LOCK:
+        _USERS_CACHE = (time.monotonic() + DEFAULT_CACHE_TTL_SECONDS, db_ident, copy.deepcopy(out))
     return out
 
 
@@ -194,12 +271,13 @@ def save_user_to_db(u: Dict[str, Any]) -> None:
     if not username:
         return
     db = _get_db()
-    now_iso = datetime.now().isoformat()
+    now_iso = time_utils.now_iso()
     payload = copy.deepcopy(u)
     payload.setdefault("created_at", now_iso)
     payload["updated_at"] = now_iso
     payload["username"] = username
     db.collection("app_users").document(_safe_doc_id(username.lower())).set(payload)
+    invalidate_users_cache()
 
 
 def delete_user_from_db(username: str) -> bool:
@@ -216,12 +294,13 @@ def delete_user_from_db(username: str) -> bool:
             if str(d.get("username") or "").strip().lower() == uname:
                 snap.reference.delete()
                 existed = True
+    invalidate_users_cache()
     return existed
 
 
 def save_users_dict_to_db(users_dict: Dict[str, Dict[str, Any]], purge_missing: bool = True) -> None:
     db = _get_db()
-    now_iso = datetime.now().isoformat()
+    now_iso = time_utils.now_iso()
     col = db.collection("app_users")
     valid_ids = {_safe_doc_id((u.get("username") or k).strip().lower()) for k, u in (users_dict or {}).items() if (u.get("username") or k).strip()}
 
@@ -248,6 +327,7 @@ def save_users_dict_to_db(users_dict: Dict[str, Dict[str, Any]], purge_missing: 
             ops = 0
     if ops:
         batch.commit()
+    invalidate_users_cache()
 
 
 # ==============================================================================
@@ -255,13 +335,24 @@ def save_users_dict_to_db(users_dict: Dict[str, Dict[str, Any]], purge_missing: 
 # ==============================================================================
 
 def load_students_from_db() -> Dict[str, Dict[str, Any]]:
+    global _STUDENTS_CACHE
     db = _get_db()
+    db_ident = id(db)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        if _STUDENTS_CACHE is not None:
+            exp, cached_db_id, cached_data = _STUDENTS_CACHE
+            if cached_db_id == db_ident and exp > now:
+                return copy.deepcopy(cached_data)
+
     out: Dict[str, Dict[str, Any]] = {}
     for snap in db.collection("app_students").stream():
         data = snap.to_dict() or {}
         sid = str(data.get("student_id") or snap.id).strip()
         if sid:
             out[sid] = data
+    with _CACHE_LOCK:
+        _STUDENTS_CACHE = (time.monotonic() + DEFAULT_CACHE_TTL_SECONDS, db_ident, copy.deepcopy(out))
     return out
 
 
@@ -273,6 +364,7 @@ def delete_student_from_db(student_id: str) -> bool:
     ref = db.collection("app_students").document(_safe_doc_id(sid))
     existed = ref.get().exists
     ref.delete()
+    invalidate_students_cache()
     return existed
 
 
@@ -288,14 +380,15 @@ def disenroll_student_from_course_db(student_id: str, course_id: str) -> bool:
         data = snap.to_dict() or {}
         enrolled = data.get("enrolled_courses") or []
         data["enrolled_courses"] = [c for c in enrolled if str(c).strip().lower() != cid.lower()]
-        data["updated_at"] = datetime.now().isoformat()
+        data["updated_at"] = time_utils.now_iso()
         ref.set(data)
+    invalidate_students_cache()
     return True
 
 
 def save_students_dict_to_db(students_dict: Dict[str, Dict[str, Any]], purge_missing: bool = True) -> None:
     db = _get_db()
-    now_iso = datetime.now().isoformat()
+    now_iso = time_utils.now_iso()
     col = db.collection("app_students")
     valid_ids = {_safe_doc_id(str(s.get("student_id") or k).strip()) for k, s in (students_dict or {}).items() if str(s.get("student_id") or k).strip()}
 
@@ -323,6 +416,7 @@ def save_students_dict_to_db(students_dict: Dict[str, Dict[str, Any]], purge_mis
             ops = 0
     if ops:
         batch.commit()
+    invalidate_students_cache()
 
 
 def get_enrolled_students_for_course(
@@ -387,8 +481,307 @@ def get_enrolled_students_for_course(
 
 
 # ==============================================================================
-# COURSES CRUD (Firestore collection: courses)
+# COURSES CRUD (Firestore collection: courses + courses/<cid>/blobs chunking)
 # ==============================================================================
+
+def _json_byte_len(obj: Any) -> int:
+    return len(json.dumps(obj, default=str).encode("utf-8"))
+
+
+def _dedupe_course_payload(payload: Dict[str, Any]) -> None:
+    """Keep one canonical lightweight copy of student_acknowledgments & tos in Firestore."""
+    pwf = payload.get("workflow") if isinstance(payload.get("workflow"), dict) else None
+    pbp = payload.get("blueprint") if isinstance(payload.get("blueprint"), dict) else None
+
+    acks = payload.get("student_acknowledgments")
+    if not isinstance(acks, list) or not acks:
+        if pwf and isinstance(pwf.get("student_acknowledgments"), list) and pwf["student_acknowledgments"]:
+            acks = copy.deepcopy(pwf["student_acknowledgments"])
+        elif pbp and isinstance(pbp.get("student_acknowledgments"), list) and pbp["student_acknowledgments"]:
+            acks = copy.deepcopy(pbp["student_acknowledgments"])
+    if isinstance(acks, list):
+        payload["student_acknowledgments"] = acks
+
+    if pwf is not None:
+        pwf.pop("student_acknowledgments", None)
+    if pbp is not None:
+        pbp.pop("student_acknowledgments", None)
+        if "tos" in payload and "tos" in pbp:
+            pbp.pop("tos", None)
+
+
+def _split_oversized_blob_entries(blobs: Dict[str, Any], cid: str) -> Dict[str, Any]:
+    """Ensure every single entry in blobs fits well within BLOB_CHUNK_MAX_BYTES."""
+    out: Dict[str, Any] = {}
+    for k, v in blobs.items():
+        probe = {"course_id": cid, "chunk_index": 0, "items": {k: v}}
+        if _json_byte_len(probe) <= BLOB_CHUNK_MAX_BYTES:
+            out[k] = v
+            continue
+        if isinstance(v, str):
+            part_keys: List[str] = []
+            step = 200_000
+            for idx, start in enumerate(range(0, len(v), step)):
+                pk = f"{k}__part_{idx}"
+                out[pk] = v[start:start + step]
+                part_keys.append(pk)
+            out[k] = {"__split_str__": part_keys}
+        elif isinstance(v, list):
+            part_keys = []
+            cur_slice: List[Any] = []
+            part_idx = 0
+            for item in v:
+                cand = cur_slice + [item]
+                pk = f"{k}__lpart_{part_idx}"
+                if cur_slice and _json_byte_len({"course_id": cid, "chunk_index": 0, "items": {pk: cand}}) > BLOB_CHUNK_MAX_BYTES:
+                    out[pk] = cur_slice
+                    part_keys.append(pk)
+                    part_idx += 1
+                    cur_slice = [item]
+                else:
+                    cur_slice = cand
+            if cur_slice or not part_keys:
+                pk = f"{k}__lpart_{part_idx}"
+                out[pk] = cur_slice
+                part_keys.append(pk)
+            out[k] = {"__split_list__": part_keys}
+        else:
+            out[k] = v
+    return out
+
+
+def _pack_blob_chunks(blobs: Dict[str, Any], cid: str) -> List[Dict[str, Any]]:
+    """Pack externalized blobs into <= BLOB_CHUNK_MAX_BYTES Firestore chunk documents."""
+    normalized = _split_oversized_blob_entries(blobs, cid)
+    chunks: List[Dict[str, Any]] = []
+    cur_items: Dict[str, Any] = {}
+    for k, v in normalized.items():
+        candidate = dict(cur_items)
+        candidate[k] = v
+        chunk_idx = len(chunks)
+        probe = {"course_id": cid, "chunk_index": chunk_idx, "items": candidate}
+        if cur_items and _json_byte_len(probe) > BLOB_CHUNK_MAX_BYTES:
+            chunks.append({"course_id": cid, "chunk_index": chunk_idx, "items": cur_items})
+            cur_items = {k: v}
+        else:
+            cur_items = candidate
+    if cur_items:
+        chunks.append({"course_id": cid, "chunk_index": len(chunks), "items": cur_items})
+    return chunks
+
+
+def _externalize_course_blobs(payload: Dict[str, Any], cid: str) -> List[Dict[str, Any]]:
+    """
+    When payload exceeds COURSE_PAYLOAD_SOFT_LIMIT (500 KB), externalize large blobs
+    into chunked documents and leave lightweight __blob_ref__ markers on payload.
+    """
+    blobs: Dict[str, Any] = {}
+
+    if _json_byte_len(payload) > COURSE_PAYLOAD_SOFT_LIMIT:
+        # 1. Extract signature_data strings from student_acknowledgments
+        acks = payload.get("student_acknowledgments")
+        if isinstance(acks, list):
+            for idx, ack in enumerate(acks):
+                if isinstance(ack, dict):
+                    sig = ack.get("signature_data")
+                    if isinstance(sig, str) and len(sig) > 0:
+                        key = f"ack_sig:{idx}"
+                        blobs[key] = sig
+                        ack["signature_data"] = f"{BLOB_REF_PREFIX}{key}"
+        if _json_byte_len(payload) > COURSE_PAYLOAD_SOFT_LIMIT and isinstance(payload.get("student_acknowledgments"), list):
+            blobs["student_acknowledgments_list"] = payload["student_acknowledgments"]
+            payload["student_acknowledgments"] = f"{BLOB_REF_PREFIX}student_acknowledgments_list"
+
+    if _json_byte_len(payload) > COURSE_PAYLOAD_SOFT_LIMIT and isinstance(payload.get("workflow"), dict):
+        # 2. Extract large signature_data (> 4 KB) from workflow.signatures & workflow.author_submissions
+        wf_obj = payload["workflow"]
+        sigs = wf_obj.get("signatures")
+        if isinstance(sigs, list):
+            for idx, s in enumerate(sigs):
+                if isinstance(s, dict):
+                    sig = s.get("signature_data")
+                    if isinstance(sig, str) and len(sig.encode("utf-8")) > 4096:
+                        key = f"wf_sig:{idx}"
+                        blobs[key] = sig
+                        s["signature_data"] = f"{BLOB_REF_PREFIX}{key}"
+        auth_subs = wf_obj.get("author_submissions")
+        if isinstance(auth_subs, dict):
+            for k, sub in auth_subs.items():
+                if isinstance(sub, dict):
+                    sig = sub.get("signature_data")
+                    if isinstance(sig, str) and len(sig.encode("utf-8")) > 4096:
+                        key = f"author_sig:{k}"
+                        blobs[key] = sig
+                        sub["signature_data"] = f"{BLOB_REF_PREFIX}{key}"
+
+    if _json_byte_len(payload) > COURSE_PAYLOAD_SOFT_LIMIT and isinstance(payload.get("blueprint"), dict):
+        # 3. Extract assessment_acknowledgments signature blobs inside blueprint.students
+        bp_obj = payload["blueprint"]
+        students = bp_obj.get("students")
+        if isinstance(students, list):
+            for si, st in enumerate(students):
+                if isinstance(st, dict) and isinstance(st.get("assessment_acknowledgments"), dict):
+                    for item_id, ack_val in st["assessment_acknowledgments"].items():
+                        if isinstance(ack_val, dict):
+                            sig = ack_val.get("signature_data")
+                            if isinstance(sig, str) and len(sig) > 0:
+                                key = f"assess_sig:{si}:{item_id}"
+                                blobs[key] = sig
+                                ack_val["signature_data"] = f"{BLOB_REF_PREFIX}{key}"
+            if _json_byte_len(payload) > COURSE_PAYLOAD_SOFT_LIMIT:
+                blobs["blueprint_students_list"] = bp_obj["students"]
+                bp_obj["students"] = f"{BLOB_REF_PREFIX}blueprint_students_list"
+
+    if not blobs:
+        payload.pop("_blob_chunks", None)
+        payload.pop("_blob_storage", None)
+        return []
+
+    chunks = _pack_blob_chunks(blobs, cid)
+    payload["_blob_chunks"] = len(chunks)
+    return chunks
+
+
+def _supports_subcollection(doc_ref: Any) -> bool:
+    sub_fn = getattr(doc_ref, "collection", None)
+    if not callable(sub_fn):
+        return False
+    try:
+        col = sub_fn("blobs")
+        return callable(getattr(col, "document", None))
+    except Exception:
+        return False
+
+
+def _cleanup_stale_blob_chunks(db: Any, course_ref: Any, cid: str, safe_id: str, keep_count: int) -> None:
+    """Remove stale extra chunks when chunk count shrinks or blobs are no longer needed."""
+    if _supports_subcollection(course_ref):
+        try:
+            blobs_col = course_ref.collection("blobs")
+            valid_ids = {f"chunk_{i}" for i in range(keep_count)}
+            if callable(getattr(blobs_col, "stream", None)):
+                for snap in list(blobs_col.stream()):
+                    if snap.id not in valid_ids:
+                        snap.reference.delete()
+        except Exception as err:
+            logger.debug("Subcollection blob cleanup skipped for %s: %s", cid, err)
+
+    try:
+        cb_col = db.collection("course_blobs")
+        valid_cb_ids = {f"{safe_id}__chunk_{i}" for i in range(keep_count)}
+        if callable(getattr(cb_col, "where", None)):
+            for snap in list(cb_col.where("course_id", "==", cid).stream()):
+                if snap.id not in valid_cb_ids:
+                    snap.reference.delete()
+    except Exception as err:
+        logger.debug("Fallback course_blobs cleanup skipped for %s: %s", cid, err)
+
+
+def _resolve_blob_map(raw_items: Dict[str, Any]) -> Dict[str, Any]:
+    resolved: Dict[str, Any] = {}
+    for k, v in raw_items.items():
+        if isinstance(v, dict) and "__split_str__" in v:
+            resolved[k] = "".join(str(raw_items.get(pk, "")) for pk in v["__split_str__"])
+        elif isinstance(v, dict) and "__split_list__" in v:
+            merged_list: List[Any] = []
+            for pk in v["__split_list__"]:
+                part = raw_items.get(pk)
+                if isinstance(part, list):
+                    merged_list.extend(part)
+            resolved[k] = merged_list
+        else:
+            resolved[k] = v
+    return resolved
+
+
+def _hydrate_course_doc(db: Any, cid: str, doc: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Rehydrate externalized blob chunks and canonicalized fields transparently on read."""
+    if not isinstance(doc, dict):
+        return doc
+
+    eff_cid = str(cid or doc.get("id") or doc.get("course_id") or "").strip()
+    safe_id = _safe_doc_id(eff_cid) if eff_cid else ""
+    chunk_count = int(doc.get("_blob_chunks") or 0)
+    storage_mode = str(doc.get("_blob_storage") or "").strip()
+
+    if chunk_count > 0 and safe_id:
+        raw_items: Dict[str, Any] = {}
+        course_ref = db.collection("courses").document(safe_id)
+        loaded_from_sub = False
+
+        if storage_mode != "course_blobs" and _supports_subcollection(course_ref):
+            blobs_col = course_ref.collection("blobs")
+            for i in range(chunk_count):
+                snap = blobs_col.document(f"chunk_{i}").get()
+                if snap.exists:
+                    loaded_from_sub = True
+                    chunk_data = snap.to_dict() or {}
+                    if isinstance(chunk_data.get("items"), dict):
+                        raw_items.update(chunk_data["items"])
+
+        if not loaded_from_sub:
+            cb_col = db.collection("course_blobs")
+            for i in range(chunk_count):
+                snap = cb_col.document(f"{safe_id}__chunk_{i}").get()
+                if snap.exists:
+                    chunk_data = snap.to_dict() or {}
+                    if isinstance(chunk_data.get("items"), dict):
+                        raw_items.update(chunk_data["items"])
+
+        blob_map = _resolve_blob_map(raw_items)
+
+        def _deref(val: Any) -> Any:
+            if isinstance(val, str) and val.startswith(BLOB_REF_PREFIX):
+                key = val[len(BLOB_REF_PREFIX):]
+                if key in blob_map:
+                    return copy.deepcopy(blob_map[key])
+            return val
+
+        if isinstance(doc.get("student_acknowledgments"), str) and doc["student_acknowledgments"].startswith(BLOB_REF_PREFIX):
+            restored_acks = _deref(doc["student_acknowledgments"])
+            doc["student_acknowledgments"] = restored_acks if isinstance(restored_acks, list) else []
+
+        if isinstance(doc.get("blueprint"), dict) and isinstance(doc["blueprint"].get("students"), str) and doc["blueprint"]["students"].startswith(BLOB_REF_PREFIX):
+            restored_students = _deref(doc["blueprint"]["students"])
+            doc["blueprint"]["students"] = restored_students if isinstance(restored_students, list) else []
+
+        if isinstance(doc.get("student_acknowledgments"), list):
+            for ack in doc["student_acknowledgments"]:
+                if isinstance(ack, dict) and isinstance(ack.get("signature_data"), str):
+                    ack["signature_data"] = _deref(ack["signature_data"])
+
+        if isinstance(doc.get("workflow"), dict):
+            wf_obj = doc["workflow"]
+            if isinstance(wf_obj.get("signatures"), list):
+                for sig_obj in wf_obj["signatures"]:
+                    if isinstance(sig_obj, dict) and isinstance(sig_obj.get("signature_data"), str):
+                        sig_obj["signature_data"] = _deref(sig_obj["signature_data"])
+            if isinstance(wf_obj.get("author_submissions"), dict):
+                for sub_obj in wf_obj["author_submissions"].values():
+                    if isinstance(sub_obj, dict) and isinstance(sub_obj.get("signature_data"), str):
+                        sub_obj["signature_data"] = _deref(sub_obj["signature_data"])
+
+        if isinstance(doc.get("blueprint"), dict) and isinstance(doc["blueprint"].get("students"), list):
+            for st in doc["blueprint"]["students"]:
+                if isinstance(st, dict) and isinstance(st.get("assessment_acknowledgments"), dict):
+                    for ack_val in st["assessment_acknowledgments"].values():
+                        if isinstance(ack_val, dict) and isinstance(ack_val.get("signature_data"), str):
+                            ack_val["signature_data"] = _deref(ack_val["signature_data"])
+
+    acks = doc.get("student_acknowledgments")
+    if isinstance(acks, list):
+        if isinstance(doc.get("workflow"), dict) and "student_acknowledgments" not in doc["workflow"]:
+            doc["workflow"]["student_acknowledgments"] = copy.deepcopy(acks)
+        if isinstance(doc.get("blueprint"), dict) and "student_acknowledgments" not in doc["blueprint"]:
+            doc["blueprint"]["student_acknowledgments"] = copy.deepcopy(acks)
+
+    if "tos" in doc and isinstance(doc.get("blueprint"), dict) and "tos" not in doc["blueprint"]:
+        doc["blueprint"]["tos"] = copy.deepcopy(doc["tos"])
+
+    doc.pop("_blob_chunks", None)
+    doc.pop("_blob_storage", None)
+    return doc
+
 
 def save_course_to_db(doc: Dict[str, Any]) -> None:
     cid = str(doc.get("id") or doc.get("course_id") or "").strip()
@@ -397,7 +790,21 @@ def save_course_to_db(doc: Dict[str, Any]) -> None:
     db = _get_db()
     bp = doc.get("blueprint") if isinstance(doc.get("blueprint"), dict) else {}
     meta = bp.get("metadata") if isinstance(bp.get("metadata"), dict) else {}
-    now_iso = datetime.now().isoformat()
+    wf = doc.get("workflow") if isinstance(doc.get("workflow"), dict) else {}
+    now_iso = time_utils.now_iso()
+
+    wf_status = str(wf.get("status") or doc.get("workflow_status") or "draft").strip()
+    is_editable = wf_status in ("draft", "returned")
+    is_approved_flag = (wf_status == "approved") or (
+        not is_editable and bool(wf.get("dean_approved") or doc.get("dean_approved"))
+    )
+    is_locked_flag = (not is_editable) or bool(wf.get("is_locked") and not is_editable)
+    dean_approved_flag = bool(is_approved_flag)
+    dean_approved_at = wf.get("dean_approved_at") or doc.get("dean_approved_at") or wf.get("approved_at")
+    dean_approved_by = wf.get("dean_approved_by") or doc.get("dean_approved_by")
+    resolved_flag = (wf_status == "approved")
+    is_pending_flag = (not is_editable) and (wf_status != "approved")
+    approval_stage = "approved" if wf_status == "approved" else wf_status
 
     payload = copy.deepcopy(doc)
     payload["id"] = cid
@@ -410,18 +817,205 @@ def save_course_to_db(doc: Dict[str, Any]) -> None:
     payload["semester_ay"] = str(meta.get("semester_ay") or doc.get("semester_ay") or "").strip()
     payload.setdefault("created_at", now_iso)
     payload["updated_at"] = str(doc.get("updated_at") or now_iso)
-    db.collection("courses").document(_safe_doc_id(cid)).set(payload)
+
+    payload["workflow_status"] = wf_status
+    payload["approval_stage"] = approval_stage
+    payload["is_pending"] = is_pending_flag
+    payload["is_approved"] = (wf_status == "approved")
+    payload["is_locked"] = is_locked_flag
+    payload["dean_approved"] = dean_approved_flag
+    payload["dean_approved_at"] = dean_approved_at
+    payload["dean_approved_by"] = dean_approved_by
+    payload["resolved"] = resolved_flag
+    if wf_status == "approved":
+        payload["status"] = "Approved"
+
+    if isinstance(payload.get("workflow"), dict):
+        pwf = payload["workflow"]
+        pwf["status"] = wf_status
+        pwf["approval_stage"] = approval_stage
+        pwf["is_pending"] = is_pending_flag
+        pwf["is_locked"] = is_locked_flag
+        pwf["approved"] = (wf_status == "approved")
+        pwf["dean_approved"] = dean_approved_flag
+        if wf_status == "approved":
+            pwf["step_entered_at"] = None
+        if dean_approved_at is not None:
+            pwf["dean_approved_at"] = dean_approved_at
+        if dean_approved_by is not None:
+            pwf["dean_approved_by"] = dean_approved_by
+
+    should_sync_req = (
+        wf_status != "draft"
+        or bool(wf.get("submitted_at"))
+        or bool(wf.get("history"))
+        or dean_approved_flag
+    )
+    req_payload = None
+    if should_sync_req:
+        req_payload = {
+            "id": cid,
+            "course_id": cid,
+            "owner": payload["owner"],
+            "course_code": payload["course_code"],
+            "course_title": payload["course_title"],
+            "section": payload["section"],
+            "semester_ay": payload["semester_ay"],
+            "program_code": str(meta.get("program_code") or doc.get("program") or "").strip(),
+            "college": str(meta.get("college") or doc.get("college") or "").strip(),
+            "workflow_status": wf_status,
+            "approval_stage": approval_stage,
+            "status": "Approved" if wf_status == "approved" else wf_status,
+            "is_pending": False if wf_status == "approved" else is_pending_flag,
+            "resolved": resolved_flag,
+            "is_approved": (wf_status == "approved"),
+            "is_locked": is_locked_flag,
+            "dean_approved": dean_approved_flag,
+            "dean_approved_at": dean_approved_at,
+            "dean_approved_by": dean_approved_by,
+            "submitted_at": wf.get("submitted_at"),
+            "submitted_by": wf.get("submitted_by"),
+            "updated_at": payload["updated_at"],
+        }
+
+    safe_id = _safe_doc_id(cid)
+    course_ref = db.collection("courses").document(safe_id)
+    req_ref = None
+    if req_payload is not None:
+        try:
+            req_ref = db.collection("approval_requests").document(safe_id)
+        except Exception:
+            req_ref = None
+
+    _dedupe_course_payload(payload)
+    chunks = _externalize_course_blobs(payload, cid)
+    use_sub = _supports_subcollection(course_ref)
+    if chunks:
+        payload["_blob_storage"] = "subcollection" if use_sub else "course_blobs"
+
+    chunk_writes: List[Any] = []
+    if chunks:
+        if use_sub:
+            blobs_col = course_ref.collection("blobs")
+            for idx, ch in enumerate(chunks):
+                chunk_writes.append((blobs_col.document(f"chunk_{idx}"), ch))
+        else:
+            cb_col = db.collection("course_blobs")
+            for idx, ch in enumerate(chunks):
+                chunk_writes.append((cb_col.document(f"{safe_id}__chunk_{idx}"), ch))
+
+    with _CACHE_LOCK:
+        prev_chunks = _COURSE_CHUNK_META.get(safe_id)
+    if chunks or prev_chunks != 0:
+        _cleanup_stale_blob_chunks(db, course_ref, cid, safe_id, len(chunks))
+
+    batch_fn = getattr(db, "batch", None)
+    if callable(batch_fn):
+        try:
+            batch = batch_fn()
+            ops = 0
+            for ch_ref, ch_data in chunk_writes:
+                batch.set(ch_ref, ch_data)
+                ops += 1
+                if ops >= 400:
+                    batch.commit()
+                    batch = batch_fn()
+                    ops = 0
+            batch.set(course_ref, payload)
+            if req_ref is not None and req_payload is not None:
+                batch.set(req_ref, req_payload)
+            batch.commit()
+            with _CACHE_LOCK:
+                _COURSE_CHUNK_META[safe_id] = len(chunks)
+            invalidate_course_cache(cid)
+            return
+        except Exception as batch_err:
+            logger.debug("Firestore batch write fallback to single-doc set: %s", batch_err)
+
+    for ch_ref, ch_data in chunk_writes:
+        ch_ref.set(ch_data)
+    course_ref.set(payload)
+    if req_ref is not None and req_payload is not None:
+        try:
+            req_ref.set(req_payload)
+        except Exception:
+            pass
+    with _CACHE_LOCK:
+        _COURSE_CHUNK_META[safe_id] = len(chunks)
+    invalidate_course_cache(cid)
+
+
+def patch_course_in_db(
+    course_id: str,
+    field_updates: Dict[str, Any],
+    full_doc: Optional[Dict[str, Any]] = None,
+) -> None:
+    """
+    Performs a surgical partial Firestore update on a course document when safe
+    (non-chunked, within payload limit, and client supports .update()), otherwise
+    falls back cleanly to chunked save_course_to_db(full_doc). Always invalidates
+    the course's in-memory TTL cache.
+    """
+    cid = str(course_id or "").strip()
+    if not cid:
+        return
+    invalidate_course_cache(cid)
+    safe_id = _safe_doc_id(cid)
+    db = _get_db()
+    course_ref = db.collection("courses").document(safe_id)
+
+    with _CACHE_LOCK:
+        known_chunks = _COURSE_CHUNK_META.get(safe_id, 0)
+
+    oversized = full_doc is not None and _json_byte_len(full_doc) > COURSE_PAYLOAD_SOFT_LIMIT
+    can_update = callable(getattr(course_ref, "update", None)) and bool(field_updates) and not oversized and known_chunks == 0
+
+    if can_update:
+        try:
+            snap = course_ref.get()
+            if snap.exists:
+                raw = snap.to_dict() or {}
+                if int(raw.get("_blob_chunks") or 0) == 0:
+                    patch_payload = copy.deepcopy(field_updates)
+                    patch_payload.setdefault("updated_at", time_utils.now_iso())
+                    course_ref.update(patch_payload)
+                    with _CACHE_LOCK:
+                        _COURSE_CHUNK_META[safe_id] = 0
+                    invalidate_course_cache(cid)
+                    return
+        except Exception as err:
+            logger.debug("Surgical course update fallback to full save for %s: %s", cid, err)
+
+    if full_doc is not None:
+        save_course_to_db(full_doc)
 
 
 def load_course_from_db(course_id: str) -> Optional[Dict[str, Any]]:
     cid = str(course_id or "").strip()
     if not cid:
         return None
+    safe_id = _safe_doc_id(cid)
     db = _get_db()
-    snap = db.collection("courses").document(_safe_doc_id(cid)).get()
+    db_ident = id(db)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        entry = _COURSES_CACHE.get(safe_id)
+        if entry is not None:
+            exp, cached_db_id, cached_doc = entry
+            if cached_db_id == db_ident and exp > now:
+                return copy.deepcopy(cached_doc)
+
+    snap = db.collection("courses").document(safe_id).get()
     if not snap.exists:
         return None
-    return snap.to_dict()
+    raw = snap.to_dict()
+    chunk_count = int((raw or {}).get("_blob_chunks") or 0) if isinstance(raw, dict) else 0
+    hydrated = _hydrate_course_doc(db, cid, raw)
+    if isinstance(hydrated, dict):
+        with _CACHE_LOCK:
+            _COURSE_CHUNK_META[safe_id] = chunk_count
+            _COURSES_CACHE[safe_id] = (time.monotonic() + DEFAULT_CACHE_TTL_SECONDS, db_ident, copy.deepcopy(hydrated))
+    return hydrated
 
 
 def list_courses_from_db_for_user(username: str) -> List[Dict[str, Any]]:
@@ -439,7 +1033,16 @@ def list_courses_from_db_for_user(username: str) -> List[Dict[str, Any]]:
 
 def list_all_courses_from_db() -> List[Dict[str, Any]]:
     db = _get_db()
-    docs = [snap.to_dict() for snap in db.collection("courses").stream() if snap.exists]
+    docs: List[Dict[str, Any]] = []
+    for snap in db.collection("courses").stream():
+        if not snap.exists:
+            continue
+        raw = snap.to_dict()
+        if isinstance(raw, dict):
+            cid = str(raw.get("id") or raw.get("course_id") or snap.id).strip()
+            hydrated = _hydrate_course_doc(db, cid, raw)
+            if isinstance(hydrated, dict):
+                docs.append(hydrated)
     docs.sort(key=lambda d: str(d.get("updated_at") or ""), reverse=True)
     return docs
 
@@ -449,13 +1052,22 @@ def delete_course_from_db(course_id: str) -> bool:
     if not cid:
         return False
     db = _get_db()
-    ref = db.collection("courses").document(_safe_doc_id(cid))
+    safe_id = _safe_doc_id(cid)
+    ref = db.collection("courses").document(safe_id)
     existed = ref.get().exists
+    _cleanup_stale_blob_chunks(db, ref, cid, safe_id, 0)
     ref.delete()
-    # Cascade cleanup on cqi_plans & survey_responses for this course
-    db.collection("cqi_plans").document(_safe_doc_id(cid)).delete()
+    # Cascade cleanup on approval_requests, cqi_plans & survey_responses for this course
+    try:
+        db.collection("approval_requests").document(safe_id).delete()
+    except Exception:
+        pass
+    db.collection("cqi_plans").document(safe_id).delete()
     for snap in db.collection("survey_responses").where("subject_id", "==", cid).stream():
         snap.reference.delete()
+    with _CACHE_LOCK:
+        _COURSE_CHUNK_META.pop(safe_id, None)
+    invalidate_course_cache(cid)
     return existed
 
 
@@ -476,7 +1088,7 @@ def save_survey_response_db(
     db = _get_db()
     sid_clean = str(student_id or "").strip()
     sub_clean = str(subject_id or "").strip()
-    now_ts = datetime.now().isoformat(timespec="seconds")
+    now_ts = time_utils.now_iso()
     doc_id = _safe_doc_id(f"{sub_clean}__{sid_clean}")
     payload = {
         "student_id": sid_clean,
@@ -545,7 +1157,7 @@ def get_course_survey_aggregates_db(
 
 def save_cqi_plan_db(plan_data: Dict[str, Any]) -> Dict[str, Any]:
     db = _get_db()
-    now_ts = datetime.now().isoformat(timespec="seconds")
+    now_ts = time_utils.now_iso()
     cid = str(plan_data.get("course_id") or "").strip()
     ref = db.collection("cqi_plans").document(_safe_doc_id(cid))
     existing = ref.get().to_dict() if ref.get().exists else {}
@@ -617,7 +1229,7 @@ def update_cqi_plan_review_db(
     if not snap.exists:
         return None
     row = snap.to_dict() or {}
-    now_ts = datetime.now().isoformat(timespec="seconds")
+    now_ts = time_utils.now_iso()
     row["status"] = status
     row["reviewed_by"] = reviewed_by
     row["reviewed_by_name"] = reviewed_by_name
@@ -639,7 +1251,7 @@ def update_cqi_plan_review_db(
 def save_curriculum_bundle(bundle: Dict[str, Any]) -> None:
     db = _get_db()
     payload = copy.deepcopy(bundle)
-    payload["updated_at"] = datetime.now().isoformat(timespec="seconds")
+    payload["updated_at"] = time_utils.now_iso()
     db.collection("curriculum_master").document("bsee").set(payload)
 
 
@@ -647,3 +1259,244 @@ def load_curriculum_bundle() -> Optional[Dict[str, Any]]:
     db = _get_db()
     snap = db.collection("curriculum_master").document("bsee").get()
     return snap.to_dict() if snap.exists else None
+
+
+# ==============================================================================
+# USER-SCOPED IN-APP NOTIFICATIONS (Firestore collection: user_notifications)
+# ==============================================================================
+
+def _get_user_notifications_cached_or_stream(db: Any, uname_l: str) -> List[Dict[str, Any]]:
+    db_ident = id(db)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        entry = _NOTIFS_CACHE.get(uname_l)
+        if entry is not None:
+            exp, cached_db_id, cached_rows = entry
+            if cached_db_id == db_ident and exp > now:
+                return copy.deepcopy(cached_rows)
+
+    rows: List[Dict[str, Any]] = []
+    for snap in db.collection("user_notifications").where("recipient_username", "==", uname_l).stream():
+        data = snap.to_dict() or {}
+        if not data.get("id"):
+            data["id"] = snap.id
+        rows.append(data)
+    rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+    with _CACHE_LOCK:
+        _NOTIFS_CACHE[uname_l] = (time.monotonic() + DEFAULT_CACHE_TTL_SECONDS, db_ident, copy.deepcopy(rows))
+    return rows
+
+
+def save_user_notification_to_db(notif: Dict[str, Any]) -> Dict[str, Any]:
+    uname_l = str(notif.get("recipient_username") or "").strip().lower()
+    if not uname_l:
+        return notif
+    db = _get_db()
+    dedupe_key = str(notif.get("dedupe_key") or "").strip()
+    if dedupe_key:
+        existing_rows = _get_user_notifications_cached_or_stream(db, uname_l)
+        for ex in existing_rows:
+            if str(ex.get("dedupe_key") or "").strip() == dedupe_key:
+                return ex
+
+    nid = str(notif.get("id") or "").strip()
+    if not nid:
+        import uuid
+        nid = f"notif_{uuid.uuid4().hex[:16]}"
+    created_at = str(notif.get("created_at") or "").strip() or time_utils.now_iso()
+    payload = {
+        "id": nid,
+        "recipient_username": uname_l,
+        "event_type": str(notif.get("event_type") or "").strip(),
+        "title": str(notif.get("title") or "").strip(),
+        "message": str(notif.get("message") or "").strip(),
+        "course_id": str(notif.get("course_id") or "").strip(),
+        "course_code": str(notif.get("course_code") or "").strip(),
+        "course_title": str(notif.get("course_title") or "").strip(),
+        "target_tab": str(notif.get("target_tab") or "").strip(),
+        "target_ribbon": str(notif.get("target_ribbon") or "").strip(),
+        "actor_username": str(notif.get("actor_username") or "").strip(),
+        "actor_name": str(notif.get("actor_name") or "").strip(),
+        "dedupe_key": dedupe_key,
+        "is_read": bool(notif.get("is_read", False)),
+        "created_at": created_at,
+        "read_at": notif.get("read_at"),
+    }
+    db.collection("user_notifications").document(_safe_doc_id(nid)).set(payload)
+    invalidate_notifications_cache(uname_l)
+    return payload
+
+
+def list_user_notifications_from_db(recipient_username: str, limit: int = 40) -> List[Dict[str, Any]]:
+    uname_l = str(recipient_username or "").strip().lower()
+    if not uname_l:
+        return []
+    db = _get_db()
+    rows = _get_user_notifications_cached_or_stream(db, uname_l)
+    return rows[: max(1, int(limit or 40))]
+
+
+def mark_user_notification_read_in_db(recipient_username: str, notif_id: str) -> bool:
+    uname_l = str(recipient_username or "").strip().lower()
+    nid = str(notif_id or "").strip()
+    if not uname_l or not nid:
+        return False
+    db = _get_db()
+    ref = db.collection("user_notifications").document(_safe_doc_id(nid))
+    snap = ref.get()
+    if not snap.exists:
+        return False
+    data = snap.to_dict() or {}
+    if str(data.get("recipient_username") or "").strip().lower() != uname_l:
+        return False
+    if not data.get("is_read"):
+        data["is_read"] = True
+        data["read_at"] = data.get("read_at") or time_utils.now_iso()
+        ref.set(data)
+        invalidate_notifications_cache(uname_l)
+    return True
+
+
+def mark_all_user_notifications_read_in_db(recipient_username: str) -> int:
+    uname_l = str(recipient_username or "").strip().lower()
+    if not uname_l:
+        return 0
+    db = _get_db()
+    now_ts = time_utils.now_iso()
+    updated = 0
+    col = db.collection("user_notifications")
+    batch_fn = getattr(db, "batch", None)
+    if callable(batch_fn):
+        batch = batch_fn()
+        ops = 0
+        for snap in col.where("recipient_username", "==", uname_l).stream():
+            data = snap.to_dict() or {}
+            if not data.get("is_read"):
+                data["is_read"] = True
+                data["read_at"] = data.get("read_at") or now_ts
+                batch.set(snap.reference, data)
+                ops += 1
+                updated += 1
+                if ops >= 400:
+                    batch.commit()
+                    batch = batch_fn()
+                    ops = 0
+        if ops:
+            batch.commit()
+    else:
+        for snap in col.where("recipient_username", "==", uname_l).stream():
+            data = snap.to_dict() or {}
+            if not data.get("is_read"):
+                data["is_read"] = True
+                data["read_at"] = data.get("read_at") or now_ts
+                snap.reference.set(data)
+                updated += 1
+    invalidate_notifications_cache(uname_l)
+    return updated
+
+
+# ==============================================================================
+# ACTIVE USER SESSIONS (Firestore collection: active_sessions)
+# ==============================================================================
+
+def _active_session_doc_id(account_key: str, session_id: str) -> str:
+    ak = str(account_key or "").strip()
+    sid = str(session_id or "").strip()
+    return _safe_doc_id(f"{ak}__{sid}")
+
+
+def save_active_session(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Saves or updates an active session record in Firestore `active_sessions`."""
+    ak = str(record.get("account_key") or "").strip()
+    sid = str(record.get("session_id") or "").strip()
+    if not ak or not sid:
+        return dict(record or {})
+    db = _get_db()
+    payload = copy.deepcopy(record)
+    payload["account_key"] = ak
+    payload["session_id"] = sid
+    payload["updated_at"] = time_utils.now_iso()
+    db.collection("active_sessions").document(_active_session_doc_id(ak, sid)).set(payload)
+    return payload
+
+
+def list_active_sessions(account_key: str) -> List[Dict[str, Any]]:
+    """Lists all stored session records for `account_key`, sorted newest first."""
+    ak = str(account_key or "").strip()
+    if not ak:
+        return []
+    db = _get_db()
+    rows: List[Dict[str, Any]] = []
+    for snap in db.collection("active_sessions").where("account_key", "==", ak).stream():
+        data = snap.to_dict() or {}
+        if data:
+            rows.append(data)
+    rows.sort(key=lambda r: int(r.get("last_seen_ts") or 0), reverse=True)
+    return rows
+
+
+def get_active_session(account_key: str, session_id: str) -> Optional[Dict[str, Any]]:
+    """Fetches a single session record by `(account_key, session_id)`."""
+    ak = str(account_key or "").strip()
+    sid = str(session_id or "").strip()
+    if not ak or not sid:
+        return None
+    db = _get_db()
+    snap = db.collection("active_sessions").document(_active_session_doc_id(ak, sid)).get()
+    return snap.to_dict() if snap.exists else None
+
+
+def revoke_other_sessions(account_key: str, keep_session_id: str) -> int:
+    """Marks all sessions for `account_key` except `keep_session_id` as revoked."""
+    ak = str(account_key or "").strip()
+    keep = str(keep_session_id or "").strip()
+    if not ak:
+        return 0
+    db = _get_db()
+    now_ts = time_utils.now_iso()
+    col = db.collection("active_sessions")
+    revoked_count = 0
+    batch_fn = getattr(db, "batch", None)
+    if callable(batch_fn):
+        batch = batch_fn()
+        ops = 0
+        for snap in col.where("account_key", "==", ak).stream():
+            data = snap.to_dict() or {}
+            sid = str(data.get("session_id") or "").strip()
+            if sid != keep and not data.get("revoked"):
+                data["revoked"] = True
+                data["revoked_at"] = data.get("revoked_at") or now_ts
+                data["updated_at"] = now_ts
+                batch.set(snap.reference, data)
+                ops += 1
+                revoked_count += 1
+                if ops >= 400:
+                    batch.commit()
+                    batch = batch_fn()
+                    ops = 0
+        if ops:
+            batch.commit()
+    else:
+        for snap in col.where("account_key", "==", ak).stream():
+            data = snap.to_dict() or {}
+            sid = str(data.get("session_id") or "").strip()
+            if sid != keep and not data.get("revoked"):
+                data["revoked"] = True
+                data["revoked_at"] = data.get("revoked_at") or now_ts
+                data["updated_at"] = now_ts
+                snap.reference.set(data)
+                revoked_count += 1
+    return revoked_count
+
+
+def delete_active_session(account_key: str, session_id: str) -> bool:
+    """Deletes a session record from Firestore `active_sessions`."""
+    ak = str(account_key or "").strip()
+    sid = str(session_id or "").strip()
+    if not ak or not sid:
+        return False
+    db = _get_db()
+    ref = db.collection("active_sessions").document(_active_session_doc_id(ak, sid))
+    existed = ref.get().exists
+    ref.delete()
+    return bool(existed)

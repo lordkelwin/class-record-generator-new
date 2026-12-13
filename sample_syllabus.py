@@ -441,55 +441,135 @@ def get_designated_program_heads(programs: Optional[List[str]] = None, primary_c
         heads = ["Charito O. Claro"]
     return heads
 
-def generate_clos_from_pgo_pi(pgo_pi_str: str = "", program_code: str = "EE") -> List[CourseOutcome]:
-    """Generates Course Learning Outcomes (CLOs) pre-aligned with PGOs and PIs from program structure."""
+def generate_clos_from_pgo_pi(
+    pgo_pi_str: str = "",
+    program_code: str = "EE",
+    pgo_pi_mappings: Optional[List[Dict[str, Any]]] = None,
+    iga_framework: str = "new_5_igas",
+) -> List[CourseOutcome]:
+    """Generates Course Learning Outcomes (CLOs) pre-aligned with PGOs, PIs, IGAs, and I-E-D levels."""
     from program_structures import get_program_structure
     prog = get_program_structure(program_code)
     pgo_catalog = prog.get("pgo_pi_catalog") or []
 
+    def _find_pgo_pi(pgo_key: str, pi_key: str):
+        pgo_key_l = str(pgo_key or "").strip().lower()
+        pi_key_l = str(pi_key or "").strip().lower().rstrip(".")
+        if pi_key_l.isdigit() and pgo_key_l.isdigit():
+            pi_key_l = f"{pgo_key_l}.{pi_key_l}"
+
+        pgo_match = None
+        for p in pgo_catalog:
+            p_code = (p.get("pgo_code") or "").lower()
+            p_letter = (p.get("letter") or "").lower()
+            if pgo_key_l and (
+                pgo_key_l == p_letter
+                or p_code == f"pgo {pgo_key_l}"
+                or p_code == f"pgo{pgo_key_l}"
+                or f"pgo-{pgo_key_l}" in p_code
+            ):
+                pgo_match = p
+                break
+        if not pgo_match and pgo_catalog:
+            pgo_match = pgo_catalog[0]
+
+        pi_match = None
+        if pgo_match:
+            for pi in pgo_match.get("pis", []):
+                if (pi.get("pi_code") or "").lower().rstrip(".") == pi_key_l:
+                    pi_match = pi
+                    break
+            if not pi_match and pgo_match.get("pis"):
+                pi_match = pgo_match["pis"][0]
+        return pgo_match, pi_match
+
+    def _pick_igas(mapping_igas: str, pgo_match: Optional[Dict[str, Any]], pi_match: Optional[Dict[str, Any]]) -> str:
+        if iga_framework == "program_structure_6_igas":
+            val = (
+                (pi_match.get("igas_legacy") if pi_match else "")
+                or (pgo_match.get("igas_legacy") if pgo_match else "")
+                or mapping_igas
+                or (pi_match.get("igas") if pi_match else "")
+                or (pgo_match.get("igas") if pgo_match else "")
+                or "IGA1"
+            )
+            return str(val).strip()
+        val = (
+            mapping_igas
+            or (pi_match.get("igas") if pi_match else "")
+            or (pgo_match.get("igas") if pgo_match else "")
+            or "IGA2"
+        )
+        return str(val).strip()
+
     clos: List[CourseOutcome] = []
-    
-    if pgo_pi_str:
-        tokens = [t.strip() for t in pgo_pi_str.split(";") if t.strip()]
+    seen_pairs = set()
+
+    for m in (pgo_pi_mappings or []):
+        if not isinstance(m, dict):
+            continue
+        raw_pgo = str(m.get("pgo_id") or m.get("pgo") or "").strip()
+        m_pgo = re.search(r"([a-m]|\d{1,2})$", raw_pgo, re.I)
+        pgo_key = (m_pgo.group(1) if m_pgo else raw_pgo).lower()
+        pi_key = str(m.get("pi") or m.get("pi_id") or "").strip().lower().rstrip(".")
+        if not pgo_key and pi_key:
+            pgo_key = pi_key.split(".")[0]
+        pgo_match, pi_match = _find_pgo_pi(pgo_key, pi_key)
+        if not (pgo_match and pi_match):
+            continue
+        pair_key = (pgo_match.get("pgo_code", ""), pi_match.get("pi_code", ""))
+        if pair_key in seen_pairs:
+            continue
+        seen_pairs.add(pair_key)
+        ied_val = re.sub(r"\s+", "", str(m.get("ied") or m.get("ied_level") or "")).upper()
+        iga_val = _pick_igas(str(m.get("igas") or "").strip(), pgo_match, pi_match)
+        cid = f"CLO{len(clos) + 1}"
+        clos.append(CourseOutcome(
+            co_id=cid,
+            description=pi_match.get("description") or m.get("pi_description") or pgo_match.get("description") or f"Master concepts aligned with {cid}",
+            program_outcomes=pgo_match.get("pgo_code", "PGO a"),
+            graduate_outcome_desc=pgo_match.get("description", ""),
+            performance_indicator=pi_match.get("full_text", ""),
+            iga_aligned=iga_val,
+            target_score_pct=75.0,
+            target_class_pass_pct=50.0,
+            ied_level=ied_val,
+            ied=ied_val,
+        ))
+
+    if not clos and pgo_pi_str:
+        tokens = [t.strip() for t in re.split(r"[;,]+", str(pgo_pi_str)) if t.strip()]
         for tok in tokens:
-            m = re.search(r"PGO[- ]?([a-m]|\d{1,2})[- ]+([a-m]\.\d+|\d{1,2}\.\d+)", tok, re.IGNORECASE)
+            m = re.search(
+                r"PGO\s*[- ]?\s*([a-m]|\d{1,2})(?:\s*[- ]\s*(?:PI)?([a-m]\.\d+|\d{1,2}\.\d+|\d{1,2}))?(?:\s*[\[\(]\s*([IED](?:\s*/\s*[IED])*)\s*[\]\)])?",
+                tok,
+                re.IGNORECASE,
+            )
             if not m:
                 continue
             pgo_key = m.group(1).lower()
-            pi_key = m.group(2).lower()
-            
-            pgo_match = None
-            for p in pgo_catalog:
-                p_code = (p.get("pgo_code") or "").lower()
-                p_letter = (p.get("letter") or "").lower()
-                if pgo_key == p_letter or f"pgo {pgo_key}" in p_code or f"pgo-{pgo_key}" in p_code:
-                    pgo_match = p
-                    break
-            if not pgo_match and pgo_catalog:
-                pgo_match = pgo_catalog[0]
-            
-            pi_match = None
-            if pgo_match:
-                for pi in pgo_match.get("pis", []):
-                    if (pi.get("pi_code") or "").lower() == pi_key:
-                        pi_match = pi
-                        break
-                if not pi_match and pgo_match.get("pis"):
-                    pi_match = pgo_match["pis"][0]
-            
+            pi_key = (m.group(2) or f"{pgo_key}.1").lower()
+            ied_val = re.sub(r"\s+", "", str(m.group(3) or "")).upper()
+
+            pgo_match, pi_match = _find_pgo_pi(pgo_key, pi_key)
             if pgo_match and pi_match:
+                pair_key = (pgo_match.get("pgo_code", ""), pi_match.get("pi_code", ""))
+                if pair_key in seen_pairs:
+                    continue
+                seen_pairs.add(pair_key)
                 cid = f"CLO{len(clos) + 1}"
-                igas = pi_match.get("igas") or pgo_match.get("igas") or "IGA2"
-                primary_iga = igas.split(",")[0].strip()
+                iga_val = _pick_igas("", pgo_match, pi_match)
                 clos.append(CourseOutcome(
                     co_id=cid,
                     description=pi_match.get("description") or pgo_match.get("description") or f"Master concepts aligned with {cid}",
                     program_outcomes=pgo_match.get("pgo_code", "PGO a"),
                     graduate_outcome_desc=pgo_match.get("description", ""),
                     performance_indicator=pi_match.get("full_text", ""),
-                    iga_aligned=primary_iga,
+                    iga_aligned=iga_val,
                     target_score_pct=75.0,
                     target_class_pass_pct=50.0,
+                    ied_level=ied_val,
+                    ied=ied_val,
                 ))
 
     # If no CLOs were generated from string, pre-populate from first 3 PGOs/PIs
@@ -498,15 +578,14 @@ def generate_clos_from_pgo_pi(pgo_pi_str: str = "", program_code: str = "EE") ->
             pis = p.get("pis", [])
             pi_obj = pis[0] if pis else {}
             cid = f"CLO{idx + 1}"
-            igas = pi_obj.get("igas") or p.get("igas") or "IGA2"
-            primary_iga = igas.split(",")[0].strip()
+            iga_val = _pick_igas("", p, pi_obj)
             clos.append(CourseOutcome(
                 co_id=cid,
                 description=pi_obj.get("description") or p.get("description") or f"Master concepts aligned with {cid}",
                 program_outcomes=p.get("pgo_code", f"PGO {idx+1}"),
                 graduate_outcome_desc=p.get("description", ""),
                 performance_indicator=pi_obj.get("full_text", ""),
-                iga_aligned=primary_iga,
+                iga_aligned=iga_val,
                 target_score_pct=75.0,
                 target_class_pass_pct=50.0,
             ))
@@ -550,6 +629,7 @@ def get_blank_blueprint(
     pgo_pi_str: str = "",
     schedule: str = "TBA",
     course_outcomes: Optional[List[CourseOutcome]] = None,
+    pgo_pi_mappings: Optional[List[Dict[str, Any]]] = None,
 ) -> SyllabusBlueprint:
     """Returns a completely clean starter blueprint for creating a syllabus from scratch."""
     if course_code and (" - " in course_code or " – " in course_code):
@@ -613,6 +693,8 @@ def get_blank_blueprint(
         learning_plan_table=[dict(DEFAULT_ORIENTATION_ROW)],
         references_table=[{"code": "[1]", "reference": ""}],
         policies_table=get_default_policies_table(),
+        pgo_pi=pgo_pi_str,
+        pgo_pi_mappings=list(pgo_pi_mappings or []),
     )
 
     terms = [
@@ -620,7 +702,11 @@ def get_blank_blueprint(
         TermConfig(term_name="Finals", weight_pct=50.0),
     ]
 
-    clos_to_use = course_outcomes or generate_clos_from_pgo_pi(pgo_pi_str, program_code=program_code)
+    clos_to_use = course_outcomes or generate_clos_from_pgo_pi(
+        pgo_pi_str,
+        program_code=program_code,
+        pgo_pi_mappings=pgo_pi_mappings,
+    )
 
     return SyllabusBlueprint(
         metadata=metadata,

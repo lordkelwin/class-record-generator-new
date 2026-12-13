@@ -2,59 +2,262 @@
 {% block title %}Manage Faculty Accounts &amp; Institutional Roles | USeP OBE Studio{% endblock %}
 {% block card_width %}1160px{% endblock %}
 {% block extra_style %}
-  .top { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:16px; border-bottom:1.5px solid #e2e8f0; padding-bottom:12px; }
-  .top h1 { margin:0; font-size:1.24rem; color:#7f1d1d; display:flex; align-items:center; gap:8px; }
-  table { width:100%; border-collapse:collapse; font-size:0.83rem; }
-  th, td { border:1px solid #e2e8f0; padding:8px 9px; text-align:left; vertical-align:middle; }
-  th { background:#f1f5f9; font-size:0.75rem; text-transform:uppercase; color:#334155; font-weight:700; }
-  tbody tr:hover { background:#f8fafc; }
-  .badge { display:inline-flex; align-items:center; gap:4px; padding:3px 8px; border-radius:999px; font-size:0.71rem; font-weight:700; white-space:nowrap; margin:1px 2px; }
-  .b-admin { background:#fef3c7; color:#92400e; border:1px solid #fde68a; }
-  .b-fac { background:#f1f5f9; color:#475569; border:1px solid #cbd5e1; }
-  .b-ph { background:#dbeafe; color:#1e40af; border:1px solid #bfdbfe; }
-  .b-qa { background:#ccfbf1; color:#0f766e; border:1px solid #99f6e4; }
-  .b-dean { background:#fae8ff; color:#86198f; border:1px solid #f5d0fe; }
-  .b-staff { background:#ede9fe; color:#5b21b6; border:1px solid #ddd6fe; }
-  .b-warn { background:#fee2e2; color:#991b1b; }
-  
-  .create-box { background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:16px; margin-bottom:20px; }
-  .create-grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:12px; align-items:end; }
-  .create-grid label { margin-top:0; font-size:0.72rem; font-weight:700; color:#475569; text-transform:uppercase; display:block; margin-bottom:4px; }
-  
-  .roles-check-grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:8px; background:#ffffff; border:1px solid #cbd5e1; border-radius:8px; padding:10px 12px; margin-top:6px; }
-  .role-label { display:flex; align-items:center; gap:6px; font-size:0.8rem; font-weight:600; color:#1e293b; cursor:pointer; margin:0; }
-  
-  .inline { display:flex; gap:6px; align-items:center; }
-  .inline input { padding:6px 8px; font-size:0.8rem; width:135px; }
-  h2 { font-size:0.96rem; margin:0 0 10px; color:#1e293b; font-weight:700; }
-  .search-bar { width:100%; max-width:320px; padding:7px 12px; font-size:0.82rem; border:1px solid #cbd5e1; border-radius:6px; margin-bottom:12px; }
+  .top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--usep-space-3, 12px);
+    flex-wrap: wrap;
+    margin-bottom: var(--usep-space-4, 16px);
+    border-bottom: 1.5px solid var(--usep-border-subtle, #e2e8f0);
+    padding-bottom: var(--usep-space-3, 12px);
+  }
+  .top h1 {
+    margin: 0;
+    font-family: var(--usep-font-display, "Cinzel", Georgia, serif);
+    font-size: 1.32rem;
+    font-weight: 700;
+    letter-spacing: 0.015em;
+    color: var(--usep-maroon, #7f1d1d);
+    display: flex;
+    align-items: center;
+    gap: var(--usep-space-3, 12px);
+    flex-wrap: wrap;
+  }
+  .admin-brand-logo {
+    display: block;
+    width: auto;
+    height: auto;
+    max-width: 44px;
+    max-height: 38px;
+    object-fit: contain;
+    background: rgba(255, 255, 255, 0.94);
+    border: 1px solid var(--usep-gold-200, #fde68a);
+    border-radius: var(--usep-radius-md, 10px);
+    padding: 3px;
+    box-shadow: var(--usep-shadow-xs, 0 1px 2px rgba(15, 23, 42, 0.04));
+    flex-shrink: 0;
+  }
+  @media (max-width: 480px) {
+    .top h1 { font-size: 1.12rem; }
+    .admin-brand-logo {
+      max-width: 38px;
+      max-height: 32px;
+    }
+  }
+  .admin-sla-banner {
+    background: var(--usep-info-bg, #eff6ff);
+    border: 1px solid var(--usep-info-border, #bfdbfe);
+    border-left: 4px solid var(--usep-primary, #1d4ed8);
+    border-radius: var(--usep-radius-md, 10px);
+    padding: var(--usep-space-3, 12px) var(--usep-space-4, 16px);
+    margin-bottom: var(--usep-space-5, 20px);
+    display: flex;
+    align-items: flex-start;
+    gap: var(--usep-space-3, 12px);
+    box-shadow: var(--usep-shadow-xs, 0 1px 2px rgba(15, 23, 42, 0.04));
+  }
+  .admin-table-wrap {
+    overflow: auto;
+    max-height: 68vh;
+    border: 1px solid var(--usep-border-subtle, #e2e8f0);
+    border-radius: var(--usep-radius-md, 10px);
+    box-shadow: var(--usep-shadow-sm, 0 1px 3px rgba(15, 23, 42, 0.06));
+    background: var(--usep-surface, #ffffff);
+  }
+  table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: var(--usep-text-sm, 0.8125rem);
+    font-variant-numeric: tabular-nums;
+  }
+  th, td {
+    border-bottom: 1px solid var(--usep-border-subtle, #e2e8f0);
+    border-right: 1px solid var(--usep-border-subtle, #e2e8f0);
+    padding: 9px 11px;
+    text-align: left;
+    vertical-align: middle;
+  }
+  th:last-child, td:last-child { border-right: none; }
+  tbody tr:last-child td { border-bottom: none; }
+  th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--usep-slate-100, #f1f5f9);
+    font-size: var(--usep-text-xs, 0.75rem);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--usep-slate-700, #334155);
+    font-weight: 700;
+    border-bottom: 1.5px solid var(--usep-border, #cbd5e1);
+  }
+  tbody tr:nth-child(even) { background: var(--usep-slate-50, #f8fafc); }
+  tbody tr:hover { background: var(--usep-primary-50, #eff6ff); }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 9px;
+    border-radius: var(--usep-radius-pill, 9999px);
+    font-size: 0.71rem;
+    font-weight: 700;
+    white-space: nowrap;
+    margin: 1px 2px;
+  }
+  .b-admin { background: var(--usep-warning-bg, #fef3c7); color: var(--usep-warning-dark, #92400e); border: 1px solid var(--usep-warning-border, #fde68a); }
+  .b-fac { background: var(--usep-slate-100, #f1f5f9); color: var(--usep-slate-600, #475569); border: 1px solid var(--usep-border, #cbd5e1); }
+  .b-ph { background: var(--usep-primary-100, #dbeafe); color: var(--usep-primary-hover, #1e40af); border: 1px solid var(--usep-primary-200, #bfdbfe); }
+  .b-qa { background: var(--usep-teal-bg, #ccfbf1); color: var(--usep-teal, #0f766e); border: 1px solid var(--usep-teal-border, #99f6e4); }
+  .b-dean { background: #fae8ff; color: #86198f; border: 1px solid #f5d0fe; }
+  .b-staff { background: #ede9fe; color: #5b21b6; border: 1px solid #ddd6fe; }
+  html[data-theme="dark"] .b-dean { background: rgba(192, 38, 211, 0.22); color: #f5d0fe; border-color: rgba(232, 121, 249, 0.38); }
+  html[data-theme="dark"] .b-staff { background: rgba(124, 58, 237, 0.22); color: #ddd6fe; border-color: rgba(167, 139, 250, 0.38); }
+  .b-warn { background: var(--usep-danger-bg, #fee2e2); color: var(--usep-danger-dark, #991b1b); border: 1px solid var(--usep-danger-border, #fecaca); }
+
+  .create-box {
+    background: var(--usep-surface-subtle, #f8fafc);
+    border: 1px solid var(--usep-border-subtle, #e2e8f0);
+    border-radius: var(--usep-radius-lg, 14px);
+    padding: var(--usep-space-4, 16px) var(--usep-space-5, 20px);
+    margin-bottom: var(--usep-space-5, 20px);
+    box-shadow: var(--usep-shadow-sm, 0 1px 3px rgba(15, 23, 42, 0.06));
+  }
+  .create-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: var(--usep-space-3, 12px);
+    align-items: end;
+  }
+  .create-grid label {
+    margin-top: 0;
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--usep-muted, #475569);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    display: block;
+    margin-bottom: var(--usep-space-1, 4px);
+  }
+
+  .roles-check-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+    gap: var(--usep-space-2, 8px);
+    background: var(--usep-surface, #ffffff);
+    border: 1px solid var(--usep-border, #cbd5e1);
+    border-radius: var(--usep-radius-md, 10px);
+    padding: 10px 12px;
+    margin-top: 6px;
+  }
+  .role-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--usep-slate-800, #1e293b);
+    cursor: pointer;
+    margin: 0;
+    padding: 4px 6px;
+    border-radius: var(--usep-radius-sm, 6px);
+    transition: background var(--usep-transition-fast, 150ms ease);
+  }
+  .role-label:hover { background: var(--usep-slate-100, #f1f5f9); }
+  .role-label input[type="checkbox"] { accent-color: var(--usep-maroon, #7f1d1d); width: auto; }
+
+  .inline { display: flex; gap: 6px; align-items: center; }
+  .inline input { padding: 6px 8px; font-size: 0.8rem; width: 135px; }
+  h2 {
+    font-size: var(--usep-text-md, 1rem);
+    margin: 0 0 10px;
+    color: var(--usep-slate-800, #1e293b);
+    font-weight: 700;
+  }
+  .search-bar {
+    width: 100%;
+    max-width: 340px;
+    padding: 8px 12px;
+    font-size: var(--usep-text-sm, 0.8125rem);
+    border: 1px solid var(--usep-border, #cbd5e1);
+    border-radius: var(--usep-radius-md, 10px);
+    margin-bottom: 12px;
+    background: var(--usep-surface, #ffffff);
+    color: var(--usep-text, #0f172a);
+    transition: border-color var(--usep-transition-fast, 150ms ease), box-shadow var(--usep-transition-fast, 150ms ease);
+  }
 
   /* Modal Overlay for Assigning Roles */
   .modal-overlay {
-    position: fixed; top: 0; left: 0; width: 100%; height: 100%;
-    background: rgba(15, 23, 42, 0.6);
-    display: none; align-items: center; justify-content: center; z-index: 1000;
-    backdrop-filter: blur(2px);
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(15, 23, 42, 0.62);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: var(--usep-z-modal, 1000);
+    backdrop-filter: blur(4px);
+    padding: var(--usep-space-4, 16px);
   }
   .modal-box {
-    background: #ffffff; border-radius: 12px; max-width: 580px; width: 92%;
-    box-shadow: 0 20px 40px rgba(0,0,0,0.25); border: 1px solid #cbd5e1; overflow: hidden;
+    background: var(--usep-surface, #ffffff);
+    border-radius: var(--usep-radius-lg, 14px);
+    max-width: 580px;
+    width: 92%;
+    box-shadow: var(--usep-shadow-modal, 0 24px 56px -12px rgba(15, 23, 42, 0.32));
+    border: 1px solid var(--usep-border-subtle, #e2e8f0);
+    overflow: hidden;
   }
   .modal-header {
-    background: #f8fafc; border-bottom: 1px solid #e2e8f0; padding: 14px 18px;
-    display: flex; justify-content: space-between; align-items: center;
+    background: var(--usep-surface-subtle, #f8fafc);
+    border-bottom: 1px solid var(--usep-border-subtle, #e2e8f0);
+    padding: 14px 18px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
   }
-  .modal-header h3 { margin: 0; font-size: 1.05rem; color: #1e3a8a; }
+  .modal-header h3 {
+    margin: 0;
+    font-family: var(--usep-font-display, "Cinzel", Georgia, serif);
+    font-size: 1.05rem;
+    color: var(--usep-navy-royal, #1e3a8a);
+  }
   .modal-body { padding: 18px 20px; }
-  .modal-close-btn { background: none; border: none; font-size: 1.4rem; line-height: 1; cursor: pointer; color: #64748b; }
+  .modal-close-btn {
+    background: none;
+    border: none;
+    font-size: 1.4rem;
+    line-height: 1;
+    cursor: pointer;
+    color: var(--usep-slate-500, #64748b);
+    border-radius: var(--usep-radius-sm, 6px);
+    padding: 2px 6px;
+    transition: background var(--usep-transition-fast, 150ms ease), color var(--usep-transition-fast, 150ms ease);
+  }
+  .modal-close-btn:hover { background: var(--usep-slate-200, #e2e8f0); color: var(--usep-text, #0f172a); }
   .form-group { margin-bottom: 14px; }
-  .form-group label { display: block; font-size: 0.76rem; font-weight: 700; color: #334155; margin-bottom: 4px; text-transform: uppercase; }
+  .form-group label {
+    display: block;
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: var(--usep-slate-700, #334155);
+    margin-bottom: 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
 {% endblock %}
 {% block content %}
   <div class="top">
     <div>
-      <h1><span>⚙️</span> Manage Faculty Accounts &amp; Institutional Roles</h1>
-      <div class="hint" style="margin-top:3px; color:#64748b; font-size:0.82rem;">
+      <h1>
+        <img class="admin-brand-logo" src="{{ url_for('static', filename='coe_logo.png') }}" alt="USeP College of Engineering Logo" />
+        <span>Manage Faculty Accounts &amp; Institutional Roles</span>
+      </h1>
+      <div class="hint" style="margin-top:3px; color:var(--usep-muted, #64748b); font-size:0.82rem;">
         Assign single or <strong>multiple institutional roles</strong> (e.g. <strong>Program Head + Associate Dean</strong>, <strong>QA Head</strong>, <strong>College Dean</strong>, <strong>Faculty</strong>) to any faculty account. No separate accounts needed.
       </div>
     </div>
@@ -63,11 +266,11 @@
     </div>
   </div>
 
-    <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:12px 18px; margin-bottom:18px; display:flex; align-items:flex-start; gap:12px;">
+    <div class="admin-sla-banner">
     <span style="font-size:1.8rem; line-height:1;">📬</span>
     <div>
-      <h4 style="margin:0 0 4px; color:#1e3a8a; font-size:0.95rem;">Official Syllabus Review Notification &amp; 3-Day SLA Guidelines</h4>
-      <div style="font-size:0.82rem; color:#1e40af; line-height:1.45;">
+      <h4 style="margin:0 0 4px; color:var(--usep-navy-royal, #1e3a8a); font-size:0.95rem;">Official Syllabus Review Notification &amp; 3-Day SLA Guidelines</h4>
+      <div style="font-size:0.82rem; color:var(--usep-primary-hover, #1e40af); line-height:1.45;">
         Every account requires a verified institutional notification email. Review committee members, program heads, QA heads, and deans receive automated email alerts whenever a syllabus is submitted or forwarded for endorsement.
         <br/>
         <strong>Institutional SLA Guideline:</strong> Reviewers are requested to complete evaluations within <strong>three (3) working days</strong>. Requests pending longer than 3 days are flagged as signature bottlenecks with automated re-notifications.
@@ -81,25 +284,25 @@
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}" />
       <div class="create-grid">
         <div>
-          <label>Username <span style="color:#dc2626;">*</span></label>
+          <label>Username <span style="color:var(--usep-danger-bright, #dc2626);">*</span></label>
           <input type="text" name="username" required pattern="[A-Za-z0-9._\-]{3,40}" placeholder="e.g. ejtano" />
         </div>
         <div>
-          <label>Full Name <span style="color:#dc2626;">*</span></label>
+          <label>Full Name <span style="color:var(--usep-danger-bright, #dc2626);">*</span></label>
           <input type="text" name="full_name" placeholder="e.g. Engr. Elwin Jay J. Tano" required />
         </div>
         <div>
-          <label>Notification Email <span style="color:#dc2626;">*</span></label>
+          <label>Notification Email <span style="color:var(--usep-danger-bright, #dc2626);">*</span></label>
           <input type="email" name="email" placeholder="e.g. ej.tano@usep.edu.ph" required />
         </div>
         <div>
-          <label>Temporary Password <span style="color:#dc2626;">*</span></label>
+          <label>Temporary Password <span style="color:var(--usep-danger-bright, #dc2626);">*</span></label>
           <input type="text" name="password" required minlength="{{ min_len }}" placeholder="min. {{ min_len }} chars" />
         </div>
       </div>
 
       <div style="margin-top:14px;">
-        <label style="font-size:0.72rem; font-weight:700; color:#475569; text-transform:uppercase; margin-bottom:4px; display:block;">
+        <label style="font-size:0.72rem; font-weight:700; color:var(--usep-text-secondary, #475569); text-transform:uppercase; margin-bottom:4px; display:block;">
           Assigned Roles (Select all that apply)
         </label>
         <div class="roles-check-grid">
@@ -133,8 +336,8 @@
           </label>
         </div>
 
-        <div id="createPhProgsBox" style="display:none; margin-top:8px; padding:8px 12px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px;">
-          <div style="font-size:0.75rem; font-weight:700; color:#1e3a8a; margin-bottom:4px;">Program(s) Headed:</div>
+        <div id="createPhProgsBox" style="display:none; margin-top:8px; padding:8px 12px; background:var(--usep-info-bg, #eff6ff); border:1px solid var(--usep-info-border, #bfdbfe); border-radius:6px;">
+          <div style="font-size:0.75rem; font-weight:700; color:var(--usep-info-dark, #1e3a8a); margin-bottom:4px;">Program(s) Headed:</div>
           <div style="display:flex; flex-wrap:wrap; gap:8px 14px;">
             {% for code, name in programs.items() %}
               <label style="font-size:0.8rem; font-weight:600; cursor:pointer;">
@@ -148,7 +351,7 @@
 
       <div style="display:grid; grid-template-columns: 1fr auto; gap:12px; align-items:end; margin-top:14px;">
         <div>
-          <label style="font-size:0.72rem; font-weight:700; color:#475569; text-transform:uppercase; margin-bottom:4px; display:block;">Official Position / Title (Auto-suggested or Custom)</label>
+          <label style="font-size:0.72rem; font-weight:700; color:var(--usep-text-secondary, #475569); text-transform:uppercase; margin-bottom:4px; display:block;">Official Position / Title (Auto-suggested or Custom)</label>
           <input type="text" name="position_title" id="createPositionTitle" placeholder="Faculty Member" value="Faculty Member" />
         </div>
         <div>
@@ -163,7 +366,7 @@
     <input type="text" class="search-bar" id="userSearchInput" placeholder="🔍 Filter by name, username, or role..." oninput="filterUserTable(this.value)" />
   </div>
 
-  <div style="overflow-x:auto; border:1px solid #e2e8f0; border-radius:8px;">
+  <div class="admin-table-wrap">
   <table id="usersTable">
     <thead>
       <tr>
@@ -184,14 +387,14 @@
       <tr class="user-row" data-haystack="{{ u.username|lower }} {{ u.full_name|lower }} {{ u.position_title|lower }} {% for b in u.badges %}{{ b.label|lower }} {% endfor %}">
         <td>
           <strong>{{ u.username }}</strong>
-          {% if u.username == current_user.username %}<span class="hint" style="color:#1e40af; font-weight:700;">(you)</span>{% endif %}
+          {% if u.username == current_user.username %}<span class="hint" style="color:var(--usep-info, #1e40af); font-weight:700;">(you)</span>{% endif %}
         </td>
         <td style="font-weight:600;">{{ u.full_name }}</td>
         <td>
-          <div style="color:#1d4ed8; font-size:0.8rem; font-family:monospace; word-break:break-all; font-weight:600;">
+          <div style="color:var(--usep-info, #1d4ed8); font-size:0.8rem; font-family:monospace; word-break:break-all; font-weight:600;">
             {{ u.email or 'No email set' }}
           </div>
-          <button type="button" class="btn btn-light btn-sm btn-edit-email" style="font-size:0.72rem; padding:2px 7px; margin-top:4px; font-weight:600; color:#2563eb; border:1px solid #bfdbfe; background:#eff6ff;"
+          <button type="button" class="btn btn-light btn-sm btn-edit-email" style="font-size:0.72rem; padding:2px 7px; margin-top:4px; font-weight:600; color:var(--usep-info, #2563eb); border:1px solid var(--usep-info-border, #bfdbfe); background:var(--usep-info-bg, #eff6ff);"
             data-username="{{ u.username|e }}"
             data-fullname="{{ u.full_name|e }}"
             data-email="{{ (u.email or '')|e }}"
@@ -206,9 +409,9 @@
             {% endfor %}
           </div>
         </td>
-        <td style="color:#334155; font-size:0.8rem; font-weight:500;">{{ u.position_title }}</td>
+        <td style="color:var(--usep-text-secondary, #334155); font-size:0.8rem; font-weight:500;">{{ u.position_title }}</td>
         <td style="text-align:center;">
-          <button type="button" class="btn btn-light btn-sm btn-assign-roles" style="font-weight:700; color:#1e40af; border-color:#93c5fd; background:#eff6ff;"
+          <button type="button" class="btn btn-light btn-sm btn-assign-roles" style="font-weight:700; color:var(--usep-info-dark, #1e40af); border-color:var(--usep-info-border, #93c5fd); background:var(--usep-info-bg, #eff6ff);"
             data-username="{{ u.username|e }}"
             data-fullname="{{ u.full_name|e }}"
             data-workflow-roles="{{ u.workflow_roles|tojson|forceescape }}"
@@ -224,10 +427,10 @@
           {% if u.must_change_password %}
             <span class="badge b-warn">Temp. password</span>
           {% else %}
-            <span style="color:#166534; font-weight:600;">Active</span>
+            <span style="color:var(--usep-success-dark, #166534); font-weight:600;">Active</span>
           {% endif %}
         </td>
-        <td style="font-size:0.78rem; color:#64748b;">{{ u.last_login }}</td>
+        <td style="font-size:0.78rem; color:var(--usep-muted, #64748b);">{{ u.last_login }}</td>
         <td>
           <form class="inline" method="post" action="{{ url_for('auth.reset_user_password', username=u.username) }}">
             <input type="hidden" name="_csrf" value="{{ csrf_token() }}" />
@@ -247,7 +450,7 @@
             🗑️ Delete
           </button>
           {% else %}
-          <span style="font-size:0.74rem; color:#94a3b8; font-style:italic;">(Signed In)</span>
+          <span style="font-size:0.74rem; color:var(--usep-muted, #94a3b8); font-style:italic;">(Signed In)</span>
           {% endif %}
         </td>
       </tr>
@@ -266,14 +469,14 @@
       <form id="roleModalForm" method="post" action="">
         <input type="hidden" name="_csrf" value="{{ csrf_token() }}" />
         <div class="modal-body">
-          <div style="background:#f0f9ff; border:1px solid #bae6fd; border-radius:8px; padding:10px 14px; margin-bottom:14px; font-size:0.82rem; color:#0369a1;">
-            Assigning roles for: <strong id="modalUserName" style="color:#0c4a6e;"></strong> (<code id="modalUserUname"></code>)
-            <div style="font-size:0.75rem; color:#0284c7; margin-top:3px;">A faculty member can hold multiple roles simultaneously (e.g. Program Head &amp; Associate Dean).</div>
+          <div style="background:var(--usep-info-bg, #f0f9ff); border:1px solid var(--usep-info-border, #bae6fd); border-radius:8px; padding:10px 14px; margin-bottom:14px; font-size:0.82rem; color:var(--usep-info-dark, #0369a1);">
+            Assigning roles for: <strong id="modalUserName" style="color:var(--usep-text, #0c4a6e);"></strong> (<code id="modalUserUname"></code>)
+            <div style="font-size:0.75rem; color:var(--usep-info, #0284c7); margin-top:3px;">A faculty member can hold multiple roles simultaneously (e.g. Program Head &amp; Associate Dean).</div>
           </div>
 
           <div class="form-group">
-            <label>Institutional Role(s) (Select all that apply) <span style="color:#dc2626;">*</span></label>
-            <div class="roles-check-grid" style="grid-template-columns:1fr 1fr; background:#f8fafc;">
+            <label>Institutional Role(s) (Select all that apply) <span style="color:var(--usep-danger-bright, #dc2626);">*</span></label>
+            <div class="roles-check-grid" style="grid-template-columns:1fr 1fr; background:var(--usep-surface-subtle, #f8fafc);">
               <label class="role-label">
                 <input type="checkbox" name="roles" value="review_committee" id="modalRoleFaculty" checked onchange="updateModalTitle()" />
                 <span>👨‍🏫 Faculty Member</span>
@@ -305,8 +508,8 @@
             </div>
           </div>
 
-          <div class="form-group" id="modalPhProgsBox" style="display:none; background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; padding:10px 12px;">
-            <label style="color:#1e3a8a; margin-bottom:4px;">Program(s) Headed:</label>
+          <div class="form-group" id="modalPhProgsBox" style="display:none; background:var(--usep-info-bg, #eff6ff); border:1px solid var(--usep-info-border, #bfdbfe); border-radius:6px; padding:10px 12px;">
+            <label style="color:var(--usep-info-dark, #1e3a8a); margin-bottom:4px;">Program(s) Headed:</label>
             <div style="display:flex; flex-wrap:wrap; gap:8px 14px;">
               {% for code, name in programs.items() %}
                 <label style="font-size:0.8rem; font-weight:600; cursor:pointer;">
@@ -318,16 +521,16 @@
           </div>
 
           <div class="form-group">
-            <label>Official Notification Email <span style="color:#dc2626;">*</span></label>
+            <label>Official Notification Email <span style="color:var(--usep-danger-bright, #dc2626);">*</span></label>
             <input type="email" name="email" id="modalEmailInput" placeholder="e.g. user@usep.edu.ph" required />
-            <div class="hint" style="font-size:0.72rem; color:#64748b; margin-top:3px;">
+            <div class="hint" style="font-size:0.72rem; color:var(--usep-muted, #64748b); margin-top:3px;">
               Syllabus review requests, committee endorsements, and 3-day queue reminders will be delivered to this email address.
             </div>
           </div>
           <div class="form-group">
             <label>Official Printed Position / Title</label>
             <input type="text" name="position_title" id="modalTitleInput" placeholder="e.g. Program Head - Electrical Engineering & Associate Dean" />
-            <div class="hint" style="font-size:0.72rem; color:#64748b; margin-top:3px;">
+            <div class="hint" style="font-size:0.72rem; color:var(--usep-muted, #64748b); margin-top:3px;">
               This combined title appears on official syllabus signatory blocks, endorsements, and PDF evaluation forms.
             </div>
           </div>
@@ -343,9 +546,9 @@
 
   <!-- Dedicated Delete User Confirmation Modal -->
   <div class="modal-overlay" id="deleteUserModal" onclick="if(event.target===this) closeDeleteUserModal();" style="display:none;">
-    <div class="modal-box" style="max-width:520px; border-top:4px solid #dc2626;">
-      <div class="modal-header" style="background:#fef2f2; border-bottom:1px solid #fee2e2;">
-        <h3 style="color:#991b1b; display:flex; align-items:center; gap:8px;">
+    <div class="modal-box" style="max-width:520px; border-top:4px solid var(--usep-danger-bright, #dc2626);">
+      <div class="modal-header" style="background:var(--usep-danger-bg, #fef2f2); border-bottom:1px solid var(--usep-danger-border, #fee2e2);">
+        <h3 style="color:var(--usep-danger-dark, #991b1b); display:flex; align-items:center; gap:8px;">
           <span>⚠️</span> Confirm Account Deletion
         </h3>
         <button class="modal-close-btn" type="button" onclick="closeDeleteUserModal()">&times;</button>
@@ -353,46 +556,46 @@
       <form id="deleteUserModalForm" method="post" action="">
         <input type="hidden" name="_csrf" value="{{ csrf_token() }}" />
         <div class="modal-body">
-          <div style="background:#fff1f2; border:1px solid #fecdd3; border-radius:8px; padding:12px 14px; margin-bottom:16px;">
-            <div style="font-size:0.76rem; text-transform:uppercase; font-weight:800; color:#9f1239; margin-bottom:4px;">
+          <div style="background:var(--usep-danger-bg, #fff1f2); border:1px solid var(--usep-danger-border, #fecdd3); border-radius:8px; padding:12px 14px; margin-bottom:16px;">
+            <div style="font-size:0.76rem; text-transform:uppercase; font-weight:800; color:var(--usep-danger-dark, #9f1239); margin-bottom:4px;">
               Target Account to Delete:
             </div>
-            <div style="font-size:1.05rem; font-weight:800; color:#881337;" id="deleteModalFullName"></div>
-            <div style="font-size:0.82rem; color:#475569; margin-top:3px;">
-              Username: <code id="deleteModalUsername" style="font-weight:700; color:#0f172a;"></code> &middot; 
+            <div style="font-size:1.05rem; font-weight:800; color:var(--usep-danger-dark, #881337);" id="deleteModalFullName"></div>
+            <div style="font-size:0.82rem; color:var(--usep-text-secondary, #475569); margin-top:3px;">
+              Username: <code id="deleteModalUsername" style="font-weight:700; color:var(--usep-text, #0f172a);"></code> &middot; 
               Title: <span id="deleteModalTitle" style="font-weight:600;"></span>
             </div>
-            <div style="font-size:0.8rem; color:#1e40af; margin-top:3px;" id="deleteModalEmail"></div>
+            <div style="font-size:0.8rem; color:var(--usep-info, #1e40af); margin-top:3px;" id="deleteModalEmail"></div>
           </div>
 
           <div class="form-group">
-            <label style="font-size:0.75rem; font-weight:700; color:#475569; text-transform:uppercase; display:block; margin-bottom:6px;">
-              Reason for Removal <span style="color:#dc2626;">*</span>
+            <label style="font-size:0.75rem; font-weight:700; color:var(--usep-text-secondary, #475569); text-transform:uppercase; display:block; margin-bottom:6px;">
+              Reason for Removal <span style="color:var(--usep-danger-bright, #dc2626);">*</span>
             </label>
-            <div style="display:flex; flex-direction:column; gap:8px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; font-size:0.84rem;">
-              <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:600; color:#1e293b; margin:0;">
+            <div style="display:flex; flex-direction:column; gap:8px; background:var(--usep-surface-subtle, #f8fafc); border:1px solid var(--usep-border, #e2e8f0); border-radius:8px; padding:10px 12px; font-size:0.84rem;">
+              <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:600; color:var(--usep-text, #1e293b); margin:0;">
                 <input type="radio" name="reason" value="Faculty is no longer associated with the university (resigned / retired / transfer)" checked />
                 <span>🏛️ Faculty is no longer associated with the university</span>
               </label>
-              <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:600; color:#1e293b; margin:0;">
+              <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:600; color:var(--usep-text, #1e293b); margin:0;">
                 <input type="radio" name="reason" value="Accidental account creation or duplicate profile" />
                 <span>❌ Accidental account creation or duplicate profile</span>
               </label>
-              <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:600; color:#1e293b; margin:0;">
+              <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:600; color:var(--usep-text, #1e293b); margin:0;">
                 <input type="radio" name="reason" value="Administrative roster reorganization" />
                 <span>⚙️ Administrative roster reorganization / cleanup</span>
               </label>
             </div>
           </div>
 
-          <div style="margin-top:14px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px;">
-            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.82rem; font-weight:600; color:#475569; margin:0;">
+          <div style="margin-top:14px; background:var(--usep-surface-subtle, #f8fafc); border:1px solid var(--usep-border, #e2e8f0); border-radius:8px; padding:10px 12px;">
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.82rem; font-weight:600; color:var(--usep-text-secondary, #475569); margin:0;">
               <input type="checkbox" name="purge_courses" value="true" checked />
               <span>Purge personal course files / syllabi drafts associated with this user</span>
             </label>
           </div>
 
-          <div style="margin-top:14px; font-size:0.78rem; color:#64748b; line-height:1.45;">
+          <div style="margin-top:14px; font-size:0.78rem; color:var(--usep-muted, #64748b); line-height:1.45;">
             <strong>Notice:</strong> This action permanently deactivates the account, revokes review &amp; signing privileges, and ensures the account will not be automatically re-seeded on server restart.
           </div>
 
@@ -417,13 +620,13 @@
       <form id="emailModalForm" method="post" action="">
         <input type="hidden" name="_csrf" value="{{ csrf_token() }}" />
         <div class="modal-body">
-          <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:10px 14px; margin-bottom:14px; font-size:0.82rem; color:#1e40af;">
-            Updating email for: <strong id="emailModalUserName" style="color:#1e3a8a;"></strong> (<code id="emailModalUserUname"></code>)
+          <div style="background:var(--usep-info-bg, #eff6ff); border:1px solid var(--usep-info-border, #bfdbfe); border-radius:8px; padding:10px 14px; margin-bottom:14px; font-size:0.82rem; color:var(--usep-info-dark, #1e40af);">
+            Updating email for: <strong id="emailModalUserName" style="color:var(--usep-text, #1e3a8a);"></strong> (<code id="emailModalUserUname"></code>)
           </div>
           <div class="form-group">
-            <label>Notification Email Address <span style="color:#dc2626;">*</span></label>
+            <label>Notification Email Address <span style="color:var(--usep-danger-bright, #dc2626);">*</span></label>
             <input type="email" name="email" id="quickEmailInput" placeholder="e.g. firstname.lastname@usep.edu.ph" required style="width:100%; padding:9px 12px; font-size:0.85rem;" />
-            <div class="hint" style="font-size:0.72rem; color:#64748b; margin-top:4px;">
+            <div class="hint" style="font-size:0.72rem; color:var(--usep-muted, #64748b); margin-top:4px;">
               Official review notifications, sequential endorsements, and 3-day queue bottleneck reminders will be delivered to this address.
             </div>
           </div>

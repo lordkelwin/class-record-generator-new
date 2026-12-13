@@ -12,6 +12,14 @@ class CourseOutcome:
     iga_aligned: str = "IGA2"
     target_score_pct: float = 75.0  # Degree (from CO): 75 in Base-50 (equivalent to 50% raw accuracy)
     target_class_pass_pct: float = 50.0  # Target (% of Students achieving CLO): 50%
+    ied_level: str = ""
+    ied: str = ""
+
+    def __post_init__(self):
+        raw_ied = self.ied_level if self.ied_level not in (None, "") else (self.ied or "")
+        lvl = str(raw_ied).strip().upper()
+        self.ied_level = lvl
+        self.ied = lvl
 
 
 @dataclass
@@ -607,6 +615,8 @@ class CourseMetadata:
     learning_plan_topics: List[str] = field(default_factory=list)
     references: str = ""
     classroom_policies: str = ""
+    pgo_pi: str = ""
+    pgo_pi_mappings: List[Dict[str, Any]] = field(default_factory=list)
     def __post_init__(self):
         # Clean course_code so it never contains the course title
         if self.course_code and (" - " in self.course_code or " – " in self.course_code):

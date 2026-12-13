@@ -1,0 +1,215 @@
+{
+  "$schema": "https://tr.designtokens.org/format/",
+  "metadata": {
+    "name": "USeP College of Engineering OBE Studio Design System",
+    "institution": "University of Southeastern Philippines (USeP)",
+    "unit": "College of Engineering",
+    "version": "2.0.0",
+    "portals": ["Faculty Studio", "Student Portal", "Institutional Auth"],
+    "gridBase": "4px / 8px"
+  },
+  "color": {
+    "brand": {
+      "maroon": {
+        "official": { "$value": "#800000", "$type": "color", "$description": "Official USeP Maroon" },
+        "primary": { "$value": "#7f1d1d", "$type": "color", "$description": "Primary Institutional Maroon" },
+        "hover": { "$value": "#991b1b", "$type": "color", "$description": "Interactive Maroon Hover" },
+        "dark": { "$value": "#5f1212", "$type": "color", "$description": "Deep Maroon Accent" },
+        "50": { "$value": "#fef2f2", "$type": "color" },
+        "100": { "$value": "#fee2e2", "$type": "color" },
+        "200": { "$value": "#fecaca", "$type": "color" }
+      },
+      "navy": {
+        "deep": { "$value": "#0f172a", "$type": "color", "$description": "Deep Slate Navy Text & Dark Surface" },
+        "slate": { "$value": "#1e293b", "$type": "color" },
+        "royal": { "$value": "#1e3a8a", "$type": "color", "$description": "Institutional Royal Navy Gradient End" },
+        "primary": { "$value": "#1d4ed8", "$type": "color", "$description": "Interactive Action Blue" },
+        "primaryHover": { "$value": "#1e40af", "$type": "color" },
+        "50": { "$value": "#eff6ff", "$type": "color" },
+        "100": { "$value": "#dbeafe", "$type": "color" },
+        "200": { "$value": "#bfdbfe", "$type": "color" }
+      },
+      "gold": {
+        "academic": { "$value": "#d97706", "$type": "color", "$description": "Academic Gold Accent" },
+        "bright": { "$value": "#f59e0b", "$type": "color", "$description": "Highlight Amber Gold" },
+        "dark": { "$value": "#b45309", "$type": "color", "$description": "Accessible Gold Text on Light Surface" },
+        "50": { "$value": "#fffbeb", "$type": "color" },
+        "100": { "$value": "#fef3c7", "$type": "color" },
+        "200": { "$value": "#fde68a", "$type": "color" }
+      }
+    },
+    "neutral": {
+      "white": { "$value": "#ffffff", "$type": "color" },
+      "slate50": { "$value": "#f8fafc", "$type": "color" },
+      "slate100": { "$value": "#f1f5f9", "$type": "color" },
+      "slate200": { "$value": "#e2e8f0", "$type": "color" },
+      "slate300": { "$value": "#cbd5e1", "$type": "color" },
+      "slate400": { "$value": "#94a3b8", "$type": "color" },
+      "slate500": { "$value": "#64748b", "$type": "color" },
+      "slate600": { "$value": "#475569", "$type": "color" },
+      "slate700": { "$value": "#334155", "$type": "color" },
+      "slate800": { "$value": "#1e293b", "$type": "color" },
+      "slate900": { "$value": "#0f172a", "$type": "color" },
+      "slate950": { "$value": "#020617", "$type": "color" }
+    },
+    "semantic": {
+      "bg": { "$value": "{color.neutral.slate100}", "$type": "color" },
+      "surface": { "$value": "{color.neutral.white}", "$type": "color" },
+      "surfaceSubtle": { "$value": "{color.neutral.slate50}", "$type": "color" },
+      "border": { "$value": "{color.neutral.slate300}", "$type": "color" },
+      "borderSubtle": { "$value": "{color.neutral.slate200}", "$type": "color" },
+      "borderStrong": { "$value": "{color.neutral.slate400}", "$type": "color" },
+      "text": { "$value": "{color.neutral.slate900}", "$type": "color" },
+      "textSecondary": { "$value": "{color.neutral.slate700}", "$type": "color" },
+      "muted": { "$value": "{color.neutral.slate600}", "$type": "color" },
+      "success": {
+        "base": { "$value": "#15803d", "$type": "color" },
+        "bright": { "$value": "#16a34a", "$type": "color" },
+        "dark": { "$value": "#166534", "$type": "color" },
+        "surface": { "$value": "#dcfce7", "$type": "color" },
+        "border": { "$value": "#bbf7d0", "$type": "color" }
+      },
+      "warning": {
+        "base": { "$value": "#d97706", "$type": "color" },
+        "bright": { "$value": "#f59e0b", "$type": "color" },
+        "dark": { "$value": "#92400e", "$type": "color" },
+        "surface": { "$value": "#fef3c7", "$type": "color" },
+        "border": { "$value": "#fde68a", "$type": "color" }
+      },
+      "danger": {
+        "base": { "$value": "#b91c1c", "$type": "color" },
+        "bright": { "$value": "#dc2626", "$type": "color" },
+        "dark": { "$value": "#991b1b", "$type": "color" },
+        "surface": { "$value": "#fee2e2", "$type": "color" },
+        "border": { "$value": "#fecaca", "$type": "color" }
+      },
+      "info": {
+        "base": { "$value": "#1d4ed8", "$type": "color" },
+        "bright": { "$value": "#2563eb", "$type": "color" },
+        "dark": { "$value": "#1e3a8a", "$type": "color" },
+        "surface": { "$value": "#eff6ff", "$type": "color" },
+        "border": { "$value": "#bfdbfe", "$type": "color" }
+      },
+      "teal": {
+        "base": { "$value": "#0f766e", "$type": "color" },
+        "surface": { "$value": "#ccfbf1", "$type": "color" },
+        "border": { "$value": "#99f6e4", "$type": "color" }
+      }
+    }
+  },
+  "typography": {
+    "fontFamily": {
+      "display": {
+        "$value": "\"Cinzel\", Georgia, \"Times New Roman\", serif",
+        "$type": "fontFamily",
+        "$description": "USeP Institutional Display Serif served via /fonts/Cinzel-Regular.otf (400) and /fonts/Cinzel-Bold.otf (700)"
+      },
+      "sans": {
+        "$value": "Inter, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+        "$type": "fontFamily",
+        "$description": "Primary UI Sans Stack"
+      },
+      "mono": {
+        "$value": "\"JetBrains Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", monospace",
+        "$type": "fontFamily",
+        "$description": "Tabular Monospace Stack for Scores, IDs, and Diagnostics"
+      }
+    },
+    "fontAssets": {
+      "cinzelRegular": { "$value": "/fonts/Cinzel-Regular.otf", "$type": "other", "$description": "weight 400" },
+      "cinzelBold": { "$value": "/fonts/Cinzel-Bold.otf", "$type": "other", "$description": "weight 700" }
+    },
+    "fontSize": {
+      "xs": { "$value": "0.75rem", "$type": "dimension" },
+      "sm": { "$value": "0.8125rem", "$type": "dimension" },
+      "base": { "$value": "0.9375rem", "$type": "dimension" },
+      "md": { "$value": "1rem", "$type": "dimension" },
+      "lg": { "$value": "1.125rem", "$type": "dimension" },
+      "xl": { "$value": "1.3125rem", "$type": "dimension" },
+      "2xl": { "$value": "1.625rem", "$type": "dimension" },
+      "3xl": { "$value": "2rem", "$type": "dimension" }
+    },
+    "fontWeight": {
+      "regular": { "$value": 400, "$type": "number" },
+      "medium": { "$value": 500, "$type": "number" },
+      "semibold": { "$value": 600, "$type": "number" },
+      "bold": { "$value": 700, "$type": "number" },
+      "extrabold": { "$value": 800, "$type": "number" }
+    },
+    "lineHeight": {
+      "tight": { "$value": 1.2, "$type": "number" },
+      "snug": { "$value": 1.35, "$type": "number" },
+      "normal": { "$value": 1.5, "$type": "number" },
+      "relaxed": { "$value": 1.625, "$type": "number" }
+    }
+  },
+  "spacing": {
+    "1": { "$value": "4px", "$type": "dimension" },
+    "2": { "$value": "8px", "$type": "dimension" },
+    "3": { "$value": "12px", "$type": "dimension" },
+    "4": { "$value": "16px", "$type": "dimension" },
+    "5": { "$value": "20px", "$type": "dimension" },
+    "6": { "$value": "24px", "$type": "dimension" },
+    "8": { "$value": "32px", "$type": "dimension" },
+    "10": { "$value": "40px", "$type": "dimension" },
+    "12": { "$value": "48px", "$type": "dimension" },
+    "16": { "$value": "64px", "$type": "dimension" }
+  },
+  "radius": {
+    "xs": { "$value": "4px", "$type": "dimension" },
+    "sm": { "$value": "6px", "$type": "dimension" },
+    "md": { "$value": "10px", "$type": "dimension" },
+    "lg": { "$value": "14px", "$type": "dimension" },
+    "xl": { "$value": "18px", "$type": "dimension" },
+    "2xl": { "$value": "24px", "$type": "dimension" },
+    "pill": { "$value": "9999px", "$type": "dimension" }
+  },
+  "shadow": {
+    "xs": { "$value": "0 1px 2px rgba(15, 23, 42, 0.04)", "$type": "shadow" },
+    "sm": { "$value": "0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04)", "$type": "shadow" },
+    "md": { "$value": "0 4px 12px -2px rgba(15, 23, 42, 0.08), 0 2px 4px -1px rgba(15, 23, 42, 0.04)", "$type": "shadow" },
+    "lg": { "$value": "0 12px 28px -6px rgba(15, 23, 42, 0.14), 0 4px 10px -2px rgba(15, 23, 42, 0.06)", "$type": "shadow" },
+    "modal": { "$value": "0 24px 56px -12px rgba(15, 23, 42, 0.32), 0 8px 20px -4px rgba(15, 23, 42, 0.12)", "$type": "shadow" },
+    "focus": { "$value": "0 0 0 3px rgba(29, 78, 216, 0.28)", "$type": "shadow" }
+  },
+  "transition": {
+    "easeStandard": { "$value": "cubic-bezier(0.2, 0.8, 0.2, 1)", "$type": "cubicBezier" },
+    "fast": { "$value": "150ms cubic-bezier(0.2, 0.8, 0.2, 1)", "$type": "duration" },
+    "base": { "$value": "220ms cubic-bezier(0.2, 0.8, 0.2, 1)", "$type": "duration" },
+    "slow": { "$value": "320ms cubic-bezier(0.2, 0.8, 0.2, 1)", "$type": "duration" }
+  },
+  "componentTokens": {
+    "card": {
+      "bg": "{color.semantic.surface}",
+      "border": "{color.semantic.borderSubtle}",
+      "radius": "{radius.lg}",
+      "shadow": "{shadow.sm}",
+      "padding": "{spacing.5}"
+    },
+    "kpiCard": {
+      "bg": "{color.semantic.surface}",
+      "border": "{color.semantic.borderSubtle}",
+      "radius": "{radius.md}",
+      "shadow": "{shadow.sm}",
+      "padding": "{spacing.4}"
+    },
+    "pill": {
+      "radius": "{radius.pill}",
+      "paddingX": "{spacing.3}",
+      "paddingY": "{spacing.1}"
+    },
+    "dropzone": {
+      "bg": "{color.semantic.surfaceSubtle}",
+      "border": "{color.neutral.slate400}",
+      "activeBg": "{color.brand.navy.50}",
+      "activeBorder": "{color.brand.navy.primary}",
+      "radius": "{radius.lg}"
+    },
+    "tableModern": {
+      "headerBg": "{color.neutral.slate100}",
+      "stripeBg": "{color.neutral.slate50}",
+      "hoverBg": "{color.brand.navy.50}",
+      "border": "{color.semantic.borderSubtle}"
+    }
+  }
+}

@@ -41,6 +41,7 @@ class TestCourseDeliveryGanttModule(unittest.TestCase):
             "stepBtnTabReceiptAck",
             "stepBtnTabTos",
             "stepBtnTabCloreport",
+            "stepBtnTabCdioIga",
             "stepBtnTabCqi"
         ]
 
@@ -51,10 +52,12 @@ class TestCourseDeliveryGanttModule(unittest.TestCase):
             self.assertGreater(btn_pos, pos, f"Button {btn_id} must appear in order")
             pos = btn_pos
 
-        # Check sequential badge numbers 1 to 8
+        # Check sequential badge numbers 1 to 9
         matches = re.findall(r'<button[^>]+id="([^"]+)"[^>]*>.*?<span class="step-num">([^<]+)</span>', steps_html, re.DOTALL)
-        self.assertEqual(len(matches), 8)
+        self.assertEqual(len(matches), 9)
         self.assertEqual(matches[2], ("stepBtnTabGantt", "3"))
+        self.assertEqual(matches[7], ("stepBtnTabCdioIga", "8"))
+        self.assertEqual(matches[8], ("stepBtnTabCqi", "9"))
 
         # Check click handler
         self.assertIn('onclick="switchSyllabusStep(\'tab-gantt\')"', steps_html)

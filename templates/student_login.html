@@ -1,78 +1,77 @@
 {% extends "auth_base.html" %}
-{% block title %}Student Portal | USeP Course Syllabus Acknowledgment{% endblock %}
+{% block title %}Student Portal | University of Southeastern Philippines{% endblock %}
+{% block card_width %}465px{% endblock %}
 {% block content %}
-  <div style="text-align:center;">
-    <img class="seal" src="{{ url_for('static', filename='logo_1_Image39.jpg') }}" alt="USeP Seal" style="width:78px; height:78px; margin-bottom:12px;" />
-    <h1 class="auth-title" style="font-size:1.35rem; color:#7f1d1d; margin-bottom:4px; font-weight:800;">
-      University of Southeastern Philippines
-    </h1>
-    <h2 style="font-size:1.02rem; color:#1e293b; margin-bottom:6px; font-weight:700;">
-      Student Course Syllabus Acknowledgment Portal
-    </h2>
-    <p class="auth-sub" style="font-size:0.83rem; color:#64748b; margin-bottom:18px;">
-      Controlled Document Form FM-USeP-MID-07<br />
-      Sign in to view and electronically sign your approved course syllabi
-    </p>
+  <div class="auth-brand-head">
+    <div class="auth-seal-ring auth-seal-ring--circle">
+      <img class="seal seal--usep" src="{{ url_for('static', filename='image1.jpg') }}" alt="University of Southeastern Philippines Official Logo" />
+    </div>
+    <h1 class="auth-title">University of Southeastern Philippines</h1>
+    <div class="auth-subtitle-strong">Student Portal</div>
+    <p class="auth-sub">Sign in to view and electronically sign your approved course syllabi and track OBE performance.</p>
   </div>
 
   {% if error %}
-    <div class="alert alert-error" style="background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:10px 14px; border-radius:6px; font-size:0.85rem; margin-bottom:16px;">
-      {{ error }}
-    </div>
+    <div class="alert alert-error" role="alert">{{ error }}</div>
+  {% endif %}
+
+  {% if info %}
+    <div class="alert alert-info" role="status">{{ info }}</div>
   {% endif %}
 
   {% if success %}
-    <div class="alert alert-success" style="background:#f0fdf4; border:1px solid #bbf7d0; color:#166534; padding:10px 14px; border-radius:6px; font-size:0.85rem; margin-bottom:16px;">
-      {{ success }}
-    </div>
+    <div class="alert alert-success" role="status">{{ success }}</div>
   {% endif %}
 
-  <form method="post" action="{{ url_for('student_login') }}" autocomplete="on" style="margin-top:12px;">
+  <form method="post" action="{{ url_for('student_login') }}" autocomplete="on">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}" />
     <input type="hidden" name="next" value="{{ next_url or '' }}" />
 
-    <div style="margin-bottom:14px;">
-      <label for="student_id" style="display:block; font-weight:700; font-size:0.84rem; color:#1e293b; margin-bottom:4px;">
-        Student ID Number
-      </label>
-      <input type="text" id="student_id" name="student_id" value="{{ student_id or '' }}" 
-             placeholder="e.g. 2024-00101 or 2023-00001" required autofocus 
-             style="width:100%; padding:10px 12px; font-size:0.92rem; border:1px solid #cbd5e1; border-radius:6px; font-family:inherit; box-sizing:border-box;" />
-      <span style="font-size:0.75rem; color:#64748b; display:block; margin-top:3px;">
-        Format: YYYY-XXXXX (e.g. <em>2025-01881</em>, <em>2023-00011</em>, <em>2022-00613</em>) or registered Last Name.
+    <div class="auth-field">
+      <label for="student_id">Student ID Number</label>
+      <input type="text" id="student_id" name="student_id" value="{{ student_id or '' }}"
+             placeholder="e.g. 2024-00101 or 2023-00001" required autofocus autocomplete="username" />
+      <span class="auth-helper" style="display:block;">
+        Format: YYYY-XXXXX (e.g. <em>2025-01881</em>, <em>2023-00011</em>, <em>2022-00613</em>) or registered institutional email.
       </span>
     </div>
 
-    <div style="margin-bottom:18px;">
-      <label for="secret" style="display:block; font-weight:700; font-size:0.84rem; color:#1e293b; margin-bottom:4px;">
-        Last Name or Password
-      </label>
-      <div class="pw-wrap" style="position:relative;">
-        <input type="password" id="secret" name="secret" 
-               placeholder="Enter your registered Last Name or Student ID" 
-               style="width:100%; padding:10px 12px; font-size:0.92rem; border:1px solid #cbd5e1; border-radius:6px; font-family:inherit; box-sizing:border-box;" />
-        <button type="button" class="pw-toggle" style="position:absolute; right:10px; top:50%; transform:translateY(-50%); background:none; border:none; color:#64748b; font-size:0.75rem; cursor:pointer; font-weight:700;">SHOW</button>
+    <div class="auth-field">
+      <label for="secret">Last Name or Password</label>
+      <div class="pw-wrap">
+        <input type="password" id="secret" name="secret"
+               placeholder="Enter your registered Last Name or Password" autocomplete="current-password" />
+        <button type="button" class="pw-toggle">SHOW</button>
       </div>
-      <span style="font-size:0.75rem; color:#64748b; display:block; margin-top:3px;">
-        Enter your registered Last Name (e.g. <em>Abear</em>), or re-enter your Student ID, or leave blank.
+      <span class="auth-helper" style="display:block;">
+        Enter your registered Last Name (e.g. <em>Abear</em>), default password, or re-enter your Student ID.
       </span>
     </div>
 
-    <button type="submit" class="btn btn-primary btn-block" 
-            style="width:100%; padding:11px; background:#7f1d1d; border:none; border-radius:6px; color:#fff; font-weight:700; font-size:0.95rem; cursor:pointer; transition:background 0.2s;">
-      Sign In to Student Portal
-    </button>
+    <button type="submit" class="btn btn-primary btn-block">Sign In to Student Portal</button>
   </form>
 
-  <div style="margin-top:20px; padding:12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; font-size:0.8rem; color:#475569;">
-    <div style="font-weight:700; color:#0f172a; margin-bottom:4px;">📌 How do enrolled subjects appear?</div>
-    <div>When your faculty instructor imports or updates the class record roster, your enrolled subjects are automatically linked to your Student ID. Syllabi approved by QA will appear ready for your electronic signature.</div>
+  <div class="usep-auth-divider"><span>or</span></div>
+  <button type="button" id="btnGoogleSignIn" class="btn usep-google-btn" data-google-signin data-endpoint="/student/google-login">
+    <svg class="usep-google-btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"/>
+      <path fill="#34A853" d="M12 24c3.3 0 6.08-1.09 8.11-2.96l-3.88-3.05c-1.09.73-2.48 1.16-4.23 1.16-3.25 0-6-2.19-6.98-5.14H1.01v3.14C3.03 21.17 7.19 24 12 24Z"/>
+      <path fill="#FBBC05" d="M5.02 14.01A7.19 7.19 0 0 1 4.64 12c0-.7.13-1.38.38-2.01V6.85H1.01A11.98 11.98 0 0 0 0 12c0 1.94.46 3.77 1.01 5.15l4.01-3.14Z"/>
+      <path fill="#EA4335" d="M12 4.75c1.8 0 3.41.62 4.68 1.84l3.51-3.51C18.07 1.19 15.3 0 12 0 7.19 0 3.03 2.83 1.01 6.85l4.01 3.14c.98-2.95 3.73-5.24 6.98-5.24Z"/>
+    </svg>
+    <span>Continue with USeP Google Account (@usep.edu.ph)</span>
+  </button>
+  <div id="googleAuthError" class="alert alert-error" role="alert" style="display:none; margin-top:12px;"></div>
+
+  <div class="auth-callout">
+    <div class="auth-callout-title" style="color:var(--usep-navy);">📌 How do enrolled subjects appear?</div>
+    <div>When your faculty instructor imports or updates the class record roster, your enrolled subjects are automatically linked to your Student ID. Syllabi approved by QA appear ready for your electronic signature.</div>
   </div>
 
-  <div style="margin-top:22px; padding:14px; background:#fff7ed; border:1px solid #fed7aa; border-radius:8px; text-align:center;">
-    <div style="font-weight:700; color:#9a3412; font-size:0.88rem; margin-bottom:3px;">👔 Faculty Member or Academic Administrator?</div>
-    <div style="font-size:0.78rem; color:#b45309; margin-bottom:10px;">Return to the Faculty Studio to create, review, and approve course syllabi.</div>
-    <a href="{{ url_for('auth.login') }}" style="display:inline-block; padding:9px 20px; background:#7f1d1d; color:#ffffff; font-weight:700; font-size:0.85rem; border-radius:6px; text-decoration:none; box-shadow:0 1px 3px rgba(0,0,0,0.12); transition:background 0.15s ease;">
+  <div class="auth-callout auth-callout--faculty">
+    <div class="auth-callout-title" style="color:var(--usep-warning-dark);">👔 Faculty Member or Academic Administrator?</div>
+    <div style="color:var(--usep-gold-dark); margin-bottom:10px;">Return to the Faculty Studio to create, review, and approve course syllabi.</div>
+    <a href="{{ url_for('auth.login') }}" class="usep-btn-elevated usep-btn-elevated--maroon btn-sm">
       &larr; Back to Faculty Portal
     </a>
   </div>

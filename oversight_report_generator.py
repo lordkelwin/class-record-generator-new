@@ -4,9 +4,10 @@ Auto-generates official PDF and printable compliance reports for the Staff Overs
 """
 
 import os
-from datetime import datetime
 from typing import Dict, Any, List
 from fpdf import FPDF
+
+import time_utils
 
 class OversightReportPDF(FPDF):
     def header(self):
@@ -36,7 +37,7 @@ def generate_oversight_report_pdf(analytics_data: Dict[str, Any], items: List[Di
     pdf.alias_nb_pages()
     pdf.add_page()
 
-    now_str = datetime.now().strftime("%B %d, %Y, %I:%M %p")
+    now_str = time_utils.now_str("%B %d, %Y, %I:%M %p PST")
 
     # Meta bar
     pdf.set_font("Helvetica", "", 8)

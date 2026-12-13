@@ -1,0 +1,425 @@
+/* ==========================================================================
+   USeP College of Engineering — Unified Portal Stylesheet
+   Serves /static/styles.css for Student Portal & Shared Institutional UI
+   ========================================================================== */
+
+@import url("./usep-design-tokens.css");
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--usep-font-sans);
+  background: var(--usep-bg);
+  color: var(--usep-text);
+  line-height: 1.5;
+}
+
+/* ---- Student & Institutional Header ---- */
+.sp-header {
+  position: sticky;
+  top: 0;
+  z-index: var(--usep-z-sticky);
+  background: var(--usep-surface, #ffffff);
+  backdrop-filter: blur(8px);
+  border-bottom: 3px solid var(--usep-maroon);
+  padding: var(--usep-space-3) var(--usep-space-6);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--usep-space-4);
+  box-shadow: var(--usep-shadow-sm);
+}
+
+.sp-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--usep-space-3);
+}
+
+.sp-brand img {
+  width: auto;
+  height: auto;
+  max-width: 54px;
+  max-height: 46px;
+  padding: 3px;
+  border-radius: var(--usep-radius-md);
+  object-fit: contain;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1.5px solid var(--usep-gold-200);
+  box-shadow: var(--usep-shadow-xs);
+  flex-shrink: 0;
+}
+
+.sp-brand h1 {
+  font-family: var(--usep-font-display);
+  font-size: 1.08rem;
+  margin: 0;
+  color: var(--usep-maroon);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.sp-brand .sub {
+  font-size: var(--usep-text-xs);
+  color: var(--usep-muted);
+  margin-top: 2px;
+}
+
+.sp-user-panel {
+  display: flex;
+  align-items: center;
+  gap: var(--usep-space-3);
+  flex-wrap: wrap;
+}
+
+.sp-user-info {
+  text-align: right;
+  padding: 4px 12px;
+  border-radius: var(--usep-radius-pill);
+  background: var(--usep-surface-subtle, #f8fafc);
+  border: 1px solid var(--usep-border, #cbd5e1);
+}
+
+.sp-user-info .name {
+  font-weight: 700;
+  font-size: var(--usep-text-sm);
+  color: var(--usep-text);
+}
+
+.sp-user-info .meta {
+  font-size: var(--usep-text-xs);
+  color: var(--usep-muted);
+}
+
+/* ---- Container & Metric Strip ---- */
+.sp-container {
+  max-width: 1140px;
+  margin: var(--usep-space-6) auto;
+  padding: 0 var(--usep-space-4) var(--usep-space-10);
+}
+
+.sp-metric-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--usep-space-4);
+  margin-bottom: var(--usep-space-6);
+}
+
+.sp-metric-card {
+  background: var(--usep-surface);
+  border: 1px solid var(--usep-border);
+  border-radius: var(--usep-radius-md);
+  padding: var(--usep-space-4) var(--usep-space-5);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  box-shadow: var(--usep-shadow-sm);
+  transition: box-shadow var(--usep-transition), transform var(--usep-transition);
+}
+
+.sp-metric-card:hover {
+  box-shadow: var(--usep-shadow-md);
+  transform: translateY(-1px);
+}
+
+.sp-metric-card .val {
+  font-size: var(--usep-text-2xl);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.sp-metric-card .lbl {
+  font-size: var(--usep-text-xs);
+  color: var(--usep-muted);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+/* ---- Portal Section Cards & Course Cards ---- */
+.sp-card {
+  background: var(--usep-surface);
+  border: 1px solid var(--usep-border);
+  border-radius: var(--usep-radius-lg);
+  margin-bottom: var(--usep-space-6);
+  box-shadow: var(--usep-shadow-sm);
+  overflow: hidden;
+}
+
+.sp-card-hdr {
+  padding: var(--usep-space-4) var(--usep-space-5);
+  background: var(--usep-surface-subtle);
+  border-bottom: 1px solid var(--usep-border);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--usep-space-3);
+  flex-wrap: wrap;
+}
+
+.sp-card-hdr h2 {
+  margin: 0;
+  font-size: var(--usep-text-md);
+  color: var(--usep-text);
+  display: flex;
+  align-items: center;
+  gap: var(--usep-space-2);
+}
+
+.sp-card-body {
+  padding: var(--usep-space-5);
+}
+
+.sp-sig-banner {
+  background: var(--usep-surface);
+  color: var(--usep-text);
+}
+
+.sp-course-card {
+  background: var(--usep-surface);
+  border: 1px solid var(--usep-border);
+  color: var(--usep-text);
+  border-radius: var(--usep-radius-md);
+}
+
+.course-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: var(--usep-space-4);
+}
+
+.course-item-card {
+  border: 1px solid var(--usep-border);
+  border-radius: var(--usep-radius-md);
+  padding: var(--usep-space-4);
+  background: var(--usep-surface);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  box-shadow: var(--usep-shadow-xs);
+  transition: box-shadow var(--usep-transition), border-color var(--usep-transition), transform var(--usep-transition);
+}
+
+.course-item-card:hover {
+  box-shadow: var(--usep-shadow-md);
+  border-color: var(--usep-border-strong);
+  transform: translateY(-1px);
+}
+
+.course-item-card.pending {
+  border-left: 4px solid var(--usep-warning-bright);
+  background: var(--usep-gold-50);
+}
+
+.course-item-card.acknowledged {
+  border-left: 4px solid var(--usep-success-bright);
+  background: var(--usep-surface);
+}
+
+.course-item-card.in-review {
+  border-left: 4px solid var(--usep-slate-500);
+  background: var(--usep-slate-50);
+}
+
+/* ---- Status Badges & Buttons ---- */
+.badge-pill {
+  font-size: var(--usep-text-xs);
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: var(--usep-radius-pill);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid transparent;
+}
+
+.badge-pending {
+  background: var(--usep-warning-bg);
+  color: var(--usep-warning-dark);
+  border-color: var(--usep-warning-border);
+}
+
+.badge-ack {
+  background: var(--usep-success-bg);
+  color: var(--usep-success-dark);
+  border-color: var(--usep-success-border);
+}
+
+.badge-review {
+  background: var(--usep-slate-200);
+  color: var(--usep-slate-700);
+  border-color: var(--usep-slate-300);
+}
+
+.btn-sp {
+  padding: 8px 14px;
+  font-size: var(--usep-text-sm);
+  font-weight: 700;
+  border-radius: var(--usep-radius-sm);
+  border: 1px solid transparent;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background var(--usep-transition-fast), border-color var(--usep-transition-fast), transform var(--usep-transition-fast), box-shadow var(--usep-transition-fast);
+}
+
+.btn-sp:active {
+  transform: scale(0.98);
+}
+
+.btn-sp-primary {
+  background: var(--usep-maroon-surface, var(--usep-maroon));
+  color: var(--usep-white);
+  border-color: var(--usep-maroon-dark);
+  box-shadow: var(--usep-shadow-xs);
+}
+
+.btn-sp-primary:hover {
+  background: var(--usep-maroon-light);
+  box-shadow: var(--usep-shadow-sm);
+}
+
+.btn-sp-outline {
+  background: var(--usep-surface);
+  border-color: var(--usep-border);
+  color: var(--usep-text-secondary);
+}
+
+.btn-sp-outline:hover {
+  background: var(--usep-surface-subtle);
+  border-color: var(--usep-border-strong);
+  color: var(--usep-text);
+}
+
+.btn-sp-success {
+  background: var(--usep-success);
+  color: var(--usep-white);
+  border-color: var(--usep-success-dark);
+  box-shadow: var(--usep-shadow-xs);
+}
+
+.btn-sp-success:hover {
+  background: var(--usep-success-dark);
+  box-shadow: var(--usep-shadow-sm);
+}
+
+@media screen {
+  :root[data-theme="dark"] .btn-sp-primary:hover {
+    background: #be123c;
+  }
+  :root[data-theme="dark"] .btn-sp-success {
+    background: #047857;
+    border-color: #10b981;
+    color: var(--usep-white);
+  }
+  :root[data-theme="dark"] .btn-sp-success:hover {
+    background: #065f46;
+  }
+}
+
+/* ---- Modals & Signature Capture ---- */
+.sp-modal-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.65);
+  backdrop-filter: blur(4px);
+  z-index: var(--usep-z-modal);
+  align-items: center;
+  justify-content: center;
+  padding: var(--usep-space-4);
+}
+
+.sp-modal {
+  background: var(--usep-surface);
+  border-radius: var(--usep-radius-lg);
+  max-width: 680px;
+  width: 100%;
+  max-height: 90vh;
+  overflow-y: auto;
+  box-shadow: var(--usep-shadow-modal);
+  border: 1px solid var(--usep-border);
+}
+
+.sig-canvas-wrap {
+  border: 2px dashed var(--usep-border-strong);
+  border-radius: var(--usep-radius-md);
+  background: var(--usep-white);
+  position: relative;
+  touch-action: none;
+  margin: var(--usep-space-3) 0;
+  transition: border-color var(--usep-transition-fast), box-shadow var(--usep-transition-fast);
+}
+
+.sig-canvas-wrap:hover {
+  border-color: var(--usep-primary);
+}
+
+.sig-canvas-wrap canvas {
+  display: block;
+  width: 100%;
+  height: 150px;
+  border-radius: var(--usep-radius-sm);
+  background: var(--usep-white);
+}
+
+.sig-tools {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--usep-space-2);
+  margin-top: var(--usep-space-2);
+  flex-wrap: wrap;
+}
+
+/* ---- Responsive Adjustments ---- */
+@media (max-width: 720px) {
+  .sp-header {
+    padding: var(--usep-space-3) var(--usep-space-4);
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .sp-brand img {
+    max-width: 46px;
+    max-height: 39px;
+  }
+
+  .sp-user-panel {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .sp-user-info {
+    text-align: left;
+  }
+
+  .sp-sig-banner {
+  background: var(--usep-surface);
+  color: var(--usep-text);
+}
+
+.sp-course-card {
+  background: var(--usep-surface);
+  border: 1px solid var(--usep-border);
+  color: var(--usep-text);
+  border-radius: var(--usep-radius-md);
+}
+
+.course-card-grid {
+    grid-template-columns: 1fr;
+  }
+}

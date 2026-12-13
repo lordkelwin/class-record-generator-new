@@ -1,6 +1,6 @@
 {
   "source": "PGO-PI-IGA.accdb",
-  "exported_at": "2026-11-18T19:06:01",
+  "exported_at": "2026-11-26T12:53:55",
   "pgo_count": 13,
   "courses_count": 81,
   "pgo_pi_tree": [
@@ -416,6 +416,7 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-d-d.1 [I], PGO-g-g.3 [I]",
       "pgo_pi_mappings": [
         {
@@ -454,6 +455,7 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-g-g.1 [I]",
       "pgo_pi_mappings": [
         {
@@ -485,6 +487,7 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-a-a.1 [I]",
       "pgo_pi_mappings": [
         {
@@ -516,6 +519,7 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-f-f.1 [I]",
       "pgo_pi_mappings": [
         {
@@ -547,6 +551,7 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-h-h.1 [I]",
       "pgo_pi_mappings": [
         {
@@ -578,6 +583,7 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO a-a.1 [I]; PGO e-e.1 [I]; PGO e-e.2 [I]",
       "pgo_pi_mappings": [
         {
@@ -635,6 +641,7 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO a-a.2 [I]; PGO b-b.1 [I]; PGO e-e.2 [I]",
       "pgo_pi_mappings": [
         {
@@ -693,6 +700,7 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-d-d.1 [I]; PGO-f-f.1 [I]; PGO-i-i.1 [I]; PGO-j-j.1 [I]",
       "pgo_pi_mappings": [
         {
@@ -744,6 +752,7 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-d-d.1 [I]; PGO-f-f.1 [I]; PGO-i-i.1 [I]; PGO-j-j.1 [I]",
       "pgo_pi_mappings": [
         {
@@ -795,7 +804,8 @@
       "semester": "2nd Semester",
       "prereqs": "BES 101",
       "coreqs": "None",
-      "pgo_pi": "PGO f-f.1 [I]; PGO f-f.1 [I]; PGO g-g.3 [I]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO f-f.1 [I]; PGO g-g.3 [I]; PGO i-i.1 [I]; PGO k-k.1 [I]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO f",
@@ -809,28 +819,6 @@
           "igas": "IGA5"
         },
         {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pgo_keyword": "Conscience-Guided Ethics & Accountability",
-          "pgo_description": "Understand professional, social, and ethical responsibility",
-          "pi": "f.1",
-          "pi_description": "Internalizes the professional code of ethics for specific discipline.",
-          "ied": "I",
-          "ied_label": "Introductory",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.3",
-          "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
-          "ied": "I",
-          "ied_label": "Introductory",
-          "igas": "IGA4"
-        },
-        {
           "pgo": "PGO g",
           "pgo_id": "g",
           "pgo_keyword": "Global Technical Communication",
@@ -851,28 +839,6 @@
           "ied": "I",
           "ied_label": "Introductory",
           "igas": "IGA1, IGA2"
-        },
-        {
-          "pgo": "PGO i",
-          "pgo_id": "i",
-          "pgo_keyword": "Continuous Learning & Adaptive Growth",
-          "pgo_description": "Recognize the need for, and an ability to engage in life-long learning",
-          "pi": "i.1",
-          "pi_description": "Demonstrate ability to learn independently.",
-          "ied": "I",
-          "ied_label": "Introductory",
-          "igas": "IGA1, IGA2"
-        },
-        {
-          "pgo": "PGO k",
-          "pgo_id": "k",
-          "pgo_keyword": "Modern Tool Mastery & Digital Innovation",
-          "pgo_description": "Use techniques, skills, and modern engineering tools necessary for engineering practice",
-          "pi": "k.1",
-          "pi_description": "Handles the details of the work assigned to him/her",
-          "ied": "I",
-          "ied_label": "Introductory",
-          "igas": "IGA2"
         },
         {
           "pgo": "PGO k",
@@ -906,7 +872,8 @@
       "semester": "2nd Semester",
       "prereqs": "None",
       "coreqs": "None",
-      "pgo_pi": "PGO b-b.1 [I]; PGO b-b.1 [I]; PGO i-i.1 [I]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO b-b.1 [I]; PGO i-i.1 [I]; PGO k-k.2 [I]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO b",
@@ -920,17 +887,6 @@
           "igas": "IGA2, IGA5"
         },
         {
-          "pgo": "PGO b",
-          "pgo_id": "b",
-          "pgo_keyword": "Impactful Research & Empirical Investigation",
-          "pgo_description": "Design and conduct experiments, as well as to analyze and interpret data",
-          "pi": "b.1",
-          "pi_description": "Perform laboratory experiments as prescribed by standard procedures.",
-          "ied": "I",
-          "ied_label": "Introductory",
-          "igas": "IGA2, IGA5"
-        },
-        {
           "pgo": "PGO i",
           "pgo_id": "i",
           "pgo_keyword": "Continuous Learning & Adaptive Growth",
@@ -940,28 +896,6 @@
           "ied": "I",
           "ied_label": "Introductory",
           "igas": "IGA1, IGA2"
-        },
-        {
-          "pgo": "PGO i",
-          "pgo_id": "i",
-          "pgo_keyword": "Continuous Learning & Adaptive Growth",
-          "pgo_description": "Recognize the need for, and an ability to engage in life-long learning",
-          "pi": "i.1",
-          "pi_description": "Demonstrate ability to learn independently.",
-          "ied": "I",
-          "ied_label": "Introductory",
-          "igas": "IGA1, IGA2"
-        },
-        {
-          "pgo": "PGO k",
-          "pgo_id": "k",
-          "pgo_keyword": "Modern Tool Mastery & Digital Innovation",
-          "pgo_description": "Use techniques, skills, and modern engineering tools necessary for engineering practice",
-          "pi": "k.2",
-          "pi_description": "Demonstrate the ability to operate the equipment needed in the engineering practice",
-          "ied": "I",
-          "ied_label": "Introductory",
-          "igas": "IGA5"
         },
         {
           "pgo": "PGO k",
@@ -999,6 +933,7 @@
       "semester": "2nd Semester",
       "prereqs": "None",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-f-f.1 [I]",
       "pgo_pi_mappings": [
         {
@@ -1030,6 +965,7 @@
       "semester": "2nd Semester",
       "prereqs": "None",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-h-h.1 [I]",
       "pgo_pi_mappings": [
         {
@@ -1061,6 +997,7 @@
       "semester": "2nd Semester",
       "prereqs": "Math 111",
       "coreqs": "Nat Sci 2",
+      "required_coreqs": [],
       "pgo_pi": "PGO a-a.1 [E]; PGO e-e.2 [E]",
       "pgo_pi_mappings": [
         {
@@ -1107,6 +1044,7 @@
       "semester": "2nd Semester",
       "prereqs": "Math 111",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO a-a.1 [I]; PGO e-e.2 [I]; PGO h-h.1 [I]",
       "pgo_pi_mappings": [
         {
@@ -1163,7 +1101,10 @@
       "semester": "2nd Semester",
       "prereqs": "None",
       "coreqs": "Math 121",
-      "pgo_pi": "PGO a-a.3 [E]; PGO b-b.1 [I]; PGO d-d.2 [I]",
+      "required_coreqs": [
+        "Math 121"
+      ],
+      "pgo_pi": "PGO a-a.3 [E]; PGO b-b.1 [I]; PGO d-d.2 [I]; PGO e-e.3 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO a",
@@ -1232,6 +1173,7 @@
       "semester": "2nd Semester",
       "prereqs": "NSTP 111",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-f-f.2 [I]",
       "pgo_pi_mappings": [
         {
@@ -1263,6 +1205,7 @@
       "semester": "2nd Semester",
       "prereqs": "PE 111",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-d-d.1 [I]",
       "pgo_pi_mappings": [
         {
@@ -1294,7 +1237,8 @@
       "semester": "Semester 3",
       "prereqs": "Math 212",
       "coreqs": "None",
-      "pgo_pi": "PGO a-a.1 [E]; PGO a-a.1 [E]; PGO f-f.2 [I]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO a-a.1 [E]; PGO f-f.2 [I]; PGO h-h.1 [I]; PGO j-j.2 [I]; PGO l-l.3 [I]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO a",
@@ -1308,28 +1252,6 @@
           "igas": "IGA2"
         },
         {
-          "pgo": "PGO a",
-          "pgo_id": "a",
-          "pgo_keyword": "Engineering Rigor & Foundational Competence",
-          "pgo_description": "Apply knowledge of mathematics and sciences to solve engineering problems",
-          "pi": "a.1",
-          "pi_description": "Apply math and science to analyze technical systems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2"
-        },
-        {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pgo_keyword": "Conscience-Guided Ethics & Accountability",
-          "pgo_description": "Understand professional, social, and ethical responsibility",
-          "pi": "f.2",
-          "pi_description": "Applies the principles of professional ethical standard and social responsibility to actual practice.",
-          "ied": "I",
-          "ied_label": "Introductory",
-          "igas": "IGA4, IGA5"
-        },
-        {
           "pgo": "PGO f",
           "pgo_id": "f",
           "pgo_keyword": "Conscience-Guided Ethics & Accountability",
@@ -1352,17 +1274,6 @@
           "igas": "IGA2, IGA3"
         },
         {
-          "pgo": "PGO h",
-          "pgo_id": "h",
-          "pgo_keyword": "Community Transformation & Sustainability",
-          "pgo_description": "Understand the impact of engineering solutions in a global, economic, environmental, & societal context through broad education",
-          "pi": "h.1",
-          "pi_description": "Relate engineering solutions to global, economic, environmental, and societal context.",
-          "ied": "I",
-          "ied_label": "Introductory",
-          "igas": "IGA2, IGA3"
-        },
-        {
           "pgo": "PGO j",
           "pgo_id": "j",
           "pgo_keyword": "Proactive Social Awareness",
@@ -1372,28 +1283,6 @@
           "ied": "I",
           "ied_label": "Introductory",
           "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO j",
-          "pgo_id": "j",
-          "pgo_keyword": "Proactive Social Awareness",
-          "pgo_description": "Apply knowledge of contemporary issues",
-          "pi": "j.2",
-          "pi_description": "Explain the possible impact of technology to local, national, and international issues.",
-          "ied": "I",
-          "ied_label": "Introductory",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO l",
-          "pgo_id": "l",
-          "pgo_keyword": "Transformative Leadership & Project Management",
-          "pgo_description": "Apply knowledge of engineering and management principles as a member and leader in team, and to manage projects and in multidisciplinary environments",
-          "pi": "l.3",
-          "pi_description": "Participates in discussions and comes up with sound suggestions to problems",
-          "ied": "I",
-          "ied_label": "Introductory",
-          "igas": "IGA4, IGA5"
         },
         {
           "pgo": "PGO l",
@@ -1428,7 +1317,8 @@
       "semester": "Semester 3",
       "prereqs": "Nat Sci 1",
       "coreqs": "None",
-      "pgo_pi": "PGO f-f.2 [E]; PGO f-f.2 [E]; PGO h-h.1 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO f-f.2 [E]; PGO h-h.1 [E]; PGO j-j.1 [E]; PGO l-l.3 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO f",
@@ -1442,28 +1332,6 @@
           "igas": "IGA4, IGA5"
         },
         {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pgo_keyword": "Conscience-Guided Ethics & Accountability",
-          "pgo_description": "Understand professional, social, and ethical responsibility",
-          "pi": "f.2",
-          "pi_description": "Applies the principles of professional ethical standard and social responsibility to actual practice.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO h",
-          "pgo_id": "h",
-          "pgo_keyword": "Community Transformation & Sustainability",
-          "pgo_description": "Understand the impact of engineering solutions in a global, economic, environmental, & societal context through broad education",
-          "pi": "h.1",
-          "pi_description": "Relate engineering solutions to global, economic, environmental, and societal context.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2, IGA3"
-        },
-        {
           "pgo": "PGO h",
           "pgo_id": "h",
           "pgo_keyword": "Community Transformation & Sustainability",
@@ -1484,28 +1352,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA1, IGA3"
-        },
-        {
-          "pgo": "PGO j",
-          "pgo_id": "j",
-          "pgo_keyword": "Proactive Social Awareness",
-          "pgo_description": "Apply knowledge of contemporary issues",
-          "pi": "j.1",
-          "pi_description": "Identify the socio-economic, political, and environmental issues related to the practice of engineering.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA1, IGA3"
-        },
-        {
-          "pgo": "PGO l",
-          "pgo_id": "l",
-          "pgo_keyword": "Transformative Leadership & Project Management",
-          "pgo_description": "Apply knowledge of engineering and management principles as a member and leader in team, and to manage projects and in multidisciplinary environments",
-          "pi": "l.3",
-          "pi_description": "Participates in discussions and comes up with sound suggestions to problems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
         },
         {
           "pgo": "PGO l",
@@ -1540,7 +1386,8 @@
       "semester": "1st Semester",
       "prereqs": "Nat Sci 2",
       "coreqs": "None",
-      "pgo_pi": "PGO a-a.1 [E]; PGO a-a.1 [E]; PGO e-e.3 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO a-a.1 [E]; PGO e-e.3 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO a",
@@ -1552,28 +1399,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA2"
-        },
-        {
-          "pgo": "PGO a",
-          "pgo_id": "a",
-          "pgo_keyword": "Engineering Rigor & Foundational Competence",
-          "pgo_description": "Apply knowledge of mathematics and sciences to solve engineering problems",
-          "pi": "a.1",
-          "pi_description": "Apply math and science to analyze technical systems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.3",
-          "pi_description": "Solve specific engineering problem related to discipline.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO e",
@@ -1608,7 +1433,8 @@
       "semester": "1st Semester",
       "prereqs": "Nat Sci 2, Math 121",
       "coreqs": "None",
-      "pgo_pi": "PGO a-a.3 [E]; PGO a-a.3 [E]; PGO e-e.3 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO a-a.3 [E]; PGO e-e.3 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO a",
@@ -1617,28 +1443,6 @@
           "pgo_description": "Apply knowledge of mathematics and sciences to solve engineering problems",
           "pi": "a.3",
           "pi_description": "Apply principles in physical sciences to solve engineering problems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO a",
-          "pgo_id": "a",
-          "pgo_keyword": "Engineering Rigor & Foundational Competence",
-          "pgo_description": "Apply knowledge of mathematics and sciences to solve engineering problems",
-          "pi": "a.3",
-          "pi_description": "Apply principles in physical sciences to solve engineering problems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.3",
-          "pi_description": "Solve specific engineering problem related to discipline.",
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA4"
@@ -1676,7 +1480,8 @@
       "semester": "1st Semester",
       "prereqs": "Nat Sci 2",
       "coreqs": "None",
-      "pgo_pi": "PGO a-a.3 [E]; PGO a-a.3 [E]; PGO e-e.2 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO a-a.3 [E]; PGO e-e.2 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO a",
@@ -1688,28 +1493,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO a",
-          "pgo_id": "a",
-          "pgo_keyword": "Engineering Rigor & Foundational Competence",
-          "pgo_description": "Apply knowledge of mathematics and sciences to solve engineering problems",
-          "pi": "a.3",
-          "pi_description": "Apply principles in physical sciences to solve engineering problems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
         },
         {
           "pgo": "PGO e",
@@ -1744,7 +1527,8 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "None",
-      "pgo_pi": "PGO f-f.1 [E]; PGO f-f.1 [E]; PGO h-h.1 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO f-f.1 [E]; PGO h-h.1 [E]; PGO j-j.1 [E]; PGO l-l.3 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO f",
@@ -1758,28 +1542,6 @@
           "igas": "IGA5"
         },
         {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pgo_keyword": "Conscience-Guided Ethics & Accountability",
-          "pgo_description": "Understand professional, social, and ethical responsibility",
-          "pi": "f.1",
-          "pi_description": "Internalizes the professional code of ethics for specific discipline.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO h",
-          "pgo_id": "h",
-          "pgo_keyword": "Community Transformation & Sustainability",
-          "pgo_description": "Understand the impact of engineering solutions in a global, economic, environmental, & societal context through broad education",
-          "pi": "h.1",
-          "pi_description": "Relate engineering solutions to global, economic, environmental, and societal context.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2, IGA3"
-        },
-        {
           "pgo": "PGO h",
           "pgo_id": "h",
           "pgo_keyword": "Community Transformation & Sustainability",
@@ -1800,28 +1562,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA1, IGA3"
-        },
-        {
-          "pgo": "PGO j",
-          "pgo_id": "j",
-          "pgo_keyword": "Proactive Social Awareness",
-          "pgo_description": "Apply knowledge of contemporary issues",
-          "pi": "j.1",
-          "pi_description": "Identify the socio-economic, political, and environmental issues related to the practice of engineering.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA1, IGA3"
-        },
-        {
-          "pgo": "PGO l",
-          "pgo_id": "l",
-          "pgo_keyword": "Transformative Leadership & Project Management",
-          "pgo_description": "Apply knowledge of engineering and management principles as a member and leader in team, and to manage projects and in multidisciplinary environments",
-          "pi": "l.3",
-          "pi_description": "Participates in discussions and comes up with sound suggestions to problems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
         },
         {
           "pgo": "PGO l",
@@ -1857,7 +1597,8 @@
       "semester": "1st Semester",
       "prereqs": "Nat Sci 2, Math 121",
       "coreqs": "EE 211L",
-      "pgo_pi": "PGO a-a.1 [E]; PGO a-a.1 [E]; PGO a-a.3 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO a-a.1 [E]; PGO a-a.3 [E]; PGO e-e.2 [E]; PGO e-e.3 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO a",
@@ -1875,28 +1616,6 @@
           "pgo_id": "a",
           "pgo_keyword": "Engineering Rigor & Foundational Competence",
           "pgo_description": "Apply knowledge of mathematics and sciences to solve engineering problems",
-          "pi": "a.1",
-          "pi_description": "Apply math and science to analyze technical systems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2"
-        },
-        {
-          "pgo": "PGO a",
-          "pgo_id": "a",
-          "pgo_keyword": "Engineering Rigor & Foundational Competence",
-          "pgo_description": "Apply knowledge of mathematics and sciences to solve engineering problems",
-          "pi": "a.3",
-          "pi_description": "Apply principles in physical sciences to solve engineering problems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO a",
-          "pgo_id": "a",
-          "pgo_keyword": "Engineering Rigor & Foundational Competence",
-          "pgo_description": "Apply knowledge of mathematics and sciences to solve engineering problems",
           "pi": "a.3",
           "pi_description": "Apply principles in physical sciences to solve engineering problems",
           "ied": "E",
@@ -1913,28 +1632,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.3",
-          "pi_description": "Solve specific engineering problem related to discipline.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO e",
@@ -1973,7 +1670,10 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "EE 211",
-      "pgo_pi": "PGO b-b.1 [E]; PGO b-b.1 [E]; PGO b-b.1 [E]",
+      "required_coreqs": [
+        "EE 211"
+      ],
+      "pgo_pi": "PGO b-b.1 [E]; PGO k-k.1 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO b",
@@ -1985,72 +1685,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA2, IGA5"
-        },
-        {
-          "pgo": "PGO b",
-          "pgo_id": "b",
-          "pgo_keyword": "Impactful Research & Empirical Investigation",
-          "pgo_description": "Design and conduct experiments, as well as to analyze and interpret data",
-          "pi": "b.1",
-          "pi_description": "Perform laboratory experiments as prescribed by standard procedures.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2, IGA5"
-        },
-        {
-          "pgo": "PGO b",
-          "pgo_id": "b",
-          "pgo_keyword": "Impactful Research & Empirical Investigation",
-          "pgo_description": "Design and conduct experiments, as well as to analyze and interpret data",
-          "pi": "b.1",
-          "pi_description": "Perform laboratory experiments as prescribed by standard procedures.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2, IGA5"
-        },
-        {
-          "pgo": "PGO b",
-          "pgo_id": "b",
-          "pgo_keyword": "Impactful Research & Empirical Investigation",
-          "pgo_description": "Design and conduct experiments, as well as to analyze and interpret data",
-          "pi": "b.1",
-          "pi_description": "Perform laboratory experiments as prescribed by standard procedures.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2, IGA5"
-        },
-        {
-          "pgo": "PGO k",
-          "pgo_id": "k",
-          "pgo_keyword": "Modern Tool Mastery & Digital Innovation",
-          "pgo_description": "Use techniques, skills, and modern engineering tools necessary for engineering practice",
-          "pi": "k.1",
-          "pi_description": "Handles the details of the work assigned to him/her",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2"
-        },
-        {
-          "pgo": "PGO k",
-          "pgo_id": "k",
-          "pgo_keyword": "Modern Tool Mastery & Digital Innovation",
-          "pgo_description": "Use techniques, skills, and modern engineering tools necessary for engineering practice",
-          "pi": "k.1",
-          "pi_description": "Handles the details of the work assigned to him/her",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2"
-        },
-        {
-          "pgo": "PGO k",
-          "pgo_id": "k",
-          "pgo_keyword": "Modern Tool Mastery & Digital Innovation",
-          "pgo_description": "Use techniques, skills, and modern engineering tools necessary for engineering practice",
-          "pi": "k.1",
-          "pi_description": "Handles the details of the work assigned to him/her",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2"
         },
         {
           "pgo": "PGO k",
@@ -2087,6 +1721,7 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-h-h.1 [I]",
       "pgo_pi_mappings": [
         {
@@ -2118,6 +1753,7 @@
       "semester": "1st Semester",
       "prereqs": "Math 121",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO a-a.1 [E]; PGO e-e.1 [E]",
       "pgo_pi_mappings": [
         {
@@ -2164,6 +1800,7 @@
       "semester": "1st Semester",
       "prereqs": "PE 122",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-d-d.1 [I]",
       "pgo_pi_mappings": [
         {
@@ -2195,7 +1832,8 @@
       "semester": "2nd Semester",
       "prereqs": "EE 211, EE 211L",
       "coreqs": "AEE 221L",
-      "pgo_pi": "PGO a-a.1 [E]; PGO a-a.1 [E]; PGO e-e.2 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO a-a.1 [E]; PGO e-e.2 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO a",
@@ -2207,28 +1845,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA2"
-        },
-        {
-          "pgo": "PGO a",
-          "pgo_id": "a",
-          "pgo_keyword": "Engineering Rigor & Foundational Competence",
-          "pgo_description": "Apply knowledge of mathematics and sciences to solve engineering problems",
-          "pi": "a.1",
-          "pi_description": "Apply math and science to analyze technical systems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
         },
         {
           "pgo": "PGO e",
@@ -2265,7 +1881,10 @@
       "semester": "2nd Semester",
       "prereqs": "None",
       "coreqs": "AEE 221",
-      "pgo_pi": "PGO b-b.2 [E]; PGO b-b.2 [E]; PGO c-c.2 [E]",
+      "required_coreqs": [
+        "AEE 221"
+      ],
+      "pgo_pi": "PGO b-b.2 [E]; PGO c-c.2 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO b",
@@ -2277,28 +1896,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO b",
-          "pgo_id": "b",
-          "pgo_keyword": "Impactful Research & Empirical Investigation",
-          "pgo_description": "Design and conduct experiments, as well as to analyze and interpret data",
-          "pi": "b.2",
-          "pi_description": "Design an experiment to achieve a specific objective.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO c",
-          "pgo_id": "c",
-          "pgo_keyword": "Sustainable Systems Innovation",
-          "pgo_description": "Design a system, component, or process to meet desired needs within realistic constraints such as economic, environmental, social, political, ethical, health and safety, manufacturability, and sustainability, in accordance with standards.",
-          "pi": "c.2",
-          "pi_description": "Design a system or process based on various constraints",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA3, IGA4, IGA5"
         },
         {
           "pgo": "PGO c",
@@ -2333,7 +1930,8 @@
       "semester": "2nd Semester",
       "prereqs": "BES 104",
       "coreqs": "None",
-      "pgo_pi": "PGO a-a.3 [E]; PGO a-a.3 [E]; PGO e-e.2 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO a-a.3 [E]; PGO e-e.2 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO a",
@@ -2345,28 +1943,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO a",
-          "pgo_id": "a",
-          "pgo_keyword": "Engineering Rigor & Foundational Competence",
-          "pgo_description": "Apply knowledge of mathematics and sciences to solve engineering problems",
-          "pi": "a.3",
-          "pi_description": "Apply principles in physical sciences to solve engineering problems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
         },
         {
           "pgo": "PGO e",
@@ -2402,6 +1978,7 @@
       "semester": "2nd Semester",
       "prereqs": "EE 211, EE 211L",
       "coreqs": "EE 221L",
+      "required_coreqs": [],
       "pgo_pi": "PGO-a-a.3 [E]; PGO-e-e.2 [E]",
       "pgo_pi_mappings": [
         {
@@ -2442,6 +2019,9 @@
       "semester": "2nd Semester",
       "prereqs": "None",
       "coreqs": "EE 221",
+      "required_coreqs": [
+        "EE 221"
+      ],
       "pgo_pi": "PGO-b-b.2 [E]; PGO-d-d.1 [E]; PGO-g-g.3 [E]",
       "pgo_pi_mappings": [
         {
@@ -2488,7 +2068,8 @@
       "semester": "2nd Semester",
       "prereqs": "Math 211",
       "coreqs": "None",
-      "pgo_pi": "PGO a-a.1 [E]; PGO a-a.1 [E]; PGO e-e.2 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO a-a.1 [E]; PGO e-e.2 [E]; PGO m-m.3 [I]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO a",
@@ -2502,17 +2083,6 @@
           "igas": "IGA2"
         },
         {
-          "pgo": "PGO a",
-          "pgo_id": "a",
-          "pgo_keyword": "Engineering Rigor & Foundational Competence",
-          "pgo_description": "Apply knowledge of mathematics and sciences to solve engineering problems",
-          "pi": "a.1",
-          "pi_description": "Apply math and science to analyze technical systems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2"
-        },
-        {
           "pgo": "PGO e",
           "pgo_id": "e",
           "pgo_keyword": "Critical Analysis & Complex Problem Solving",
@@ -2522,28 +2092,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO m",
-          "pgo_id": "m",
-          "pgo_keyword": "Specialized Global Competence",
-          "pgo_description": "Understand at least one specialized field of electrical engineering practice",
-          "pi": "m.3",
-          "pi_description": "Apply designed system to process to solve engineering problems.",
-          "ied": "I",
-          "ied_label": "Introductory",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO m",
@@ -2579,7 +2127,8 @@
       "semester": "2nd Semester",
       "prereqs": "Nat Sci 2, Math 211",
       "coreqs": "None",
-      "pgo_pi": "PGO a-a.3 [E]; PGO a-a.3 [E]; PGO e-e.2 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO a-a.3 [E]; PGO e-e.2 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO a",
@@ -2591,28 +2140,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO a",
-          "pgo_id": "a",
-          "pgo_keyword": "Engineering Rigor & Foundational Competence",
-          "pgo_description": "Apply knowledge of mathematics and sciences to solve engineering problems",
-          "pi": "a.3",
-          "pi_description": "Apply principles in physical sciences to solve engineering problems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
         },
         {
           "pgo": "PGO e",
@@ -2648,6 +2175,7 @@
       "semester": "2nd Semester",
       "prereqs": "None",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-g-g.1 [I]",
       "pgo_pi_mappings": [
         {
@@ -2679,6 +2207,7 @@
       "semester": "2nd Semester",
       "prereqs": "None",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-g-g.1 [I]",
       "pgo_pi_mappings": [
         {
@@ -2710,6 +2239,7 @@
       "semester": "2nd Semester",
       "prereqs": "PE 213",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-d-d.1 [I]",
       "pgo_pi_mappings": [
         {
@@ -2741,6 +2271,7 @@
       "semester": "Semester 3",
       "prereqs": "None",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-g-g.1 [I]",
       "pgo_pi_mappings": [
         {
@@ -2772,6 +2303,7 @@
       "semester": "Semester 3",
       "prereqs": "None",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-h-h.1 [I]",
       "pgo_pi_mappings": [
         {
@@ -2803,7 +2335,8 @@
       "semester": "1st Semester",
       "prereqs": "AEE 221, AEE 221L",
       "coreqs": "AEE 311L",
-      "pgo_pi": "PGO b-b.1 [E]; PGO b-b.1 [E]; PGO e-e.2 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO b-b.1 [E]; PGO e-e.2 [E]; PGO g-g.3 [I]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO b",
@@ -2817,17 +2350,6 @@
           "igas": "IGA2, IGA5"
         },
         {
-          "pgo": "PGO b",
-          "pgo_id": "b",
-          "pgo_keyword": "Impactful Research & Empirical Investigation",
-          "pgo_description": "Design and conduct experiments, as well as to analyze and interpret data",
-          "pi": "b.1",
-          "pi_description": "Perform laboratory experiments as prescribed by standard procedures.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2, IGA5"
-        },
-        {
           "pgo": "PGO e",
           "pgo_id": "e",
           "pgo_keyword": "Critical Analysis & Complex Problem Solving",
@@ -2837,28 +2359,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.3",
-          "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
-          "ied": "I",
-          "ied_label": "Introductory",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO g",
@@ -2894,7 +2394,10 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "AEE 311",
-      "pgo_pi": "PGO b-b.1 [E]; PGO b-b.1 [E]; PGO e-e.2 [E]",
+      "required_coreqs": [
+        "AEE 311"
+      ],
+      "pgo_pi": "PGO b-b.1 [E]; PGO e-e.2 [E]; PGO g-g.3 [I]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO b",
@@ -2908,17 +2411,6 @@
           "igas": "IGA2, IGA5"
         },
         {
-          "pgo": "PGO b",
-          "pgo_id": "b",
-          "pgo_keyword": "Impactful Research & Empirical Investigation",
-          "pgo_description": "Design and conduct experiments, as well as to analyze and interpret data",
-          "pi": "b.1",
-          "pi_description": "Perform laboratory experiments as prescribed by standard procedures.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2, IGA5"
-        },
-        {
           "pgo": "PGO e",
           "pgo_id": "e",
           "pgo_keyword": "Critical Analysis & Complex Problem Solving",
@@ -2928,28 +2420,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.3",
-          "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
-          "ied": "I",
-          "ied_label": "Introductory",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO g",
@@ -2984,7 +2454,8 @@
       "semester": "1st Semester",
       "prereqs": "AEE 221, AEE 221L",
       "coreqs": "AEE 313L",
-      "pgo_pi": "PGO a-a.1 [E]; PGO a-a.1 [E]; PGO c-c.1 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO a-a.1 [E]; PGO c-c.1 [E]; PGO e-e.2 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO a",
@@ -2998,17 +2469,6 @@
           "igas": "IGA2"
         },
         {
-          "pgo": "PGO a",
-          "pgo_id": "a",
-          "pgo_keyword": "Engineering Rigor & Foundational Competence",
-          "pgo_description": "Apply knowledge of mathematics and sciences to solve engineering problems",
-          "pi": "a.1",
-          "pi_description": "Apply math and science to analyze technical systems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2"
-        },
-        {
           "pgo": "PGO c",
           "pgo_id": "c",
           "pgo_keyword": "Sustainable Systems Innovation",
@@ -3018,28 +2478,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA1, IGA2"
-        },
-        {
-          "pgo": "PGO c",
-          "pgo_id": "c",
-          "pgo_keyword": "Sustainable Systems Innovation",
-          "pgo_description": "Design a system, component, or process to meet desired needs within realistic constraints such as economic, environmental, social, political, ethical, health and safety, manufacturability, and sustainability, in accordance with standards.",
-          "pi": "c.1",
-          "pi_description": "Develop an engineering solution that have various constraints as factors",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA1, IGA2"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
         },
         {
           "pgo": "PGO e",
@@ -3075,7 +2513,10 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "AEE 313",
-      "pgo_pi": "PGO b-b.1 [E]; PGO b-b.1 [E]; PGO g-g.2 [E]",
+      "required_coreqs": [
+        "AEE 313"
+      ],
+      "pgo_pi": "PGO b-b.1 [E]; PGO g-g.2 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO b",
@@ -3087,28 +2528,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA2, IGA5"
-        },
-        {
-          "pgo": "PGO b",
-          "pgo_id": "b",
-          "pgo_keyword": "Impactful Research & Empirical Investigation",
-          "pgo_description": "Design and conduct experiments, as well as to analyze and interpret data",
-          "pi": "b.1",
-          "pi_description": "Perform laboratory experiments as prescribed by standard procedures.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2, IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.2",
-          "pi_description": "Articulate the convention and style in written communication that conveys complete thought and information.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
         },
         {
           "pgo": "PGO g",
@@ -3142,7 +2561,8 @@
       "semester": "1st Semester",
       "prereqs": "Nat Sci 1, AEE 222",
       "coreqs": "None",
-      "pgo_pi": "PGO f-f.1 [E]; PGO f-f.1 [E]; PGO g-g.1 [I]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO f-f.1 [E]; PGO g-g.1 [I]; PGO h-h.1 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO f",
@@ -3156,17 +2576,6 @@
           "igas": "IGA5"
         },
         {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pgo_keyword": "Conscience-Guided Ethics & Accountability",
-          "pgo_description": "Understand professional, social, and ethical responsibility",
-          "pi": "f.1",
-          "pi_description": "Internalizes the professional code of ethics for specific discipline.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
           "pgo": "PGO g",
           "pgo_id": "g",
           "pgo_keyword": "Global Technical Communication",
@@ -3176,28 +2585,6 @@
           "ied": "I",
           "ied_label": "Introductory",
           "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.1",
-          "pi_description": "Articulate the convention and style in oral communication that conveys complete thought and information.",
-          "ied": "I",
-          "ied_label": "Introductory",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO h",
-          "pgo_id": "h",
-          "pgo_keyword": "Community Transformation & Sustainability",
-          "pgo_description": "Understand the impact of engineering solutions in a global, economic, environmental, & societal context through broad education",
-          "pi": "h.1",
-          "pi_description": "Relate engineering solutions to global, economic, environmental, and societal context.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2, IGA3"
         },
         {
           "pgo": "PGO h",
@@ -3233,7 +2620,8 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "None",
-      "pgo_pi": "PGO a-a.3 [E]; PGO a-a.3 [E]; PGO e-e.2 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO a-a.3 [E]; PGO e-e.2 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO a",
@@ -3245,28 +2633,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO a",
-          "pgo_id": "a",
-          "pgo_keyword": "Engineering Rigor & Foundational Competence",
-          "pgo_description": "Apply knowledge of mathematics and sciences to solve engineering problems",
-          "pi": "a.3",
-          "pi_description": "Apply principles in physical sciences to solve engineering problems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
         },
         {
           "pgo": "PGO e",
@@ -3300,7 +2666,8 @@
       "semester": "1st Semester",
       "prereqs": "EE 221, EE 221L",
       "coreqs": "EE 311L",
-      "pgo_pi": "PGO e-e.2 [E]; PGO e-e.2 [E]; PGO g-g.2 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO e-e.2 [E]; PGO g-g.2 [E]; PGO m-m.3 [I]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO e",
@@ -3314,17 +2681,6 @@
           "igas": "IGA5"
         },
         {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
           "pgo": "PGO g",
           "pgo_id": "g",
           "pgo_keyword": "Global Technical Communication",
@@ -3334,28 +2690,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.2",
-          "pi_description": "Articulate the convention and style in written communication that conveys complete thought and information.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO m",
-          "pgo_id": "m",
-          "pgo_keyword": "Specialized Global Competence",
-          "pgo_description": "Understand at least one specialized field of electrical engineering practice",
-          "pi": "m.3",
-          "pi_description": "Apply designed system to process to solve engineering problems.",
-          "ied": "I",
-          "ied_label": "Introductory",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO m",
@@ -3392,7 +2726,10 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "EE 311",
-      "pgo_pi": "PGO e-e.2 [E]; PGO e-e.2 [E]; PGO g-g.1 [E]",
+      "required_coreqs": [
+        "EE 311"
+      ],
+      "pgo_pi": "PGO e-e.2 [E]; PGO g-g.1 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO e",
@@ -3401,28 +2738,6 @@
           "pgo_description": "Identify, formulate, and solve engineering problems",
           "pi": "e.2",
           "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.1",
-          "pi_description": "Articulate the convention and style in oral communication that conveys complete thought and information.",
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA5"
@@ -3460,7 +2775,8 @@
       "semester": "1st Semester",
       "prereqs": "GE 114",
       "coreqs": "None",
-      "pgo_pi": "PGO f-f.2 [E]; PGO f-f.2 [E]; PGO g-g.1 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO f-f.2 [E]; PGO g-g.1 [E]; PGO h-h.1 [E]; PGO l-l.3 [E]; PGO m-m.3 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO f",
@@ -3474,28 +2790,6 @@
           "igas": "IGA4, IGA5"
         },
         {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pgo_keyword": "Conscience-Guided Ethics & Accountability",
-          "pgo_description": "Understand professional, social, and ethical responsibility",
-          "pi": "f.2",
-          "pi_description": "Applies the principles of professional ethical standard and social responsibility to actual practice.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.1",
-          "pi_description": "Articulate the convention and style in oral communication that conveys complete thought and information.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
           "pgo": "PGO g",
           "pgo_id": "g",
           "pgo_keyword": "Global Technical Communication",
@@ -3518,17 +2812,6 @@
           "igas": "IGA2, IGA3"
         },
         {
-          "pgo": "PGO h",
-          "pgo_id": "h",
-          "pgo_keyword": "Community Transformation & Sustainability",
-          "pgo_description": "Understand the impact of engineering solutions in a global, economic, environmental, & societal context through broad education",
-          "pi": "h.1",
-          "pi_description": "Relate engineering solutions to global, economic, environmental, and societal context.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2, IGA3"
-        },
-        {
           "pgo": "PGO l",
           "pgo_id": "l",
           "pgo_keyword": "Transformative Leadership & Project Management",
@@ -3538,28 +2821,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO l",
-          "pgo_id": "l",
-          "pgo_keyword": "Transformative Leadership & Project Management",
-          "pgo_description": "Apply knowledge of engineering and management principles as a member and leader in team, and to manage projects and in multidisciplinary environments",
-          "pi": "l.3",
-          "pi_description": "Participates in discussions and comes up with sound suggestions to problems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO m",
-          "pgo_id": "m",
-          "pgo_keyword": "Specialized Global Competence",
-          "pgo_description": "Understand at least one specialized field of electrical engineering practice",
-          "pi": "m.3",
-          "pi_description": "Apply designed system to process to solve engineering problems.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO m",
@@ -3594,7 +2855,8 @@
       "semester": "1st Semester",
       "prereqs": "EE 222, AEE 221",
       "coreqs": "None",
-      "pgo_pi": "PGO a-a.3 [E]; PGO a-a.3 [E]; PGO e-e.3 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO a-a.3 [E]; PGO e-e.3 [E]; PGO g-g.3 [E]; PGO k-k.1 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO a",
@@ -3608,28 +2870,6 @@
           "igas": "IGA4"
         },
         {
-          "pgo": "PGO a",
-          "pgo_id": "a",
-          "pgo_keyword": "Engineering Rigor & Foundational Competence",
-          "pgo_description": "Apply knowledge of mathematics and sciences to solve engineering problems",
-          "pi": "a.3",
-          "pi_description": "Apply principles in physical sciences to solve engineering problems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.3",
-          "pi_description": "Solve specific engineering problem related to discipline.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
-        },
-        {
           "pgo": "PGO e",
           "pgo_id": "e",
           "pgo_keyword": "Critical Analysis & Complex Problem Solving",
@@ -3650,28 +2890,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.3",
-          "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO k",
-          "pgo_id": "k",
-          "pgo_keyword": "Modern Tool Mastery & Digital Innovation",
-          "pgo_description": "Use techniques, skills, and modern engineering tools necessary for engineering practice",
-          "pi": "k.1",
-          "pi_description": "Handles the details of the work assigned to him/her",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2"
         },
         {
           "pgo": "PGO k",
@@ -3706,6 +2924,7 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-g-g.1 [I]",
       "pgo_pi_mappings": [
         {
@@ -3737,7 +2956,8 @@
       "semester": "2nd Semester",
       "prereqs": "AEE 313, AEE 313L",
       "coreqs": "AEE 321L",
-      "pgo_pi": "PGO a-a.1 [E]; PGO a-a.1 [E]; PGO e-e.2 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO a-a.1 [E]; PGO e-e.2 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO a",
@@ -3749,28 +2969,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA2"
-        },
-        {
-          "pgo": "PGO a",
-          "pgo_id": "a",
-          "pgo_keyword": "Engineering Rigor & Foundational Competence",
-          "pgo_description": "Apply knowledge of mathematics and sciences to solve engineering problems",
-          "pi": "a.1",
-          "pi_description": "Apply math and science to analyze technical systems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
         },
         {
           "pgo": "PGO e",
@@ -3805,7 +3003,10 @@
       "semester": "2nd Semester",
       "prereqs": "None",
       "coreqs": "AEE 321",
-      "pgo_pi": "PGO b-b.1 [E]; PGO b-b.1 [E]; PGO c-c.1 [E]",
+      "required_coreqs": [
+        "AEE 321"
+      ],
+      "pgo_pi": "PGO b-b.1 [E]; PGO c-c.1 [E]; PGO g-g.2 [E]; PGO k-k.3 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO b",
@@ -3819,28 +3020,6 @@
           "igas": "IGA2, IGA5"
         },
         {
-          "pgo": "PGO b",
-          "pgo_id": "b",
-          "pgo_keyword": "Impactful Research & Empirical Investigation",
-          "pgo_description": "Design and conduct experiments, as well as to analyze and interpret data",
-          "pi": "b.1",
-          "pi_description": "Perform laboratory experiments as prescribed by standard procedures.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2, IGA5"
-        },
-        {
-          "pgo": "PGO c",
-          "pgo_id": "c",
-          "pgo_keyword": "Sustainable Systems Innovation",
-          "pgo_description": "Design a system, component, or process to meet desired needs within realistic constraints such as economic, environmental, social, political, ethical, health and safety, manufacturability, and sustainability, in accordance with standards.",
-          "pi": "c.1",
-          "pi_description": "Develop an engineering solution that have various constraints as factors",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA1, IGA2"
-        },
-        {
           "pgo": "PGO c",
           "pgo_id": "c",
           "pgo_keyword": "Sustainable Systems Innovation",
@@ -3861,28 +3040,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.2",
-          "pi_description": "Articulate the convention and style in written communication that conveys complete thought and information.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO k",
-          "pgo_id": "k",
-          "pgo_keyword": "Modern Tool Mastery & Digital Innovation",
-          "pgo_description": "Use techniques, skills, and modern engineering tools necessary for engineering practice",
-          "pi": "k.3",
-          "pi_description": "Use modern technology in performing engineering practice",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO k",
@@ -3916,7 +3073,8 @@
       "semester": "2nd Semester",
       "prereqs": "Math 212, GE 111",
       "coreqs": "None",
-      "pgo_pi": "PGO f-f.2 [E]; PGO f-f.2 [E]; PGO g-g.1 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO f-f.2 [E]; PGO g-g.1 [E]; PGO g-g.2 [E]; PGO h-h.1 [E]; PGO j-j.1 [E]; PGO l-l.2 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO f",
@@ -3930,45 +3088,12 @@
           "igas": "IGA4, IGA5"
         },
         {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pgo_keyword": "Conscience-Guided Ethics & Accountability",
-          "pgo_description": "Understand professional, social, and ethical responsibility",
-          "pi": "f.2",
-          "pi_description": "Applies the principles of professional ethical standard and social responsibility to actual practice.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
-        },
-        {
           "pgo": "PGO g",
           "pgo_id": "g",
           "pgo_keyword": "Global Technical Communication",
           "pgo_description": "Communicate effectively",
           "pi": "g.1",
           "pi_description": "Articulate the convention and style in oral communication that conveys complete thought and information.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.1",
-          "pi_description": "Articulate the convention and style in oral communication that conveys complete thought and information.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.2",
-          "pi_description": "Articulate the convention and style in written communication that conveys complete thought and information.",
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA5"
@@ -3996,17 +3121,6 @@
           "igas": "IGA2, IGA3"
         },
         {
-          "pgo": "PGO h",
-          "pgo_id": "h",
-          "pgo_keyword": "Community Transformation & Sustainability",
-          "pgo_description": "Understand the impact of engineering solutions in a global, economic, environmental, & societal context through broad education",
-          "pi": "h.1",
-          "pi_description": "Relate engineering solutions to global, economic, environmental, and societal context.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2, IGA3"
-        },
-        {
           "pgo": "PGO j",
           "pgo_id": "j",
           "pgo_keyword": "Proactive Social Awareness",
@@ -4016,28 +3130,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA1, IGA3"
-        },
-        {
-          "pgo": "PGO j",
-          "pgo_id": "j",
-          "pgo_keyword": "Proactive Social Awareness",
-          "pgo_description": "Apply knowledge of contemporary issues",
-          "pi": "j.1",
-          "pi_description": "Identify the socio-economic, political, and environmental issues related to the practice of engineering.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA1, IGA3"
-        },
-        {
-          "pgo": "PGO l",
-          "pgo_id": "l",
-          "pgo_keyword": "Transformative Leadership & Project Management",
-          "pgo_description": "Apply knowledge of engineering and management principles as a member and leader in team, and to manage projects and in multidisciplinary environments",
-          "pi": "l.2",
-          "pi_description": "Shows leadership skills in managing a multidisciplinary group.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA3, IGA5"
         },
         {
           "pgo": "PGO l",
@@ -4071,7 +3163,8 @@
       "semester": "2nd Semester",
       "prereqs": "Math 212",
       "coreqs": "BES 110",
-      "pgo_pi": "PGO d-d.2 [E]; PGO d-d.2 [E]; PGO f-f.2 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO d-d.2 [E]; PGO f-f.2 [E]; PGO g-g.3 [E]; PGO h-h.1 [E]; PGO j-j.2 [E]; PGO l-l.3 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO d",
@@ -4085,17 +3178,6 @@
           "igas": "IGA3"
         },
         {
-          "pgo": "PGO d",
-          "pgo_id": "d",
-          "pgo_keyword": "Inclusive Collaboration & Team Dynamics",
-          "pgo_description": "Function on multidisciplinary teams",
-          "pi": "d.2",
-          "pi_description": "Capable of learning from and listening to co-members.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA3"
-        },
-        {
           "pgo": "PGO f",
           "pgo_id": "f",
           "pgo_keyword": "Conscience-Guided Ethics & Accountability",
@@ -4105,28 +3187,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pgo_keyword": "Conscience-Guided Ethics & Accountability",
-          "pgo_description": "Understand professional, social, and ethical responsibility",
-          "pi": "f.2",
-          "pi_description": "Applies the principles of professional ethical standard and social responsibility to actual practice.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.3",
-          "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO g",
@@ -4151,17 +3211,6 @@
           "igas": "IGA2, IGA3"
         },
         {
-          "pgo": "PGO h",
-          "pgo_id": "h",
-          "pgo_keyword": "Community Transformation & Sustainability",
-          "pgo_description": "Understand the impact of engineering solutions in a global, economic, environmental, & societal context through broad education",
-          "pi": "h.1",
-          "pi_description": "Relate engineering solutions to global, economic, environmental, and societal context.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2, IGA3"
-        },
-        {
           "pgo": "PGO j",
           "pgo_id": "j",
           "pgo_keyword": "Proactive Social Awareness",
@@ -4171,28 +3220,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO j",
-          "pgo_id": "j",
-          "pgo_keyword": "Proactive Social Awareness",
-          "pgo_description": "Apply knowledge of contemporary issues",
-          "pi": "j.2",
-          "pi_description": "Explain the possible impact of technology to local, national, and international issues.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO l",
-          "pgo_id": "l",
-          "pgo_keyword": "Transformative Leadership & Project Management",
-          "pgo_description": "Apply knowledge of engineering and management principles as a member and leader in team, and to manage projects and in multidisciplinary environments",
-          "pi": "l.3",
-          "pi_description": "Participates in discussions and comes up with sound suggestions to problems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
         },
         {
           "pgo": "PGO l",
@@ -4227,7 +3254,10 @@
       "semester": "2nd Semester",
       "prereqs": "None",
       "coreqs": "BES 109",
-      "pgo_pi": "PGO d-d.2 [E]; PGO d-d.2 [E]; PGO f-f.2 [E]",
+      "required_coreqs": [
+        "BES 109"
+      ],
+      "pgo_pi": "PGO d-d.2 [E]; PGO f-f.2 [E]; PGO g-g.1 [E]; PGO g-g.3 [E]; PGO l-l.1 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO d",
@@ -4241,28 +3271,6 @@
           "igas": "IGA3"
         },
         {
-          "pgo": "PGO d",
-          "pgo_id": "d",
-          "pgo_keyword": "Inclusive Collaboration & Team Dynamics",
-          "pgo_description": "Function on multidisciplinary teams",
-          "pi": "d.2",
-          "pi_description": "Capable of learning from and listening to co-members.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA3"
-        },
-        {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pgo_keyword": "Conscience-Guided Ethics & Accountability",
-          "pgo_description": "Understand professional, social, and ethical responsibility",
-          "pi": "f.2",
-          "pi_description": "Applies the principles of professional ethical standard and social responsibility to actual practice.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
-        },
-        {
           "pgo": "PGO f",
           "pgo_id": "f",
           "pgo_keyword": "Conscience-Guided Ethics & Accountability",
@@ -4289,44 +3297,11 @@
           "pgo_id": "g",
           "pgo_keyword": "Global Technical Communication",
           "pgo_description": "Communicate effectively",
-          "pi": "g.1",
-          "pi_description": "Articulate the convention and style in oral communication that conveys complete thought and information.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
           "pi": "g.3",
           "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.3",
-          "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO l",
-          "pgo_id": "l",
-          "pgo_keyword": "Transformative Leadership & Project Management",
-          "pgo_description": "Apply knowledge of engineering and management principles as a member and leader in team, and to manage projects and in multidisciplinary environments",
-          "pi": "l.1",
-          "pi_description": "Capable of learning from and listening to co-members.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA1, IGA2"
         },
         {
           "pgo": "PGO l",
@@ -4361,7 +3336,8 @@
       "semester": "2nd Semester",
       "prereqs": "EE 311, EE 311L",
       "coreqs": "EE 321L",
-      "pgo_pi": "PGO b-b.2 [E]; PGO b-b.2 [E]; PGO e-e.2 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO b-b.2 [E]; PGO e-e.2 [E]; PGO g-g.3 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO b",
@@ -4375,17 +3351,6 @@
           "igas": "IGA4, IGA5"
         },
         {
-          "pgo": "PGO b",
-          "pgo_id": "b",
-          "pgo_keyword": "Impactful Research & Empirical Investigation",
-          "pgo_description": "Design and conduct experiments, as well as to analyze and interpret data",
-          "pi": "b.2",
-          "pi_description": "Design an experiment to achieve a specific objective.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
-        },
-        {
           "pgo": "PGO e",
           "pgo_id": "e",
           "pgo_keyword": "Critical Analysis & Complex Problem Solving",
@@ -4395,28 +3360,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.3",
-          "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO g",
@@ -4452,7 +3395,10 @@
       "semester": "2nd Semester",
       "prereqs": "None",
       "coreqs": "EE 321",
-      "pgo_pi": "PGO b-b.1 [E]; PGO b-b.1 [E]; PGO e-e.2 [E]",
+      "required_coreqs": [
+        "EE 321"
+      ],
+      "pgo_pi": "PGO b-b.1 [E]; PGO e-e.2 [E]; PGO g-g.3 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO b",
@@ -4466,17 +3412,6 @@
           "igas": "IGA2, IGA5"
         },
         {
-          "pgo": "PGO b",
-          "pgo_id": "b",
-          "pgo_keyword": "Impactful Research & Empirical Investigation",
-          "pgo_description": "Design and conduct experiments, as well as to analyze and interpret data",
-          "pi": "b.1",
-          "pi_description": "Perform laboratory experiments as prescribed by standard procedures.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2, IGA5"
-        },
-        {
           "pgo": "PGO e",
           "pgo_id": "e",
           "pgo_keyword": "Critical Analysis & Complex Problem Solving",
@@ -4486,28 +3421,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.3",
-          "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO g",
@@ -4542,7 +3455,8 @@
       "semester": "2nd Semester",
       "prereqs": "EE 312",
       "coreqs": "None",
-      "pgo_pi": "PGO c-c.2 [E]; PGO c-c.2 [E]; PGO f-f.2 [D]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO c-c.2 [E]; PGO f-f.2 [D]; PGO g-g.1 [E]; PGO i-i.1 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO c",
@@ -4556,28 +3470,6 @@
           "igas": "IGA3, IGA4, IGA5"
         },
         {
-          "pgo": "PGO c",
-          "pgo_id": "c",
-          "pgo_keyword": "Sustainable Systems Innovation",
-          "pgo_description": "Design a system, component, or process to meet desired needs within realistic constraints such as economic, environmental, social, political, ethical, health and safety, manufacturability, and sustainability, in accordance with standards.",
-          "pi": "c.2",
-          "pi_description": "Design a system or process based on various constraints",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA3, IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pgo_keyword": "Conscience-Guided Ethics & Accountability",
-          "pgo_description": "Understand professional, social, and ethical responsibility",
-          "pi": "f.2",
-          "pi_description": "Applies the principles of professional ethical standard and social responsibility to actual practice.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4, IGA5"
-        },
-        {
           "pgo": "PGO f",
           "pgo_id": "f",
           "pgo_keyword": "Conscience-Guided Ethics & Accountability",
@@ -4598,28 +3490,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.1",
-          "pi_description": "Articulate the convention and style in oral communication that conveys complete thought and information.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO i",
-          "pgo_id": "i",
-          "pgo_keyword": "Continuous Learning & Adaptive Growth",
-          "pgo_description": "Recognize the need for, and an ability to engage in life-long learning",
-          "pi": "i.1",
-          "pi_description": "Demonstrate ability to learn independently.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA1, IGA2"
         },
         {
           "pgo": "PGO i",
@@ -4653,7 +3523,8 @@
       "semester": "2nd Semester",
       "prereqs": "EE 313",
       "coreqs": "EE 323L",
-      "pgo_pi": "PGO b-b.2 [E]; PGO b-b.2 [E]; PGO g-g.3 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO b-b.2 [E]; PGO g-g.3 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO b",
@@ -4665,28 +3536,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO b",
-          "pgo_id": "b",
-          "pgo_keyword": "Impactful Research & Empirical Investigation",
-          "pgo_description": "Design and conduct experiments, as well as to analyze and interpret data",
-          "pi": "b.2",
-          "pi_description": "Design an experiment to achieve a specific objective.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.3",
-          "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO g",
@@ -4722,7 +3571,10 @@
       "semester": "2nd Semester",
       "prereqs": "None",
       "coreqs": "EE 323",
-      "pgo_pi": "PGO b-b.1 [E]; PGO b-b.1 [E]; PGO g-g.3 [E]",
+      "required_coreqs": [
+        "EE 323"
+      ],
+      "pgo_pi": "PGO b-b.1 [E]; PGO g-g.3 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO b",
@@ -4734,28 +3586,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA2, IGA5"
-        },
-        {
-          "pgo": "PGO b",
-          "pgo_id": "b",
-          "pgo_keyword": "Impactful Research & Empirical Investigation",
-          "pgo_description": "Design and conduct experiments, as well as to analyze and interpret data",
-          "pi": "b.1",
-          "pi_description": "Perform laboratory experiments as prescribed by standard procedures.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2, IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.3",
-          "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO g",
@@ -4789,7 +3619,8 @@
       "semester": "2nd Semester",
       "prereqs": "EE 222",
       "coreqs": "EE 324L",
-      "pgo_pi": "PGO a-a.1 [E]; PGO a-a.1 [E]; PGO e-e.2 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO a-a.1 [E]; PGO e-e.2 [E]; PGO k-k.3 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO a",
@@ -4803,17 +3634,6 @@
           "igas": "IGA2"
         },
         {
-          "pgo": "PGO a",
-          "pgo_id": "a",
-          "pgo_keyword": "Engineering Rigor & Foundational Competence",
-          "pgo_description": "Apply knowledge of mathematics and sciences to solve engineering problems",
-          "pi": "a.1",
-          "pi_description": "Apply math and science to analyze technical systems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2"
-        },
-        {
           "pgo": "PGO e",
           "pgo_id": "e",
           "pgo_keyword": "Critical Analysis & Complex Problem Solving",
@@ -4823,28 +3643,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO k",
-          "pgo_id": "k",
-          "pgo_keyword": "Modern Tool Mastery & Digital Innovation",
-          "pgo_description": "Use techniques, skills, and modern engineering tools necessary for engineering practice",
-          "pi": "k.3",
-          "pi_description": "Use modern technology in performing engineering practice",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO k",
@@ -4879,7 +3677,10 @@
       "semester": "2nd Semester",
       "prereqs": "None",
       "coreqs": "EE 324",
-      "pgo_pi": "PGO a-a.1 [E]; PGO a-a.1 [E]; PGO e-e.2 [E]",
+      "required_coreqs": [
+        "EE 324"
+      ],
+      "pgo_pi": "PGO a-a.1 [E]; PGO e-e.2 [E]; PGO k-k.3 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO a",
@@ -4893,17 +3694,6 @@
           "igas": "IGA2"
         },
         {
-          "pgo": "PGO a",
-          "pgo_id": "a",
-          "pgo_keyword": "Engineering Rigor & Foundational Competence",
-          "pgo_description": "Apply knowledge of mathematics and sciences to solve engineering problems",
-          "pi": "a.1",
-          "pi_description": "Apply math and science to analyze technical systems",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2"
-        },
-        {
           "pgo": "PGO e",
           "pgo_id": "e",
           "pgo_keyword": "Critical Analysis & Complex Problem Solving",
@@ -4913,28 +3703,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO k",
-          "pgo_id": "k",
-          "pgo_keyword": "Modern Tool Mastery & Digital Innovation",
-          "pgo_description": "Use techniques, skills, and modern engineering tools necessary for engineering practice",
-          "pi": "k.3",
-          "pi_description": "Use modern technology in performing engineering practice",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO k",
@@ -4968,7 +3736,8 @@
       "semester": "2nd Semester",
       "prereqs": "EE 311",
       "coreqs": "None",
-      "pgo_pi": "PGO e-e.3 [E]; PGO e-e.3 [E]; PGO f-f.2 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO e-e.3 [E]; PGO f-f.2 [E]; PGO g-g.3 [D]; PGO h-h.1 [D]; PGO h-h.2 [D]; PGO i-i.2 [D]; PGO i-i.3 [D]; PGO j-j.2 [E]; PGO k-k.1 [E]; PGO m-m.3 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO e",
@@ -4982,17 +3751,6 @@
           "igas": "IGA4"
         },
         {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.3",
-          "pi_description": "Solve specific engineering problem related to discipline.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
-        },
-        {
           "pgo": "PGO f",
           "pgo_id": "f",
           "pgo_keyword": "Conscience-Guided Ethics & Accountability",
@@ -5002,28 +3760,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pgo_keyword": "Conscience-Guided Ethics & Accountability",
-          "pgo_description": "Understand professional, social, and ethical responsibility",
-          "pi": "f.2",
-          "pi_description": "Applies the principles of professional ethical standard and social responsibility to actual practice.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.3",
-          "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO g",
@@ -5052,44 +3788,11 @@
           "pgo_id": "h",
           "pgo_keyword": "Community Transformation & Sustainability",
           "pgo_description": "Understand the impact of engineering solutions in a global, economic, environmental, & societal context through broad education",
-          "pi": "h.1",
-          "pi_description": "Relate engineering solutions to global, economic, environmental, and societal context.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA2, IGA3"
-        },
-        {
-          "pgo": "PGO h",
-          "pgo_id": "h",
-          "pgo_keyword": "Community Transformation & Sustainability",
-          "pgo_description": "Understand the impact of engineering solutions in a global, economic, environmental, & societal context through broad education",
           "pi": "h.2",
           "pi_description": "Describe engineering solutions in application to global, economic, environmental, and societal context.",
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO h",
-          "pgo_id": "h",
-          "pgo_keyword": "Community Transformation & Sustainability",
-          "pgo_description": "Understand the impact of engineering solutions in a global, economic, environmental, & societal context through broad education",
-          "pi": "h.2",
-          "pi_description": "Describe engineering solutions in application to global, economic, environmental, and societal context.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO i",
-          "pgo_id": "i",
-          "pgo_keyword": "Continuous Learning & Adaptive Growth",
-          "pgo_description": "Recognize the need for, and an ability to engage in life-long learning",
-          "pi": "i.2",
-          "pi_description": "Shows appreciation and understanding of the engineering profession.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA3, IGA5"
         },
         {
           "pgo": "PGO i",
@@ -5114,28 +3817,6 @@
           "igas": "IGA4, IGA5"
         },
         {
-          "pgo": "PGO i",
-          "pgo_id": "i",
-          "pgo_keyword": "Continuous Learning & Adaptive Growth",
-          "pgo_description": "Recognize the need for, and an ability to engage in life-long learning",
-          "pi": "i.3",
-          "pi_description": "Understand the linkage or connection between his/her task to previous, intervening, and subsequent tasks.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO j",
-          "pgo_id": "j",
-          "pgo_keyword": "Proactive Social Awareness",
-          "pgo_description": "Apply knowledge of contemporary issues",
-          "pi": "j.2",
-          "pi_description": "Explain the possible impact of technology to local, national, and international issues.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
           "pgo": "PGO j",
           "pgo_id": "j",
           "pgo_keyword": "Proactive Social Awareness",
@@ -5156,28 +3837,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA2"
-        },
-        {
-          "pgo": "PGO k",
-          "pgo_id": "k",
-          "pgo_keyword": "Modern Tool Mastery & Digital Innovation",
-          "pgo_description": "Use techniques, skills, and modern engineering tools necessary for engineering practice",
-          "pi": "k.1",
-          "pi_description": "Handles the details of the work assigned to him/her",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA2"
-        },
-        {
-          "pgo": "PGO m",
-          "pgo_id": "m",
-          "pgo_keyword": "Specialized Global Competence",
-          "pgo_description": "Understand at least one specialized field of electrical engineering practice",
-          "pi": "m.3",
-          "pi_description": "Apply designed system to process to solve engineering problems.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO m",
@@ -5211,7 +3870,8 @@
       "semester": "1st Semester",
       "prereqs": "BES 107",
       "coreqs": "None",
-      "pgo_pi": "PGO a-a.1 [D]; PGO a-a.1 [D]; PGO b-b.2 [D]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO a-a.1 [D]; PGO b-b.2 [D]; PGO c-c.1 [D]; PGO e-e.2 [D]; PGO e-e.3 [D]; PGO f-f.2 [D]; PGO g-g.1 [D]; PGO g-g.2 [D]; PGO g-g.3 [D]; PGO h-h.1 [D]; PGO h-h.2 [D]; PGO i-i.1 [D]; PGO i-i.2 [D]; PGO i-i.3 [D]; PGO j-j.1 [D]; PGO j-j.2 [D]; PGO j-j.3 [D]; PGO k-k.3 [D]; PGO l-l.1 [D]; PGO l-l.2 [D]; PGO l-l.3 [D]; PGO m-m.1 [D]; PGO m-m.2 [D]; PGO m-m.3 [D]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO a",
@@ -5225,17 +3885,6 @@
           "igas": "IGA2"
         },
         {
-          "pgo": "PGO a",
-          "pgo_id": "a",
-          "pgo_keyword": "Engineering Rigor & Foundational Competence",
-          "pgo_description": "Apply knowledge of mathematics and sciences to solve engineering problems",
-          "pi": "a.1",
-          "pi_description": "Apply math and science to analyze technical systems",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA2"
-        },
-        {
           "pgo": "PGO b",
           "pgo_id": "b",
           "pgo_keyword": "Impactful Research & Empirical Investigation",
@@ -5245,28 +3894,6 @@
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO b",
-          "pgo_id": "b",
-          "pgo_keyword": "Impactful Research & Empirical Investigation",
-          "pgo_description": "Design and conduct experiments, as well as to analyze and interpret data",
-          "pi": "b.2",
-          "pi_description": "Design an experiment to achieve a specific objective.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO c",
-          "pgo_id": "c",
-          "pgo_keyword": "Sustainable Systems Innovation",
-          "pgo_description": "Design a system, component, or process to meet desired needs within realistic constraints such as economic, environmental, social, political, ethical, health and safety, manufacturability, and sustainability, in accordance with standards.",
-          "pi": "c.1",
-          "pi_description": "Develop an engineering solution that have various constraints as factors",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA1, IGA2"
         },
         {
           "pgo": "PGO c",
@@ -5295,44 +3922,11 @@
           "pgo_id": "e",
           "pgo_keyword": "Critical Analysis & Complex Problem Solving",
           "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
           "pi": "e.3",
           "pi_description": "Solve specific engineering problem related to discipline.",
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.3",
-          "pi_description": "Solve specific engineering problem related to discipline.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pgo_keyword": "Conscience-Guided Ethics & Accountability",
-          "pgo_description": "Understand professional, social, and ethical responsibility",
-          "pi": "f.2",
-          "pi_description": "Applies the principles of professional ethical standard and social responsibility to actual practice.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4, IGA5"
         },
         {
           "pgo": "PGO f",
@@ -5361,44 +3955,11 @@
           "pgo_id": "g",
           "pgo_keyword": "Global Technical Communication",
           "pgo_description": "Communicate effectively",
-          "pi": "g.1",
-          "pi_description": "Articulate the convention and style in oral communication that conveys complete thought and information.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
           "pi": "g.2",
           "pi_description": "Articulate the convention and style in written communication that conveys complete thought and information.",
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.2",
-          "pi_description": "Articulate the convention and style in written communication that conveys complete thought and information.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.3",
-          "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO g",
@@ -5427,44 +3988,11 @@
           "pgo_id": "h",
           "pgo_keyword": "Community Transformation & Sustainability",
           "pgo_description": "Understand the impact of engineering solutions in a global, economic, environmental, & societal context through broad education",
-          "pi": "h.1",
-          "pi_description": "Relate engineering solutions to global, economic, environmental, and societal context.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA2, IGA3"
-        },
-        {
-          "pgo": "PGO h",
-          "pgo_id": "h",
-          "pgo_keyword": "Community Transformation & Sustainability",
-          "pgo_description": "Understand the impact of engineering solutions in a global, economic, environmental, & societal context through broad education",
           "pi": "h.2",
           "pi_description": "Describe engineering solutions in application to global, economic, environmental, and societal context.",
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO h",
-          "pgo_id": "h",
-          "pgo_keyword": "Community Transformation & Sustainability",
-          "pgo_description": "Understand the impact of engineering solutions in a global, economic, environmental, & societal context through broad education",
-          "pi": "h.2",
-          "pi_description": "Describe engineering solutions in application to global, economic, environmental, and societal context.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO i",
-          "pgo_id": "i",
-          "pgo_keyword": "Continuous Learning & Adaptive Growth",
-          "pgo_description": "Recognize the need for, and an ability to engage in life-long learning",
-          "pi": "i.1",
-          "pi_description": "Demonstrate ability to learn independently.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA1, IGA2"
         },
         {
           "pgo": "PGO i",
@@ -5493,44 +4021,11 @@
           "pgo_id": "i",
           "pgo_keyword": "Continuous Learning & Adaptive Growth",
           "pgo_description": "Recognize the need for, and an ability to engage in life-long learning",
-          "pi": "i.2",
-          "pi_description": "Shows appreciation and understanding of the engineering profession.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA3, IGA5"
-        },
-        {
-          "pgo": "PGO i",
-          "pgo_id": "i",
-          "pgo_keyword": "Continuous Learning & Adaptive Growth",
-          "pgo_description": "Recognize the need for, and an ability to engage in life-long learning",
           "pi": "i.3",
           "pi_description": "Understand the linkage or connection between his/her task to previous, intervening, and subsequent tasks.",
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO i",
-          "pgo_id": "i",
-          "pgo_keyword": "Continuous Learning & Adaptive Growth",
-          "pgo_description": "Recognize the need for, and an ability to engage in life-long learning",
-          "pi": "i.3",
-          "pi_description": "Understand the linkage or connection between his/her task to previous, intervening, and subsequent tasks.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO j",
-          "pgo_id": "j",
-          "pgo_keyword": "Proactive Social Awareness",
-          "pgo_description": "Apply knowledge of contemporary issues",
-          "pi": "j.1",
-          "pi_description": "Identify the socio-economic, political, and environmental issues related to the practice of engineering.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA1, IGA3"
         },
         {
           "pgo": "PGO j",
@@ -5559,41 +4054,8 @@
           "pgo_id": "j",
           "pgo_keyword": "Proactive Social Awareness",
           "pgo_description": "Apply knowledge of contemporary issues",
-          "pi": "j.2",
-          "pi_description": "Explain the possible impact of technology to local, national, and international issues.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO j",
-          "pgo_id": "j",
-          "pgo_keyword": "Proactive Social Awareness",
-          "pgo_description": "Apply knowledge of contemporary issues",
           "pi": "j.3",
           "pi_description": "Shows leadership skills in managing a multidisciplinary group.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO j",
-          "pgo_id": "j",
-          "pgo_keyword": "Proactive Social Awareness",
-          "pgo_description": "Apply knowledge of contemporary issues",
-          "pi": "j.3",
-          "pi_description": "Shows leadership skills in managing a multidisciplinary group.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO k",
-          "pgo_id": "k",
-          "pgo_keyword": "Modern Tool Mastery & Digital Innovation",
-          "pgo_description": "Use techniques, skills, and modern engineering tools necessary for engineering practice",
-          "pi": "k.3",
-          "pi_description": "Use modern technology in performing engineering practice",
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA4"
@@ -5625,44 +4087,11 @@
           "pgo_id": "l",
           "pgo_keyword": "Transformative Leadership & Project Management",
           "pgo_description": "Apply knowledge of engineering and management principles as a member and leader in team, and to manage projects and in multidisciplinary environments",
-          "pi": "l.1",
-          "pi_description": "Capable of learning from and listening to co-members.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA1, IGA2"
-        },
-        {
-          "pgo": "PGO l",
-          "pgo_id": "l",
-          "pgo_keyword": "Transformative Leadership & Project Management",
-          "pgo_description": "Apply knowledge of engineering and management principles as a member and leader in team, and to manage projects and in multidisciplinary environments",
           "pi": "l.2",
           "pi_description": "Shows leadership skills in managing a multidisciplinary group.",
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA3, IGA5"
-        },
-        {
-          "pgo": "PGO l",
-          "pgo_id": "l",
-          "pgo_keyword": "Transformative Leadership & Project Management",
-          "pgo_description": "Apply knowledge of engineering and management principles as a member and leader in team, and to manage projects and in multidisciplinary environments",
-          "pi": "l.2",
-          "pi_description": "Shows leadership skills in managing a multidisciplinary group.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA3, IGA5"
-        },
-        {
-          "pgo": "PGO l",
-          "pgo_id": "l",
-          "pgo_keyword": "Transformative Leadership & Project Management",
-          "pgo_description": "Apply knowledge of engineering and management principles as a member and leader in team, and to manage projects and in multidisciplinary environments",
-          "pi": "l.3",
-          "pi_description": "Participates in discussions and comes up with sound suggestions to problems",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4, IGA5"
         },
         {
           "pgo": "PGO l",
@@ -5691,41 +4120,8 @@
           "pgo_id": "m",
           "pgo_keyword": "Specialized Global Competence",
           "pgo_description": "Understand at least one specialized field of electrical engineering practice",
-          "pi": "m.1",
-          "pi_description": "Demonstrate leadership and team management in a multidisciplinary group.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO m",
-          "pgo_id": "m",
-          "pgo_keyword": "Specialized Global Competence",
-          "pgo_description": "Understand at least one specialized field of electrical engineering practice",
           "pi": "m.2",
           "pi_description": "Capable of learning from and listening to co-members",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO m",
-          "pgo_id": "m",
-          "pgo_keyword": "Specialized Global Competence",
-          "pgo_description": "Understand at least one specialized field of electrical engineering practice",
-          "pi": "m.2",
-          "pi_description": "Capable of learning from and listening to co-members",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO m",
-          "pgo_id": "m",
-          "pgo_keyword": "Specialized Global Competence",
-          "pgo_description": "Understand at least one specialized field of electrical engineering practice",
-          "pi": "m.3",
-          "pi_description": "Apply designed system to process to solve engineering problems.",
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA4"
@@ -5764,7 +4160,8 @@
       "semester": "1st Semester",
       "prereqs": "EE 321, EE 321L, EE 322L, EE 323, EE 323L, EE EL1, EE 324, EE 324L",
       "coreqs": "EE 411L, EE 412, EE 414L, EE 415, EE EL2",
-      "pgo_pi": "PGO c-c.1 [E]; PGO c-c.1 [E]; PGO e-e.2 [D]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO c-c.1 [E]; PGO e-e.2 [D]; PGO g-g.3 [D]; PGO j-j.3 [E]; PGO k-k.1 [D]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO c",
@@ -5778,28 +4175,6 @@
           "igas": "IGA1, IGA2"
         },
         {
-          "pgo": "PGO c",
-          "pgo_id": "c",
-          "pgo_keyword": "Sustainable Systems Innovation",
-          "pgo_description": "Design a system, component, or process to meet desired needs within realistic constraints such as economic, environmental, social, political, ethical, health and safety, manufacturability, and sustainability, in accordance with standards.",
-          "pi": "c.1",
-          "pi_description": "Develop an engineering solution that have various constraints as factors",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA1, IGA2"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA5"
-        },
-        {
           "pgo": "PGO e",
           "pgo_id": "e",
           "pgo_keyword": "Critical Analysis & Complex Problem Solving",
@@ -5822,17 +4197,6 @@
           "igas": "IGA4"
         },
         {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.3",
-          "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4"
-        },
-        {
           "pgo": "PGO j",
           "pgo_id": "j",
           "pgo_keyword": "Proactive Social Awareness",
@@ -5842,28 +4206,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO j",
-          "pgo_id": "j",
-          "pgo_keyword": "Proactive Social Awareness",
-          "pgo_description": "Apply knowledge of contemporary issues",
-          "pi": "j.3",
-          "pi_description": "Shows leadership skills in managing a multidisciplinary group.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO k",
-          "pgo_id": "k",
-          "pgo_keyword": "Modern Tool Mastery & Digital Innovation",
-          "pgo_description": "Use techniques, skills, and modern engineering tools necessary for engineering practice",
-          "pi": "k.1",
-          "pi_description": "Handles the details of the work assigned to him/her",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA2"
         },
         {
           "pgo": "PGO k",
@@ -5900,7 +4242,10 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "EE 411, EE 412, EE 414L, EE 415, EE EL2",
-      "pgo_pi": "PGO c-c.2 [E]; PGO c-c.2 [E]; PGO e-e.3 [D]",
+      "required_coreqs": [
+        "EE 411"
+      ],
+      "pgo_pi": "PGO c-c.2 [E]; PGO e-e.3 [D]; PGO g-g.1 [D]; PGO j-j.1 [E]; PGO k-k.1 [D]; PGO k-k.3 [D]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO c",
@@ -5914,17 +4259,6 @@
           "igas": "IGA3, IGA4, IGA5"
         },
         {
-          "pgo": "PGO c",
-          "pgo_id": "c",
-          "pgo_keyword": "Sustainable Systems Innovation",
-          "pgo_description": "Design a system, component, or process to meet desired needs within realistic constraints such as economic, environmental, social, political, ethical, health and safety, manufacturability, and sustainability, in accordance with standards.",
-          "pi": "c.2",
-          "pi_description": "Design a system or process based on various constraints",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA3, IGA4, IGA5"
-        },
-        {
           "pgo": "PGO e",
           "pgo_id": "e",
           "pgo_keyword": "Critical Analysis & Complex Problem Solving",
@@ -5934,28 +4268,6 @@
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.3",
-          "pi_description": "Solve specific engineering problem related to discipline.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.1",
-          "pi_description": "Articulate the convention and style in oral communication that conveys complete thought and information.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA5"
         },
         {
           "pgo": "PGO g",
@@ -5980,17 +4292,6 @@
           "igas": "IGA1, IGA3"
         },
         {
-          "pgo": "PGO j",
-          "pgo_id": "j",
-          "pgo_keyword": "Proactive Social Awareness",
-          "pgo_description": "Apply knowledge of contemporary issues",
-          "pi": "j.1",
-          "pi_description": "Identify the socio-economic, political, and environmental issues related to the practice of engineering.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA1, IGA3"
-        },
-        {
           "pgo": "PGO k",
           "pgo_id": "k",
           "pgo_keyword": "Modern Tool Mastery & Digital Innovation",
@@ -6000,28 +4301,6 @@
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA2"
-        },
-        {
-          "pgo": "PGO k",
-          "pgo_id": "k",
-          "pgo_keyword": "Modern Tool Mastery & Digital Innovation",
-          "pgo_description": "Use techniques, skills, and modern engineering tools necessary for engineering practice",
-          "pi": "k.1",
-          "pi_description": "Handles the details of the work assigned to him/her",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA2"
-        },
-        {
-          "pgo": "PGO k",
-          "pgo_id": "k",
-          "pgo_keyword": "Modern Tool Mastery & Digital Innovation",
-          "pgo_description": "Use techniques, skills, and modern engineering tools necessary for engineering practice",
-          "pi": "k.3",
-          "pi_description": "Use modern technology in performing engineering practice",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO k",
@@ -6055,7 +4334,11 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "EE 411, EE 411L",
-      "pgo_pi": "PGO g-g.1 [D]; PGO g-g.1 [D]; PGO g-g.2 [D]",
+      "required_coreqs": [
+        "EE 411",
+        "EE 411L"
+      ],
+      "pgo_pi": "PGO g-g.1 [D]; PGO g-g.2 [D]; PGO h-h.1 [D]; PGO i-i.1 [D]; PGO j-j.2 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO g",
@@ -6073,44 +4356,11 @@
           "pgo_id": "g",
           "pgo_keyword": "Global Technical Communication",
           "pgo_description": "Communicate effectively",
-          "pi": "g.1",
-          "pi_description": "Articulate the convention and style in oral communication that conveys complete thought and information.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
           "pi": "g.2",
           "pi_description": "Articulate the convention and style in written communication that conveys complete thought and information.",
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.2",
-          "pi_description": "Articulate the convention and style in written communication that conveys complete thought and information.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO h",
-          "pgo_id": "h",
-          "pgo_keyword": "Community Transformation & Sustainability",
-          "pgo_description": "Understand the impact of engineering solutions in a global, economic, environmental, & societal context through broad education",
-          "pi": "h.1",
-          "pi_description": "Relate engineering solutions to global, economic, environmental, and societal context.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA2, IGA3"
         },
         {
           "pgo": "PGO h",
@@ -6133,28 +4383,6 @@
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA1, IGA2"
-        },
-        {
-          "pgo": "PGO i",
-          "pgo_id": "i",
-          "pgo_keyword": "Continuous Learning & Adaptive Growth",
-          "pgo_description": "Recognize the need for, and an ability to engage in life-long learning",
-          "pi": "i.1",
-          "pi_description": "Demonstrate ability to learn independently.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA1, IGA2"
-        },
-        {
-          "pgo": "PGO j",
-          "pgo_id": "j",
-          "pgo_keyword": "Proactive Social Awareness",
-          "pgo_description": "Apply knowledge of contemporary issues",
-          "pi": "j.2",
-          "pi_description": "Explain the possible impact of technology to local, national, and international issues.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
         },
         {
           "pgo": "PGO j",
@@ -6189,7 +4417,8 @@
       "semester": "1st Semester",
       "prereqs": "EE 321, EE 321L",
       "coreqs": "EE 413L",
-      "pgo_pi": "PGO c-c.2 [D]; PGO c-c.2 [D]; PGO d-d.2 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO c-c.2 [D]; PGO d-d.2 [E]; PGO e-e.2 [D]; PGO f-f.1 [E]; PGO g-g.2 [D]; PGO j-j.1 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO c",
@@ -6203,17 +4432,6 @@
           "igas": "IGA3, IGA4, IGA5"
         },
         {
-          "pgo": "PGO c",
-          "pgo_id": "c",
-          "pgo_keyword": "Sustainable Systems Innovation",
-          "pgo_description": "Design a system, component, or process to meet desired needs within realistic constraints such as economic, environmental, social, political, ethical, health and safety, manufacturability, and sustainability, in accordance with standards.",
-          "pi": "c.2",
-          "pi_description": "Design a system or process based on various constraints",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA3, IGA4, IGA5"
-        },
-        {
           "pgo": "PGO d",
           "pgo_id": "d",
           "pgo_keyword": "Inclusive Collaboration & Team Dynamics",
@@ -6223,28 +4441,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA3"
-        },
-        {
-          "pgo": "PGO d",
-          "pgo_id": "d",
-          "pgo_keyword": "Inclusive Collaboration & Team Dynamics",
-          "pgo_description": "Function on multidisciplinary teams",
-          "pi": "d.2",
-          "pi_description": "Capable of learning from and listening to co-members.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA3"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA5"
         },
         {
           "pgo": "PGO e",
@@ -6269,17 +4465,6 @@
           "igas": "IGA5"
         },
         {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pgo_keyword": "Conscience-Guided Ethics & Accountability",
-          "pgo_description": "Understand professional, social, and ethical responsibility",
-          "pi": "f.1",
-          "pi_description": "Internalizes the professional code of ethics for specific discipline.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
           "pgo": "PGO g",
           "pgo_id": "g",
           "pgo_keyword": "Global Technical Communication",
@@ -6289,28 +4474,6 @@
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.2",
-          "pi_description": "Articulate the convention and style in written communication that conveys complete thought and information.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO j",
-          "pgo_id": "j",
-          "pgo_keyword": "Proactive Social Awareness",
-          "pgo_description": "Apply knowledge of contemporary issues",
-          "pi": "j.1",
-          "pi_description": "Identify the socio-economic, political, and environmental issues related to the practice of engineering.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA1, IGA3"
         },
         {
           "pgo": "PGO j",
@@ -6347,7 +4510,10 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "EE 413",
-      "pgo_pi": "PGO c-c.2 [D]; PGO c-c.2 [D]; PGO d-d.1 [E]",
+      "required_coreqs": [
+        "EE 413"
+      ],
+      "pgo_pi": "PGO c-c.2 [D]; PGO d-d.1 [E]; PGO e-e.3 [D]; PGO f-f.2 [E]; PGO g-g.1 [D]; PGO g-g.3 [D]; PGO j-j.2 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO c",
@@ -6361,28 +4527,6 @@
           "igas": "IGA3, IGA4, IGA5"
         },
         {
-          "pgo": "PGO c",
-          "pgo_id": "c",
-          "pgo_keyword": "Sustainable Systems Innovation",
-          "pgo_description": "Design a system, component, or process to meet desired needs within realistic constraints such as economic, environmental, social, political, ethical, health and safety, manufacturability, and sustainability, in accordance with standards.",
-          "pi": "c.2",
-          "pi_description": "Design a system or process based on various constraints",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA3, IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO d",
-          "pgo_id": "d",
-          "pgo_keyword": "Inclusive Collaboration & Team Dynamics",
-          "pgo_description": "Function on multidisciplinary teams",
-          "pi": "d.1",
-          "pi_description": "Shows tact in dealing with people he/she comes in contact with.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA1"
-        },
-        {
           "pgo": "PGO d",
           "pgo_id": "d",
           "pgo_keyword": "Inclusive Collaboration & Team Dynamics",
@@ -6403,28 +4547,6 @@
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.3",
-          "pi_description": "Solve specific engineering problem related to discipline.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pgo_keyword": "Conscience-Guided Ethics & Accountability",
-          "pgo_description": "Understand professional, social, and ethical responsibility",
-          "pi": "f.2",
-          "pi_description": "Applies the principles of professional ethical standard and social responsibility to actual practice.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
         },
         {
           "pgo": "PGO f",
@@ -6453,44 +4575,11 @@
           "pgo_id": "g",
           "pgo_keyword": "Global Technical Communication",
           "pgo_description": "Communicate effectively",
-          "pi": "g.1",
-          "pi_description": "Articulate the convention and style in oral communication that conveys complete thought and information.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
           "pi": "g.3",
           "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.3",
-          "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO j",
-          "pgo_id": "j",
-          "pgo_keyword": "Proactive Social Awareness",
-          "pgo_description": "Apply knowledge of contemporary issues",
-          "pi": "j.2",
-          "pi_description": "Explain the possible impact of technology to local, national, and international issues.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
         },
         {
           "pgo": "PGO j",
@@ -6524,7 +4613,11 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "EE 411, EE 411L",
-      "pgo_pi": "PGO c-c.2 [E]; PGO c-c.2 [E]; PGO f-f.2 [E]",
+      "required_coreqs": [
+        "EE 411",
+        "EE 411L"
+      ],
+      "pgo_pi": "PGO c-c.2 [E]; PGO f-f.2 [E]; PGO g-g.2 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO c",
@@ -6538,17 +4631,6 @@
           "igas": "IGA3, IGA4, IGA5"
         },
         {
-          "pgo": "PGO c",
-          "pgo_id": "c",
-          "pgo_keyword": "Sustainable Systems Innovation",
-          "pgo_description": "Design a system, component, or process to meet desired needs within realistic constraints such as economic, environmental, social, political, ethical, health and safety, manufacturability, and sustainability, in accordance with standards.",
-          "pi": "c.2",
-          "pi_description": "Design a system or process based on various constraints",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA3, IGA4, IGA5"
-        },
-        {
           "pgo": "PGO f",
           "pgo_id": "f",
           "pgo_keyword": "Conscience-Guided Ethics & Accountability",
@@ -6558,28 +4640,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pgo_keyword": "Conscience-Guided Ethics & Accountability",
-          "pgo_description": "Understand professional, social, and ethical responsibility",
-          "pi": "f.2",
-          "pi_description": "Applies the principles of professional ethical standard and social responsibility to actual practice.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.2",
-          "pi_description": "Articulate the convention and style in written communication that conveys complete thought and information.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
         },
         {
           "pgo": "PGO g",
@@ -6613,7 +4673,11 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "EE 411, EE 411L, EE 415L",
-      "pgo_pi": "PGO c-c.2 [D]; PGO c-c.2 [D]; PGO e-e.3 [D]",
+      "required_coreqs": [
+        "EE 411",
+        "EE 411L"
+      ],
+      "pgo_pi": "PGO c-c.2 [D]; PGO e-e.3 [D]; PGO f-f.2 [E]; PGO g-g.2 [E]; PGO h-h.2 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO c",
@@ -6627,28 +4691,6 @@
           "igas": "IGA3, IGA4, IGA5"
         },
         {
-          "pgo": "PGO c",
-          "pgo_id": "c",
-          "pgo_keyword": "Sustainable Systems Innovation",
-          "pgo_description": "Design a system, component, or process to meet desired needs within realistic constraints such as economic, environmental, social, political, ethical, health and safety, manufacturability, and sustainability, in accordance with standards.",
-          "pi": "c.2",
-          "pi_description": "Design a system or process based on various constraints",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA3, IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.3",
-          "pi_description": "Solve specific engineering problem related to discipline.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4"
-        },
-        {
           "pgo": "PGO e",
           "pgo_id": "e",
           "pgo_keyword": "Critical Analysis & Complex Problem Solving",
@@ -6671,17 +4713,6 @@
           "igas": "IGA4, IGA5"
         },
         {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pgo_keyword": "Conscience-Guided Ethics & Accountability",
-          "pgo_description": "Understand professional, social, and ethical responsibility",
-          "pi": "f.2",
-          "pi_description": "Applies the principles of professional ethical standard and social responsibility to actual practice.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
-        },
-        {
           "pgo": "PGO g",
           "pgo_id": "g",
           "pgo_keyword": "Global Technical Communication",
@@ -6691,28 +4722,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.2",
-          "pi_description": "Articulate the convention and style in written communication that conveys complete thought and information.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO h",
-          "pgo_id": "h",
-          "pgo_keyword": "Community Transformation & Sustainability",
-          "pgo_description": "Understand the impact of engineering solutions in a global, economic, environmental, & societal context through broad education",
-          "pi": "h.2",
-          "pi_description": "Describe engineering solutions in application to global, economic, environmental, and societal context.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
         },
         {
           "pgo": "PGO h",
@@ -6747,7 +4756,10 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "EE 415",
-      "pgo_pi": "PGO c-c.2 [D]; PGO c-c.2 [D]; PGO e-e.2 [E]",
+      "required_coreqs": [
+        "EE 415"
+      ],
+      "pgo_pi": "PGO c-c.2 [D]; PGO e-e.2 [E]; PGO f-f.2 [E]; PGO g-g.2 [E]; PGO h-h.2 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO c",
@@ -6761,28 +4773,6 @@
           "igas": "IGA3, IGA4, IGA5"
         },
         {
-          "pgo": "PGO c",
-          "pgo_id": "c",
-          "pgo_keyword": "Sustainable Systems Innovation",
-          "pgo_description": "Design a system, component, or process to meet desired needs within realistic constraints such as economic, environmental, social, political, ethical, health and safety, manufacturability, and sustainability, in accordance with standards.",
-          "pi": "c.2",
-          "pi_description": "Design a system or process based on various constraints",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA3, IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
           "pgo": "PGO e",
           "pgo_id": "e",
           "pgo_keyword": "Critical Analysis & Complex Problem Solving",
@@ -6805,17 +4795,6 @@
           "igas": "IGA4, IGA5"
         },
         {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pgo_keyword": "Conscience-Guided Ethics & Accountability",
-          "pgo_description": "Understand professional, social, and ethical responsibility",
-          "pi": "f.2",
-          "pi_description": "Applies the principles of professional ethical standard and social responsibility to actual practice.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
-        },
-        {
           "pgo": "PGO g",
           "pgo_id": "g",
           "pgo_keyword": "Global Technical Communication",
@@ -6825,28 +4804,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.2",
-          "pi_description": "Articulate the convention and style in written communication that conveys complete thought and information.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO h",
-          "pgo_id": "h",
-          "pgo_keyword": "Community Transformation & Sustainability",
-          "pgo_description": "Understand the impact of engineering solutions in a global, economic, environmental, & societal context through broad education",
-          "pi": "h.2",
-          "pi_description": "Describe engineering solutions in application to global, economic, environmental, and societal context.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
         },
         {
           "pgo": "PGO h",
@@ -6882,7 +4839,8 @@
       "semester": "1st Semester",
       "prereqs": "EE 221, EE 221L",
       "coreqs": "EE 416L",
-      "pgo_pi": "PGO b-b.2 [E]; PGO b-b.2 [E]; PGO e-e.2 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO b-b.2 [E]; PGO e-e.2 [E]; PGO g-g.2 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO b",
@@ -6896,45 +4854,12 @@
           "igas": "IGA4, IGA5"
         },
         {
-          "pgo": "PGO b",
-          "pgo_id": "b",
-          "pgo_keyword": "Impactful Research & Empirical Investigation",
-          "pgo_description": "Design and conduct experiments, as well as to analyze and interpret data",
-          "pi": "b.2",
-          "pi_description": "Design an experiment to achieve a specific objective.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
-        },
-        {
           "pgo": "PGO e",
           "pgo_id": "e",
           "pgo_keyword": "Critical Analysis & Complex Problem Solving",
           "pgo_description": "Identify, formulate, and solve engineering problems",
           "pi": "e.2",
           "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.2",
-          "pi_description": "Articulate the convention and style in written communication that conveys complete thought and information.",
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA5"
@@ -6972,7 +4897,10 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "EE 416",
-      "pgo_pi": "PGO b-b.2 [E]; PGO b-b.2 [E]; PGO e-e.2 [E]",
+      "required_coreqs": [
+        "EE 416"
+      ],
+      "pgo_pi": "PGO b-b.2 [E]; PGO e-e.2 [E]; PGO g-g.2 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO b",
@@ -6986,45 +4914,12 @@
           "igas": "IGA4, IGA5"
         },
         {
-          "pgo": "PGO b",
-          "pgo_id": "b",
-          "pgo_keyword": "Impactful Research & Empirical Investigation",
-          "pgo_description": "Design and conduct experiments, as well as to analyze and interpret data",
-          "pi": "b.2",
-          "pi_description": "Design an experiment to achieve a specific objective.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
-        },
-        {
           "pgo": "PGO e",
           "pgo_id": "e",
           "pgo_keyword": "Critical Analysis & Complex Problem Solving",
           "pgo_description": "Identify, formulate, and solve engineering problems",
           "pi": "e.2",
           "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.2",
-          "pi_description": "Articulate the convention and style in written communication that conveys complete thought and information.",
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA5"
@@ -7061,7 +4956,11 @@
       "semester": "1st Semester",
       "prereqs": "None",
       "coreqs": "EE 411, EE 411L",
-      "pgo_pi": "PGO e-e.3 [E]; PGO e-e.3 [E]; PGO f-f.2 [E]",
+      "required_coreqs": [
+        "EE 411",
+        "EE 411L"
+      ],
+      "pgo_pi": "PGO e-e.3 [E]; PGO f-f.2 [E]; PGO g-g.3 [D]; PGO h-h.1 [D]; PGO h-h.2 [D]; PGO i-i.2 [D]; PGO i-i.3 [D]; PGO j-j.2 [E]; PGO k-k.3 [E]; PGO m-m.3 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO e",
@@ -7075,17 +4974,6 @@
           "igas": "IGA4"
         },
         {
-          "pgo": "PGO e",
-          "pgo_id": "e",
-          "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-          "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.3",
-          "pi_description": "Solve specific engineering problem related to discipline.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
-        },
-        {
           "pgo": "PGO f",
           "pgo_id": "f",
           "pgo_keyword": "Conscience-Guided Ethics & Accountability",
@@ -7095,28 +4983,6 @@
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pgo_keyword": "Conscience-Guided Ethics & Accountability",
-          "pgo_description": "Understand professional, social, and ethical responsibility",
-          "pi": "f.2",
-          "pi_description": "Applies the principles of professional ethical standard and social responsibility to actual practice.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.3",
-          "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO g",
@@ -7145,44 +5011,11 @@
           "pgo_id": "h",
           "pgo_keyword": "Community Transformation & Sustainability",
           "pgo_description": "Understand the impact of engineering solutions in a global, economic, environmental, & societal context through broad education",
-          "pi": "h.1",
-          "pi_description": "Relate engineering solutions to global, economic, environmental, and societal context.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA2, IGA3"
-        },
-        {
-          "pgo": "PGO h",
-          "pgo_id": "h",
-          "pgo_keyword": "Community Transformation & Sustainability",
-          "pgo_description": "Understand the impact of engineering solutions in a global, economic, environmental, & societal context through broad education",
           "pi": "h.2",
           "pi_description": "Describe engineering solutions in application to global, economic, environmental, and societal context.",
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO h",
-          "pgo_id": "h",
-          "pgo_keyword": "Community Transformation & Sustainability",
-          "pgo_description": "Understand the impact of engineering solutions in a global, economic, environmental, & societal context through broad education",
-          "pi": "h.2",
-          "pi_description": "Describe engineering solutions in application to global, economic, environmental, and societal context.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO i",
-          "pgo_id": "i",
-          "pgo_keyword": "Continuous Learning & Adaptive Growth",
-          "pgo_description": "Recognize the need for, and an ability to engage in life-long learning",
-          "pi": "i.2",
-          "pi_description": "Shows appreciation and understanding of the engineering profession.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA3, IGA5"
         },
         {
           "pgo": "PGO i",
@@ -7207,28 +5040,6 @@
           "igas": "IGA4, IGA5"
         },
         {
-          "pgo": "PGO i",
-          "pgo_id": "i",
-          "pgo_keyword": "Continuous Learning & Adaptive Growth",
-          "pgo_description": "Recognize the need for, and an ability to engage in life-long learning",
-          "pi": "i.3",
-          "pi_description": "Understand the linkage or connection between his/her task to previous, intervening, and subsequent tasks.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO j",
-          "pgo_id": "j",
-          "pgo_keyword": "Proactive Social Awareness",
-          "pgo_description": "Apply knowledge of contemporary issues",
-          "pi": "j.2",
-          "pi_description": "Explain the possible impact of technology to local, national, and international issues.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA5"
-        },
-        {
           "pgo": "PGO j",
           "pgo_id": "j",
           "pgo_keyword": "Proactive Social Awareness",
@@ -7246,28 +5057,6 @@
           "pgo_description": "Use techniques, skills, and modern engineering tools necessary for engineering practice",
           "pi": "k.3",
           "pi_description": "Use modern technology in performing engineering practice",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO k",
-          "pgo_id": "k",
-          "pgo_keyword": "Modern Tool Mastery & Digital Innovation",
-          "pgo_description": "Use techniques, skills, and modern engineering tools necessary for engineering practice",
-          "pi": "k.3",
-          "pi_description": "Use modern technology in performing engineering practice",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO m",
-          "pgo_id": "m",
-          "pgo_keyword": "Specialized Global Competence",
-          "pgo_description": "Understand at least one specialized field of electrical engineering practice",
-          "pi": "m.3",
-          "pi_description": "Apply designed system to process to solve engineering problems.",
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA4"
@@ -7306,6 +5095,7 @@
       "semester": "2nd Semester",
       "prereqs": "EE 411, EE 411L, EE 412, EE 413, EE 413L, EE 414L, EE 415, EE 415L, EE EL2, EE 416, EE 416L",
       "coreqs": "None",
+      "required_coreqs": [],
       "pgo_pi": "PGO-a-a.1 [I]",
       "pgo_pi_mappings": [
         {
@@ -7337,7 +5127,8 @@
       "semester": "2nd Semester",
       "prereqs": "EE 411L, EE 412, EE 413, EE 413L, EE 414L, EE 415, EE 415L, EE EL2, EE 416, EE 416L, EE 411",
       "coreqs": "None",
-      "pgo_pi": "PGO d-d.1 [D]; PGO d-d.1 [D]; PGO d-d.2 [D]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO d-d.1 [D]; PGO d-d.2 [D]; PGO d-d.3 [D]; PGO f-f.2 [D]; PGO g-g.3 [D]; PGO i-i.1 [D]; PGO i-i.2 [D]; PGO i-i.3 [D]; PGO j-j.3 [D]; PGO k-k.1 [D]; PGO m-m.2 [D]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO d",
@@ -7355,44 +5146,11 @@
           "pgo_id": "d",
           "pgo_keyword": "Inclusive Collaboration & Team Dynamics",
           "pgo_description": "Function on multidisciplinary teams",
-          "pi": "d.1",
-          "pi_description": "Shows tact in dealing with people he/she comes in contact with.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA1"
-        },
-        {
-          "pgo": "PGO d",
-          "pgo_id": "d",
-          "pgo_keyword": "Inclusive Collaboration & Team Dynamics",
-          "pgo_description": "Function on multidisciplinary teams",
           "pi": "d.2",
           "pi_description": "Capable of learning from and listening to co-members.",
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA3"
-        },
-        {
-          "pgo": "PGO d",
-          "pgo_id": "d",
-          "pgo_keyword": "Inclusive Collaboration & Team Dynamics",
-          "pgo_description": "Function on multidisciplinary teams",
-          "pi": "d.2",
-          "pi_description": "Capable of learning from and listening to co-members.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA3"
-        },
-        {
-          "pgo": "PGO d",
-          "pgo_id": "d",
-          "pgo_keyword": "Inclusive Collaboration & Team Dynamics",
-          "pgo_description": "Function on multidisciplinary teams",
-          "pi": "d.3",
-          "pi_description": "Shows respect and courtesy in dealing with peers and superiors.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO d",
@@ -7415,28 +5173,6 @@
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pgo_keyword": "Conscience-Guided Ethics & Accountability",
-          "pgo_description": "Understand professional, social, and ethical responsibility",
-          "pi": "f.2",
-          "pi_description": "Applies the principles of professional ethical standard and social responsibility to actual practice.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4, IGA5"
-        },
-        {
-          "pgo": "PGO g",
-          "pgo_id": "g",
-          "pgo_keyword": "Global Technical Communication",
-          "pgo_description": "Communicate effectively",
-          "pi": "g.3",
-          "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO g",
@@ -7465,44 +5201,11 @@
           "pgo_id": "i",
           "pgo_keyword": "Continuous Learning & Adaptive Growth",
           "pgo_description": "Recognize the need for, and an ability to engage in life-long learning",
-          "pi": "i.1",
-          "pi_description": "Demonstrate ability to learn independently.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA1, IGA2"
-        },
-        {
-          "pgo": "PGO i",
-          "pgo_id": "i",
-          "pgo_keyword": "Continuous Learning & Adaptive Growth",
-          "pgo_description": "Recognize the need for, and an ability to engage in life-long learning",
           "pi": "i.2",
           "pi_description": "Shows appreciation and understanding of the engineering profession.",
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA3, IGA5"
-        },
-        {
-          "pgo": "PGO i",
-          "pgo_id": "i",
-          "pgo_keyword": "Continuous Learning & Adaptive Growth",
-          "pgo_description": "Recognize the need for, and an ability to engage in life-long learning",
-          "pi": "i.2",
-          "pi_description": "Shows appreciation and understanding of the engineering profession.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA3, IGA5"
-        },
-        {
-          "pgo": "PGO i",
-          "pgo_id": "i",
-          "pgo_keyword": "Continuous Learning & Adaptive Growth",
-          "pgo_description": "Recognize the need for, and an ability to engage in life-long learning",
-          "pi": "i.3",
-          "pi_description": "Understand the linkage or connection between his/her task to previous, intervening, and subsequent tasks.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4, IGA5"
         },
         {
           "pgo": "PGO i",
@@ -7527,17 +5230,6 @@
           "igas": "IGA4"
         },
         {
-          "pgo": "PGO j",
-          "pgo_id": "j",
-          "pgo_keyword": "Proactive Social Awareness",
-          "pgo_description": "Apply knowledge of contemporary issues",
-          "pi": "j.3",
-          "pi_description": "Shows leadership skills in managing a multidisciplinary group.",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4"
-        },
-        {
           "pgo": "PGO k",
           "pgo_id": "k",
           "pgo_keyword": "Modern Tool Mastery & Digital Innovation",
@@ -7547,28 +5239,6 @@
           "ied": "D",
           "ied_label": "Demonstrative",
           "igas": "IGA2"
-        },
-        {
-          "pgo": "PGO k",
-          "pgo_id": "k",
-          "pgo_keyword": "Modern Tool Mastery & Digital Innovation",
-          "pgo_description": "Use techniques, skills, and modern engineering tools necessary for engineering practice",
-          "pi": "k.1",
-          "pi_description": "Handles the details of the work assigned to him/her",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA2"
-        },
-        {
-          "pgo": "PGO m",
-          "pgo_id": "m",
-          "pgo_keyword": "Specialized Global Competence",
-          "pgo_description": "Understand at least one specialized field of electrical engineering practice",
-          "pi": "m.2",
-          "pi_description": "Capable of learning from and listening to co-members",
-          "ied": "D",
-          "ied_label": "Demonstrative",
-          "igas": "IGA4"
         },
         {
           "pgo": "PGO m",
@@ -7603,7 +5273,8 @@
       "semester": "2nd Semester",
       "prereqs": "EE 411, EE 411L, EE 412, EE 413, EE 413L, EE 414L, EE 415, EE 415L, EE EL2, EE 416, EE 416L",
       "coreqs": "None",
-      "pgo_pi": "PGO m-m.2 [E]; PGO m-m.2 [E]; PGO m-m.3 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO m-m.2 [E]; PGO m-m.3 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO m",
@@ -7612,28 +5283,6 @@
           "pgo_description": "Understand at least one specialized field of electrical engineering practice",
           "pi": "m.2",
           "pi_description": "Capable of learning from and listening to co-members",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO m",
-          "pgo_id": "m",
-          "pgo_keyword": "Specialized Global Competence",
-          "pgo_description": "Understand at least one specialized field of electrical engineering practice",
-          "pi": "m.2",
-          "pi_description": "Capable of learning from and listening to co-members",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
-        },
-        {
-          "pgo": "PGO m",
-          "pgo_id": "m",
-          "pgo_keyword": "Specialized Global Competence",
-          "pgo_description": "Understand at least one specialized field of electrical engineering practice",
-          "pi": "m.3",
-          "pi_description": "Apply designed system to process to solve engineering problems.",
           "ied": "E",
           "ied_label": "Enabling",
           "igas": "IGA4"
@@ -7671,19 +5320,9 @@
       "semester": "2nd Semester",
       "prereqs": "EE 411, EE 411L, EE 412, EE 413, EE 413L, EE 414L, EE 415, EE 415L, EE EL2, EE 416, EE 416L",
       "coreqs": "None",
-      "pgo_pi": "PGO m-m.3 [E]; PGO m-m.3 [E]",
+      "required_coreqs": [],
+      "pgo_pi": "PGO m-m.3 [E]",
       "pgo_pi_mappings": [
-        {
-          "pgo": "PGO m",
-          "pgo_id": "m",
-          "pgo_keyword": "Specialized Global Competence",
-          "pgo_description": "Understand at least one specialized field of electrical engineering practice",
-          "pi": "m.3",
-          "pi_description": "Apply designed system to process to solve engineering problems.",
-          "ied": "E",
-          "ied_label": "Enabling",
-          "igas": "IGA4"
-        },
         {
           "pgo": "PGO m",
           "pgo_id": "m",

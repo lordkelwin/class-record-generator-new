@@ -16,8 +16,11 @@ the client-supplied blueprint, so it cannot be forged from the browser.
 import copy
 import hashlib
 import json
+import re
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import time_utils
 
 # --------------------------------------------------------------------------
 # Step configuration (order matters)
@@ -103,9 +106,12 @@ EDITABLE_STATUSES = {"draft", "returned"}
 # and may still be edited after the syllabus is locked.
 SECTION_LEVEL_META_FIELDS = {"section", "schedule", "room", "transmutation_base", "passing_percentage", "grading_mode"}
 
+# Metadata fields belonging to the Step 7 CLO Report / Course Assessment Plan (editable post-approval)
+CLO_REPORT_META_FIELDS = {"course_assessment_plan", "clo_report_data", "clo_report_synced_hash", "clo_report_notes"}
+
 
 def _now() -> str:
-    return datetime.now().isoformat(timespec="seconds")
+    return time_utils.now_iso()
 
 BOTTLENECK_SLA_DAYS = 3.0
 
@@ -123,9 +129,12 @@ def get_queue_age(doc: Dict[str, Any], now_dt: Optional[datetime] = None) -> Dic
             "last_reminder_sent_at": wf.get("last_reminder_sent_at"),
         }
 
-    now = now_dt or datetime.now()
+    now = time_utils.parse_manila_dt(now_dt) if now_dt is not None else time_utils.now_manila()
+    if now is None:
+        now = time_utils.now_manila()
     entered_str = wf.get("step_entered_at")
     if not entered_str:
+        sigs = wf.get("signatures") or []
         if status in REVISION_STATUSES:
             rev_req = wf.get("revision_request") or {}
             entered_str = rev_req.get("requested_at")
@@ -134,26 +143,25 @@ def get_queue_age(doc: Dict[str, Any], now_dt: Optional[datetime] = None) -> Dic
                     if h.get("action") in {"revision_requested", "revision_endorsed"}:
                         entered_str = h.get("at")
                         break
-        else:
-            sigs = wf.get("signatures") or []
-        if sigs:
-            entered_str = sigs[-1].get("signed_at")
-        elif wf.get("submitted_at"):
-            entered_str = wf.get("submitted_at")
-        elif (wf.get("revision_request") or {}).get("requested_at"):
-            entered_str = wf["revision_request"]["requested_at"]
-        elif wf.get("history"):
-            entered_str = wf["history"][-1].get("at")
-        else:
-            entered_str = doc.get("created_at")
+        if not entered_str:
+            if sigs:
+                entered_str = sigs[-1].get("signed_at")
+            elif wf.get("submitted_at"):
+                entered_str = wf.get("submitted_at")
+            elif (wf.get("revision_request") or {}).get("requested_at"):
+                entered_str = wf["revision_request"]["requested_at"]
+            elif wf.get("history"):
+                entered_str = wf["history"][-1].get("at")
+            else:
+                entered_str = doc.get("created_at")
 
     days = 0.0
     if entered_str:
         try:
-            clean_str = str(entered_str).replace("Z", "").split("+")[0]
-            entered_dt = datetime.fromisoformat(clean_str)
-            seconds = (now - entered_dt).total_seconds()
-            days = max(0.0, round(seconds / 86400.0, 1))
+            entered_dt = time_utils.parse_manila_dt(entered_str)
+            if entered_dt is not None:
+                seconds = (now - entered_dt).total_seconds()
+                days = max(0.0, round(seconds / 86400.0, 1))
         except Exception:
             days = 0.0
 
@@ -165,6 +173,115 @@ def get_queue_age(doc: Dict[str, Any], now_dt: Optional[datetime] = None) -> Dic
         "threshold_days": BOTTLENECK_SLA_DAYS,
         "last_reminder_sent_at": wf.get("last_reminder_sent_at"),
     }
+
+
+def _user_workflow_roles(user: Optional[Dict[str, Any]]) -> set:
+    """Merge workflow_roles list with user['role'] so direct role assignments are always honored."""
+    if not isinstance(user, dict):
+        return set()
+    roles = {str(r).strip().lower() for r in (user.get("workflow_roles") or []) if str(r).strip()}
+    primary_role = str(user.get("role") or "").strip().lower()
+    if primary_role:
+        roles.add(primary_role)
+    return roles
+
+
+_COLLEGE_ALIASES = {
+    "coe": "coe",
+    "ce": "coe",
+    "college of engineering": "coe",
+    "engineering": "coe",
+    "usep coe": "coe",
+    "usep college of engineering": "coe",
+    "college of engineering coe": "coe",
+    "cas": "cas",
+    "college of arts and sciences": "cas",
+    "arts and sciences": "cas",
+    "ced": "ced",
+    "college of education": "ced",
+    "education": "ced",
+    "cba": "cba",
+    "college of business administration": "cba",
+    "business administration": "cba",
+    "cic": "cic",
+    "college of information and computing": "cic",
+    "information and computing": "cic",
+    "ct": "ct",
+    "college of technology": "ct",
+    "technology": "ct",
+    "saec": "saec",
+    "school of applied economics": "saec",
+    "applied economics": "saec",
+    "*": "*",
+    "all": "*",
+    "all colleges": "*",
+}
+
+
+def normalize_college_name(college: Any) -> str:
+    """Normalizes common USeP college names and abbreviations to a canonical token."""
+    raw = re.sub(r"[^a-z0-9*]+", " ", str(college or "").strip().lower())
+    norm = re.sub(r"\s+", " ", raw).strip()
+    if not norm:
+        return ""
+    if norm in _COLLEGE_ALIASES:
+        return _COLLEGE_ALIASES[norm]
+    if "engineering" in norm:
+        return "coe"
+    return norm
+
+
+def _sync_doc_workflow_flags(doc: Dict[str, Any], wf: Dict[str, Any]) -> None:
+    """Synchronizes canonical approval & lock flags between doc['workflow'] and top-level doc."""
+    status = str(wf.get("status") or "draft").strip()
+    is_editable = status in EDITABLE_STATUSES
+    is_approved_status = (status == "approved")
+    is_active_pending = (not is_editable) and (not is_approved_status)
+    approval_stage = "approved" if is_approved_status else status
+
+    wf["status"] = status
+    wf["approval_stage"] = approval_stage
+    wf["status_label"] = status_label(status)
+    is_locked = not is_editable
+    is_app = is_approved_status or (
+        not is_editable and bool(wf.get("dean_approved") or doc.get("dean_approved"))
+    )
+    wf["is_locked"] = is_locked
+    wf["approved"] = is_approved_status
+    wf["dean_approved"] = bool(is_app)
+    wf["is_pending"] = is_active_pending
+    if is_approved_status:
+        wf["step_entered_at"] = None
+        if not wf.get("dean_approved_at"):
+            wf["dean_approved_at"] = wf.get("approved_at") or doc.get("dean_approved_at")
+        if not wf.get("approved_at"):
+            wf["approved_at"] = wf.get("dean_approved_at")
+        if not wf.get("dean_approved_by") and doc.get("dean_approved_by"):
+            wf["dean_approved_by"] = doc.get("dean_approved_by")
+    elif is_editable:
+        wf["dean_approved"] = False
+        wf["approved"] = False
+        wf["is_locked"] = False
+        wf["dean_approved_at"] = None
+        wf["dean_approved_by"] = None
+        wf["dean_approved_by_name"] = None
+        wf["is_pending"] = False
+
+    doc["workflow_status"] = status
+    doc["approval_stage"] = approval_stage
+    doc["is_locked"] = bool(wf["is_locked"])
+    doc["is_approved"] = bool(is_approved_status)
+    doc["dean_approved"] = bool(wf["dean_approved"])
+    doc["dean_approved_at"] = wf.get("dean_approved_at") or wf.get("approved_at")
+    doc["dean_approved_by"] = wf.get("dean_approved_by")
+    doc["resolved"] = bool(is_approved_status)
+    doc["is_pending"] = bool(is_active_pending)
+    if is_approved_status:
+        doc["status"] = "Approved"
+    elif status == "returned":
+        doc["status"] = "Returned"
+    elif status == "draft":
+        doc["status"] = "Draft"
 
 
 def get_reviewers_for_step(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -224,7 +341,7 @@ def get_reviewers_for_step(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
         for uname, u in users.items():
             if uname == owner:
                 continue
-            w_roles = u.get("workflow_roles") or []
+            w_roles = _user_workflow_roles(u)
             if "program_head" in w_roles:
                 u_progs = [p.strip().upper() for p in (u.get("program_codes") or [])]
                 if "*" in u_progs or prog in u_progs:
@@ -237,7 +354,7 @@ def get_reviewers_for_step(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
         for uname, u in users.items():
             if uname == owner:
                 continue
-            w_roles = u.get("workflow_roles") or []
+            w_roles = _user_workflow_roles(u)
             if "associate_dean" in w_roles:
                 reviewers.append(_clean_user(uname, u))
         return reviewers
@@ -252,7 +369,7 @@ def get_reviewers_for_step(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
         for uname, u in users.items():
             if uname == owner:
                 continue
-            w_roles = u.get("workflow_roles") or []
+            w_roles = _user_workflow_roles(u)
             if "qa_head" in w_roles:
                 reviewers.append(_clean_user(uname, u))
         return reviewers
@@ -263,7 +380,7 @@ def get_reviewers_for_step(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
         for uname, u in users.items():
             if uname == owner:
                 continue
-            w_roles = u.get("workflow_roles") or []
+            w_roles = _user_workflow_roles(u)
             if "dean" in w_roles:
                 reviewers.append(_clean_user(uname, u))
         return reviewers
@@ -287,6 +404,8 @@ def is_owner_program_head(owner_username: str) -> bool:
 def default_workflow() -> Dict[str, Any]:
     return {
         "status": "draft",
+        "approval_stage": "draft",
+        "status_label": STATUS_LABELS["draft"],
         "cycle": 1,
         "content_hash": None,
         "submitted_at": None,
@@ -296,6 +415,13 @@ def default_workflow() -> Dict[str, Any]:
         "assigned_committee_name": None,
         "submission_notes": None,
         "approved_at": None,
+        "approved": False,
+        "is_locked": False,
+        "is_pending": False,
+        "dean_approved": False,
+        "dean_approved_at": None,
+        "dean_approved_by": None,
+        "dean_approved_by_name": None,
         "signatures": [],  # current-cycle signatures [{step, role, username, full_name, title, decision, remarks, signed_at, signature_data, content_hash}]
         "checklist": {"responses": {}, "comments": {}, "overall_recommendation": "", "general_remarks": "",
                       "updated_by": None, "updated_at": None},
@@ -309,9 +435,16 @@ def get_workflow(doc: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(wf, dict):
         wf = default_workflow()
         doc["workflow"] = wf
+    had_is_pending = "is_pending" in wf
+    had_approval_stage = "approval_stage" in wf
     base = default_workflow()
     for k, v in base.items():
         wf.setdefault(k, copy.deepcopy(v))
+    cur_status = str(wf.get("status") or "draft").strip()
+    if not had_approval_stage:
+        wf["approval_stage"] = "approved" if cur_status == "approved" else cur_status
+    if not had_is_pending:
+        wf["is_pending"] = (cur_status not in EDITABLE_STATUSES and cur_status != "approved")
     return wf
 
 
@@ -363,7 +496,18 @@ def is_syllabus_locked(doc: Dict[str, Any]) -> bool:
 
 def is_approved(doc: Dict[str, Any]) -> bool:
     wf = get_workflow(doc)
-    return wf.get("status") == "approved" or (wf.get("status") in REVISION_STATUSES and wf.get("approved_at") is not None)
+    status = wf.get("status")
+    if status in EDITABLE_STATUSES:
+        return False
+    if status == "approved":
+        return True
+    if status in REVISION_STATUSES and (
+        wf.get("approved_at") is not None
+        or bool(wf.get("dean_approved"))
+        or bool(doc.get("dean_approved"))
+    ):
+        return True
+    return bool(wf.get("dean_approved") or doc.get("dean_approved"))
 
 
 # --------------------------------------------------------------------------
@@ -397,21 +541,35 @@ def enforce_locks(stored_doc: Dict[str, Any], incoming_bp: Dict[str, Any]) -> Di
         return incoming_bp
     merged = copy.deepcopy(incoming_bp)
 
+    incoming_meta = incoming_bp.get("metadata") if isinstance(incoming_bp.get("metadata"), dict) else {}
+    stored_meta = stored_bp.get("metadata") if isinstance(stored_bp.get("metadata"), dict) else {}
+
     if is_syllabus_locked(stored_doc):
         locked = syllabus_portion(stored_bp)
         new_meta = copy.deepcopy(locked["metadata"])
-        for k in SECTION_LEVEL_META_FIELDS:
-            if k in (incoming_bp.get("metadata") or {}):
-                new_meta[k] = incoming_bp["metadata"][k]
-            elif k in (stored_bp.get("metadata") or {}):
-                new_meta[k] = stored_bp["metadata"][k]
+        for k in (SECTION_LEVEL_META_FIELDS | CLO_REPORT_META_FIELDS):
+            if k in incoming_meta:
+                new_meta[k] = copy.deepcopy(incoming_meta[k])
+            elif k in stored_meta:
+                new_meta[k] = copy.deepcopy(stored_meta[k])
         merged["metadata"] = new_meta
         merged["course_outcomes"] = copy.deepcopy(locked["course_outcomes"])
         merged["rubrics"] = copy.deepcopy(locked["rubrics"])
         merged["terms"] = copy.deepcopy(locked["terms"])
 
+    # Preserve top-level blueprint["clo_report"] untouched across syllabus lock enforcement
+    if "clo_report" in incoming_bp and incoming_bp.get("clo_report") is not None:
+        merged["clo_report"] = copy.deepcopy(incoming_bp["clo_report"])
+    elif "clo_report" in stored_bp and stored_bp.get("clo_report") is not None:
+        merged["clo_report"] = copy.deepcopy(stored_bp["clo_report"])
+
+    # Server-authoritative CLO report workflow mirror cannot be forged/dropped by client payloads
+    if "_clo_report_workflow" in stored_bp:
+        merged["_clo_report_workflow"] = copy.deepcopy(stored_bp["_clo_report_workflow"])
+    else:
+        merged.pop("_clo_report_workflow", None)
+
     # Categories, student roster, and CQI plan remain editable
-    pass
     return merged
 
 
@@ -421,6 +579,11 @@ def enforce_locks(stored_doc: Dict[str, Any], incoming_bp: Dict[str, Any]) -> Di
 def user_can_act(user: Dict[str, Any], doc: Dict[str, Any], step: Optional[Dict[str, Any]] = None) -> bool:
     """Can this user act on the current step of this course's workflow?"""
     wf = get_workflow(doc)
+    status = wf.get("status")
+    if status == "approved" or status in EDITABLE_STATUSES:
+        return False
+    if (wf.get("dean_approved") or doc.get("dean_approved")) and status not in REVISION_STATUSES:
+        return False
     step = step or current_step(wf)
     if not step or not user:
         return False
@@ -431,8 +594,7 @@ def user_can_act(user: Dict[str, Any], doc: Dict[str, Any], step: Optional[Dict[
     if user.get("role") == "staff" or (user.get("is_staff") and not user.get("can_access_faculty_tools", True)):
         return False  # staff has oversight only and cannot sign review stages
 
-    status = wf.get("status")
-    user_roles = set(user.get("workflow_roles") or [])
+    user_roles = _user_workflow_roles(user)
 
     # Revision Request Steps
     if status == "revision_for_program_head":
@@ -472,13 +634,10 @@ def user_can_act(user: Dict[str, Any], doc: Dict[str, Any], step: Optional[Dict[
         assigned_comm = auth.LEGACY_USERNAME_ALIASES.get(wf.get("assigned_committee"), wf.get("assigned_committee"))
         return user_canonical == assigned_comm and user_canonical not in signed_chair
 
-    user_roles = set(user.get("workflow_roles") or [])
     if step.get("key") == "student_ack":
         if user.get("username") == doc.get("owner"):
             return True
-        if user.get("role") in {"admin", "dean", "associate_dean", "program_head", "qa_head"}:
-            return True
-        return bool(user_roles.intersection({"dean", "associate_dean", "program_head", "qa_head"}))
+        return bool(user_roles.intersection({"admin", "dean", "associate_dean", "program_head", "qa_head"}))
 
     step_role = step["role"]
     if step_role == "dean":
@@ -491,9 +650,17 @@ def user_can_act(user: Dict[str, Any], doc: Dict[str, Any], step: Optional[Dict[
 
 def in_scope(user: Dict[str, Any], doc: Dict[str, Any], step: Dict[str, Any]) -> bool:
     if step.get("scope") == "college":
-        user_college = (user.get("college") or "").strip().lower()
-        doc_college = (((doc.get("blueprint") or {}).get("metadata") or {}).get("college") or "").strip().lower()
-        return not user_college or not doc_college or user_college == doc_college
+        user_college = normalize_college_name(user.get("college"))
+        doc_college = normalize_college_name(
+            ((doc.get("blueprint") or {}).get("metadata") or {}).get("college") or doc.get("college")
+        )
+        return (
+            not user_college
+            or not doc_college
+            or user_college == "*"
+            or doc_college == "*"
+            or user_college == doc_college
+        )
     progs = [p.strip().upper() for p in (user.get("program_codes") or []) if p.strip()]
     if not progs or "*" in progs:
         return True
@@ -595,6 +762,7 @@ def submit(doc: Dict[str, Any], user: Dict[str, Any],
         wf["submitted_by_name"] = ", ".join(a.get("name") for a in authors)
         wf["signatures"] = []
         wf["approved_at"] = None
+        _sync_doc_workflow_flags(doc, wf)
         _log(wf, user["username"], "submitted",
              remarks=f"All {len(authors)} faculty author(s) confirmed submission: {wf['submitted_by_name']}.",
              step="faculty")
@@ -617,6 +785,7 @@ def withdraw(doc: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
         wf["is_awaiting_coauthors"] = False
         wf["author_submissions"] = {}
         wf["status"] = "draft"
+        _sync_doc_workflow_flags(doc, wf)
         _log(wf, user["username"], "withdrawn", remarks="Submission withdrawn during co-author confirmation.", step="faculty")
         return wf
 
@@ -625,6 +794,7 @@ def withdraw(doc: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
     wf["status"] = "draft"
     wf["is_awaiting_coauthors"] = False
     wf["author_submissions"] = {}
+    _sync_doc_workflow_flags(doc, wf)
     _log(wf, user["username"], "withdrawn", step="faculty")
     return wf
 
@@ -654,33 +824,248 @@ def save_checklist(doc: Dict[str, Any], user: Dict[str, Any], data: Dict[str, An
 
 
 
+def normalize_student_ack_id(sid: Any) -> str:
+    """Normalizes a student ID for consistent matching across rosters and acknowledgments."""
+    return re.sub(r"[\s\-_]+", "", str(sid or "").strip().lower())
+
+
+def normalize_student_ack_name(name: Any) -> str:
+    """Normalizes a student display name for fallback deduplication."""
+    s = re.sub(r"[^a-z0-9\s,]", " ", str(name or "").strip().lower())
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _student_name_variants(st: Dict[str, Any]) -> set:
+    """Returns normalized name variants ('last, first' and 'first last') for a student dict."""
+    variants = set()
+    raw_name = str(st.get("name") or "").strip()
+    last_n = str(st.get("last_name") or "").strip()
+    first_n = str(st.get("first_name") or "").strip()
+    for candidate in (
+        raw_name,
+        f"{last_n}, {first_n}".strip(", ") if (last_n or first_n) else "",
+        f"{first_n} {last_n}".strip() if (first_n or last_n) else "",
+        f"{last_n} {first_n}".strip() if (last_n or first_n) else "",
+    ):
+        norm = normalize_student_ack_name(candidate)
+        if norm:
+            variants.add(norm)
+    return variants
+
+
+def _collect_active_student_acknowledgments(doc: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], set, set]:
+    """
+    Merges acknowledgments from doc, workflow, and blueprint, excludes removed student IDs,
+    and deduplicates by normalized student_id with normalized student_name fallback.
+    """
+    if not isinstance(doc, dict):
+        return [], set(), set()
+
+    bp = doc.get("blueprint") or {}
+    wf = doc.get("workflow") or {}
+    removed_ids = {
+        normalize_student_ack_id(x)
+        for x in (bp.get("removed_student_ids") or [])
+        if normalize_student_ack_id(x)
+    }
+
+    raw_sources = []
+    for src in (
+        doc.get("student_acknowledgments"),
+        wf.get("student_acknowledgments") if isinstance(wf, dict) else None,
+        bp.get("student_acknowledgments") if isinstance(bp, dict) else None,
+    ):
+        if isinstance(src, list):
+            raw_sources.extend(src)
+
+    unique_acks: List[Dict[str, Any]] = []
+    seen_ids: set = set()
+    seen_names: set = set()
+
+    for ack in raw_sources:
+        if not isinstance(ack, dict):
+            continue
+        nid = normalize_student_ack_id(ack.get("student_id"))
+        raw_name = ack.get("student_name") or ack.get("name") or ""
+        nname = normalize_student_ack_name(raw_name)
+        if not nid and not nname:
+            continue
+        if nid and nid in removed_ids:
+            continue
+        if nid:
+            if nid in seen_ids:
+                continue
+            seen_ids.add(nid)
+            if nname:
+                seen_names.add(nname)
+        else:
+            if nname in seen_names:
+                continue
+            seen_names.add(nname)
+        unique_acks.append(ack)
+
+    return unique_acks, seen_ids, seen_names
+
+
 def get_student_acknowledgment_stats(doc: Dict[str, Any]) -> Dict[str, Any]:
     """
     Computes FM-USeP-MID-07 student acknowledgment metrics and 80% threshold status.
-    Under university policy, at least 80% of enrolled students must sign the
+    Under university policy, at least 80% of active enrolled students must sign the
     acknowledgment form before the syllabus can be endorsed to the Dean or approved.
     """
-    import math
+    if not isinstance(doc, dict):
+        return {
+            "total_students": 0,
+            "total_acknowledged": 0,
+            "percentage": 0.0,
+            "min_required": 0,
+            "meets_threshold": False,
+        }
+
     bp = doc.get("blueprint") or {}
     students = bp.get("students") or []
-    acks = doc.get("student_acknowledgments") or (doc.get("workflow") or {}).get("student_acknowledgments") or []
-    
-    total = len(students)
-    if total == 0:
-        total = len(acks)
-    
-    total_acks = len(acks)
-    pct = round((total_acks / total * 100.0), 1) if total > 0 else 0.0
-    min_required = max(1, math.ceil(total * 0.80)) if total > 0 else 0
-    meets_threshold = (total_acks >= min_required) if total > 0 else False
-    
+    removed_ids = {
+        normalize_student_ack_id(x)
+        for x in (bp.get("removed_student_ids") or [])
+        if normalize_student_ack_id(x)
+    }
+
+    active_students: List[Tuple[str, set]] = []
+    seen_roster_ids: set = set()
+    seen_roster_names: set = set()
+
+    for st in students:
+        if not isinstance(st, dict):
+            continue
+        nid = normalize_student_ack_id(st.get("student_id"))
+        if nid and nid in removed_ids:
+            continue
+        name_variants = _student_name_variants(st)
+        if nid:
+            if nid in seen_roster_ids:
+                continue
+            seen_roster_ids.add(nid)
+            seen_roster_names.update(name_variants)
+        elif name_variants:
+            if any(nv in seen_roster_names for nv in name_variants):
+                continue
+            seen_roster_names.update(name_variants)
+        else:
+            continue
+        active_students.append((nid, name_variants))
+
+    unique_acks, ack_ids, ack_names = _collect_active_student_acknowledgments(doc)
+
+    if active_students:
+        total = len(active_students)
+        total_acks = sum(
+            1
+            for nid, name_variants in active_students
+            if (nid and nid in ack_ids) or any(nv in ack_names for nv in name_variants)
+        )
+    else:
+        total = len(unique_acks)
+        total_acks = len(unique_acks)
+
+    min_required = max(1, (total * 80 + 99) // 100) if total > 0 else 0
+    percentage = round((total_acks / total * 100.0), 1) if total > 0 else 0.0
+    meets_threshold = (total_acks * 100 >= total * 80) if total > 0 else False
+
     return {
         "total_students": total,
         "total_acknowledged": total_acks,
-        "percentage": pct,
+        "percentage": percentage,
         "min_required": min_required,
         "meets_threshold": meets_threshold,
     }
+
+
+def _notify_dean_student_ack_threshold_met(doc: Dict[str, Any], stats: Dict[str, Any]) -> None:
+    """Safely dispatches a Dean approval notification when the 80% student ack gate is met."""
+    try:
+        import notification_service
+        reviewers = get_reviewers_for_step(doc)
+        if not reviewers:
+            return
+        wf = doc.get("workflow") or {}
+        step = current_step(wf)
+        step_label = (step or {}).get("label") or "Dean"
+        notification_service.notify_syllabus_forwarded(
+            doc,
+            step_label,
+            reviewers,
+            previous_signer={"full_name": "Student Acknowledgment (FM-USeP-MID-07)"},
+            remarks=(
+                f"80% Student Acknowledgment threshold reached "
+                f"({stats.get('total_acknowledged', 0)}/{stats.get('total_students', 0)} signed, "
+                f"{stats.get('percentage', 0.0)}%)."
+            ),
+        )
+    except Exception:
+        pass
+
+
+def sync_student_ack_threshold_transition(
+    doc: Dict[str, Any],
+    triggered_by: str = "system",
+    persist_fn: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    remarks: Optional[str] = None,
+    notify: bool = True,
+) -> Tuple[bool, Dict[str, Any]]:
+    """
+    Evaluates the >=80% FM-USeP-MID-07 threshold and transitions courses in
+    `for_student_acknowledgment` to `for_dean_approval`. Never regresses or modifies
+    courses in any other workflow state.
+    """
+    stats = get_student_acknowledgment_stats(doc)
+    if not isinstance(doc, dict):
+        return False, stats
+
+    wf = doc.get("workflow")
+    if not isinstance(wf, dict):
+        return False, stats
+
+    status = (wf.get("status") or "").strip().lower()
+    if status != "for_student_acknowledgment" or not stats.get("meets_threshold"):
+        return False, stats
+
+    now_ts = _now()
+    cur_cycle = wf.get("cycle", 1)
+    wf["status"] = "for_dean_approval"
+    wf["status_label"] = STATUS_LABELS["for_dean_approval"]
+    wf["step_entered_at"] = now_ts
+    wf["auto_endorsed_to_dean"] = True
+    _sync_doc_workflow_flags(doc, wf)
+
+    history = wf.setdefault("history", [])
+    already_logged = any(
+        isinstance(h, dict)
+        and h.get("action") == "student_ack_threshold_met"
+        and h.get("cycle", 1) == cur_cycle
+        for h in history
+    )
+    if not already_logged:
+        event_remarks = remarks or (
+            f"Student acknowledgment threshold reached "
+            f"({stats['total_acknowledged']}/{stats['total_students']} signed, {stats['percentage']}%). "
+            f"Automatically endorsed to Dean for approval."
+        )
+        history.append({
+            "action": "student_ack_threshold_met",
+            "step": "student_ack",
+            "at": now_ts,
+            "by": triggered_by or "system",
+            "remarks": event_remarks,
+            "cycle": cur_cycle,
+        })
+
+    if callable(persist_fn):
+        persist_fn(doc)
+
+    if notify:
+        _notify_dean_student_ack_threshold_met(doc, stats)
+
+    return True, stats
 
 def sign(doc: Dict[str, Any], user: Dict[str, Any], decision: str, remarks: str,
          required_item_ids: Optional[List[str]] = None,
@@ -698,7 +1083,9 @@ def sign(doc: Dict[str, Any], user: Dict[str, Any], decision: str, remarks: str,
         raise WorkflowError("Please upload or draw your e-signature first (My E-Signature).")
 
     bp = doc.get("blueprint") or {}
-    if compute_hash(bp) != wf.get("content_hash"):
+    if not wf.get("content_hash"):
+        wf["content_hash"] = compute_hash(bp)
+    elif compute_hash(bp) != wf.get("content_hash"):
         raise WorkflowError("The syllabus content changed after submission. It must be resubmitted.")
 
     if decision == "return":
@@ -709,6 +1096,7 @@ def sign(doc: Dict[str, Any], user: Dict[str, Any], decision: str, remarks: str,
         wf["signatures"] = []
         wf["author_submissions"] = {}
         wf["is_awaiting_coauthors"] = False
+        _sync_doc_workflow_flags(doc, wf)
         _log(wf, user["username"], "returned", remarks=remarks, step=step["key"])
         return wf
 
@@ -781,6 +1169,7 @@ def sign(doc: Dict[str, Any], user: Dict[str, Any], decision: str, remarks: str,
             wf["step_entered_at"] = _now()
         else:
             wf["status"] = "for_committee_review"
+        _sync_doc_workflow_flags(doc, wf)
         return wf
 
     # Handle Step 2: committee_chair endorsement
@@ -802,6 +1191,7 @@ def sign(doc: Dict[str, Any], user: Dict[str, Any], decision: str, remarks: str,
         _log(wf, user["username"], "signed", remarks=remarks, step="committee_chair")
         wf["status"] = "for_program_head"
         wf["step_entered_at"] = _now()
+        _sync_doc_workflow_flags(doc, wf)
         return wf
 
     # Steps 3-5: Program Head, QA Head, Dean
@@ -822,13 +1212,25 @@ def sign(doc: Dict[str, Any], user: Dict[str, Any], decision: str, remarks: str,
     _log(wf, user["username"], "signed", remarks=remarks, step=step["key"])
 
     idx = WORKFLOW_STEPS.index(step)
+    now_ts = _now()
     if idx + 1 < len(WORKFLOW_STEPS):
         wf["status"] = WORKFLOW_STEPS[idx + 1]["status"]
-        wf["step_entered_at"] = _now()
+        wf["step_entered_at"] = now_ts
+        _sync_doc_workflow_flags(doc, wf)
     else:
         wf["status"] = "approved"
-        wf["approved_at"] = _now()
+        wf["approval_stage"] = "approved"
+        wf["status_label"] = STATUS_LABELS["approved"]
+        wf["approved"] = True
+        wf["is_locked"] = True
+        wf["is_pending"] = False
+        wf["dean_approved"] = True
+        wf["dean_approved_at"] = now_ts
+        wf["dean_approved_by"] = user_canonical
+        wf["dean_approved_by_name"] = user.get("full_name") or user.get("username")
+        wf["approved_at"] = now_ts
         wf["step_entered_at"] = None
+        _sync_doc_workflow_flags(doc, wf)
         _log(wf, user["username"], "approved", step=step["key"])
         try:
             import courses_store
@@ -885,9 +1287,17 @@ def public_view(doc: Dict[str, Any]) -> Dict[str, Any]:
         "threshold_days": q_age["threshold_days"],
         "last_reminder_sent_at": q_age.get("last_reminder_sent_at"),
         "status": wf["status"],
+        "approval_stage": wf.get("approval_stage") or wf["status"],
         "status_label": status_lbl,
         "locked": wf["status"] not in EDITABLE_STATUSES,
+        "is_locked": wf["status"] not in EDITABLE_STATUSES,
+        "is_pending": bool(wf["is_pending"]) if "is_pending" in wf else (wf["status"] not in EDITABLE_STATUSES and wf["status"] != "approved"),
+        "resolved": wf["status"] == "approved",
         "approved": wf["status"] == "approved",
+        "dean_approved": bool(wf.get("dean_approved") or doc.get("dean_approved") or wf["status"] == "approved"),
+        "dean_approved_at": wf.get("dean_approved_at") or doc.get("dean_approved_at") or wf.get("approved_at"),
+        "dean_approved_by": wf.get("dean_approved_by") or doc.get("dean_approved_by"),
+        "dean_approved_by_name": wf.get("dean_approved_by_name"),
         "cycle": wf.get("cycle", 1),
         "current_step": step["key"] if step else None,
         "current_step_label": step["label"] if step else None,
@@ -905,7 +1315,7 @@ def public_view(doc: Dict[str, Any]) -> Dict[str, Any]:
         "history": wf.get("history", [])[-30:],
         "revision_reason": wf.get("revision_reason", ""),
         "student_ack_stats": get_student_acknowledgment_stats(doc),
-        "student_acknowledgments": doc.get("student_acknowledgments") or wf.get("student_acknowledgments") or (doc.get("blueprint") or {}).get("student_acknowledgments") or [],
+        "student_acknowledgments": _collect_active_student_acknowledgments(doc)[0],
         "revision_request": wf.get("revision_request"),
         "is_revision_pending": wf.get("status") in REVISION_STATUSES,
         "steps": [{"key": s["key"], "label": s["label"], "action_label": s["action_label"], "role": s["role"]} for s in WORKFLOW_STEPS],
@@ -943,6 +1353,7 @@ def request_revision(doc: Dict[str, Any], user: Dict[str, Any], reason: str = ""
         "endorsements": [],
         "status": "pending",
     }
+    _sync_doc_workflow_flags(doc, wf)
     _log(wf, user["username"], "revision_requested", remarks=reason.strip(), step="faculty")
     return wf
 
@@ -982,6 +1393,7 @@ def handle_revision_action(doc: Dict[str, Any], user: Dict[str, Any], action: st
         rev_req["rejected_at"] = now_ts
         rev_req["rejection_remarks"] = remarks.strip()
         wf["revision_request"] = rev_req
+        _sync_doc_workflow_flags(doc, wf)
         _log(wf, user["username"], "revision_rejected", remarks=remarks.strip(), step=status)
         return wf
 
@@ -1000,6 +1412,7 @@ def handle_revision_action(doc: Dict[str, Any], user: Dict[str, Any], action: st
         wf["revision_request"] = rev_req
         wf["status"] = "revision_for_dean"
         wf["step_entered_at"] = now_ts
+        _sync_doc_workflow_flags(doc, wf)
         _log(wf, user["username"], "revision_endorsed", remarks=(remarks or "").strip(), step=endorsement_step)
         return wf
 
@@ -1018,6 +1431,7 @@ def handle_revision_action(doc: Dict[str, Any], user: Dict[str, Any], action: st
         rev_req["approved_at"] = now_ts
         rev_req["approval_remarks"] = (remarks or "").strip()
         wf["revision_request"] = rev_req
+        _sync_doc_workflow_flags(doc, wf)
         _log(wf, user["username"], "revision_approved", remarks=(remarks or "").strip(), step="dean")
         return wf
 

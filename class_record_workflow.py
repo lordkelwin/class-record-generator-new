@@ -18,9 +18,9 @@ Signatory Sequences:
 Once finalized or in sign-off, grades and student scores are locked and cannot be edited.
 """
 
-from datetime import datetime
 from typing import Dict, Any, List, Optional
 import auth
+import time_utils
 
 EDITABLE_CR_STATUSES = {"draft", "returned"}
 LOCKED_CR_STATUSES = {"for_program_head", "for_associate_dean", "for_qa_countersign", "for_dean_approval", "finalized"}
@@ -39,7 +39,7 @@ class ClassRecordWorkflowError(Exception):
     pass
 
 def _now() -> str:
-    return datetime.now().isoformat(timespec="seconds")
+    return time_utils.now_iso()
 
 def is_owner_program_head(owner_username: str) -> bool:
     """Check if the owner of the course holds the Program Head role."""

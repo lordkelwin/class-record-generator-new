@@ -6,8 +6,9 @@ from the updated 'FACULTY PROGRAM LIST - 1ST  SEM S.Y. 26-27.docx.pdf'.
 import os
 import json
 import base64
-from datetime import datetime
 from werkzeug.security import generate_password_hash
+
+import time_utils
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 USERS_FILE = os.path.join(BASE_DIR, "data", "users.json")
@@ -161,7 +162,7 @@ def sync_users_json():
         users = {}
 
     default_pw_hash = generate_password_hash("password123")
-    now_ts = datetime.now().isoformat(timespec="seconds")
+    now_ts = time_utils.now_iso()
 
     # Update faculty_tano
     if "faculty_tano" in users:

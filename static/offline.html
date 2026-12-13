@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#7f1d1d" />
+  <title>Offline | USeP CoE OBE Studio</title>
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/coe_favicon.png" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      color: #0f172a;
+      background: linear-gradient(145deg, #5f1212 0%, #7f1d1d 42%, #0f172a 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
+    }
+    .offline-card {
+      position: relative;
+      width: 100%;
+      max-width: 460px;
+      background: rgba(255, 255, 255, 0.98);
+      border-radius: 18px;
+      padding: 36px 28px 30px;
+      text-align: center;
+      box-shadow: 0 24px 48px -12px rgba(2, 6, 23, 0.45);
+      overflow: hidden;
+    }
+    .offline-card::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 5px;
+      background: linear-gradient(90deg, #7f1d1d 0%, #f59e0b 50%, #1e3a8a 100%);
+    }
+    .seal-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 84px;
+      height: 84px;
+      border-radius: 20px;
+      background: #ffffff;
+      border: 1px solid #fde68a;
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+      margin-bottom: 16px;
+      padding: 10px;
+    }
+    .seal-badge img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+    }
+    .eyebrow {
+      font-size: 0.72rem;
+      font-weight: 800;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: #b45309;
+      margin-bottom: 6px;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: 1.35rem;
+      line-height: 1.25;
+      color: #7f1d1d;
+    }
+    p {
+      margin: 0 0 18px;
+      font-size: 0.93rem;
+      line-height: 1.55;
+      color: #475569;
+    }
+    .notice-box {
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      border-left: 4px solid #7f1d1d;
+      border-radius: 10px;
+      padding: 12px 14px;
+      text-align: left;
+      font-size: 0.84rem;
+      line-height: 1.5;
+      color: #334155;
+      margin-bottom: 22px;
+    }
+    .btn-retry {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      width: 100%;
+      padding: 12px 18px;
+      border: 1px solid #5f1212;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #7f1d1d 0%, #991b1b 100%);
+      color: #ffffff;
+      font-size: 0.95rem;
+      font-weight: 700;
+      font-family: inherit;
+      cursor: pointer;
+      box-shadow: 0 4px 12px rgba(127, 29, 29, 0.25);
+      transition: transform 120ms ease, box-shadow 120ms ease;
+    }
+    .btn-retry:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 6px 16px rgba(127, 29, 29, 0.32);
+    }
+    .btn-retry:active {
+      transform: scale(0.985);
+    }
+    .footer-note {
+      margin-top: 18px;
+      font-size: 0.74rem;
+      color: #64748b;
+    }
+  </style>
+</head>
+<body>
+  <main class="offline-card" role="main">
+    <div class="seal-badge">
+      <img src="/static/coe_favicon.png" alt="USeP College of Engineering Emblem" />
+    </div>
+    <div class="eyebrow">University of Southeastern Philippines &middot; CoE</div>
+    <h1>You Are Currently Offline</h1>
+    <p>
+      USeP CoE OBE Faculty &amp; Student Studio cannot reach the server right now.
+    </p>
+    <div class="notice-box">
+      <strong>Live Connection Required:</strong> Signing in, verifying your session, and saving or loading class records, syllabi, and assessment data require an active internet connection.
+    </div>
+    <button type="button" class="btn-retry" onclick="window.location.reload()">
+      Retry Connection
+    </button>
+    <div class="footer-note">
+      USeP College of Engineering &middot; OBE Studio
+    </div>
+  </main>
+</body>
+</html>

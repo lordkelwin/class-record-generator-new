@@ -18,6 +18,8 @@ import logging
 import threading
 from typing import Dict, List, Any, Optional
 
+import time_utils
+
 logger = logging.getLogger(__name__)
 _ACCDB_LOCK = threading.RLock()
 
@@ -504,7 +506,9 @@ def parse_pgo_pi_string(pgo_pi_str: str) -> List[Dict[str, Any]]:
                 pgo_raw = pi_raw.split(".")[0]
             if not pi_raw and pgo_raw:
                 pi_raw = f"{pgo_raw}.1"
-            elif pi_raw and not "." in pi_raw and not pi_raw.isdigit():
+            elif pi_raw and pi_raw.isdigit() and pgo_raw and pgo_raw.isdigit():
+                pi_raw = f"{pgo_raw}.{pi_raw}"
+            elif pi_raw and "." not in pi_raw and not pi_raw.isdigit():
                 m_sub = re.match(r"([a-zA-Z]+)(\d+)", pi_raw)
                 if m_sub:
                     pi_raw = f"{m_sub.group(1)}.{m_sub.group(2)}"
@@ -583,6 +587,7 @@ def query_accdb_bsee_courses(force_refresh: bool = False) -> List[Dict[str, Any]
             cur.execute("SELECT [Course Code], [Prereq Code], [Coreq Code] FROM [Prereq_Coreq]")
             course_prereqs: Dict[str, List[str]] = {}
             course_coreqs: Dict[str, List[str]] = {}
+            course_required_coreqs: Dict[str, List[str]] = {}
             for code, prereq, coreq in cur.fetchall():
                 c_code = (code or "").strip()
                 p_code = (prereq or "").strip()
@@ -595,8 +600,13 @@ def query_accdb_bsee_courses(force_refresh: bool = False) -> List[Dict[str, Any]
 
                 if c_code not in course_coreqs:
                     course_coreqs[c_code] = []
-                if co_code and co_code.lower() != "none" and co_code not in course_coreqs[c_code]:
-                    course_coreqs[c_code].append(co_code)
+                if c_code not in course_required_coreqs:
+                    course_required_coreqs[c_code] = []
+                if co_code and co_code.lower() != "none":
+                    if co_code not in course_required_coreqs[c_code]:
+                        course_required_coreqs[c_code].append(co_code)
+                    if co_code not in course_coreqs[c_code]:
+                        course_coreqs[c_code].append(co_code)
                     if co_code not in course_coreqs:
                         course_coreqs[co_code] = []
                     if c_code not in course_coreqs[co_code]:
@@ -665,12 +675,19 @@ def query_accdb_bsee_courses(force_refresh: bool = False) -> List[Dict[str, Any]
                     "igas": igas_str
                 }
                 norm_code = re.sub(r"\s+", " ", c_code).strip().upper()
-                if norm_code not in course_pi_map:
-                    course_pi_map[norm_code] = []
-                course_pi_map[norm_code].append(item)
-                if c_code not in course_pi_map:
-                    course_pi_map[c_code] = []
-                course_pi_map[c_code].append(item)
+                norm_list = course_pi_map.setdefault(norm_code, [])
+                if not any(
+                    x.get("pgo_id") == item["pgo_id"] and x.get("pi") == item["pi"] and x.get("ied") == item["ied"]
+                    for x in norm_list
+                ):
+                    norm_list.append(item)
+                if c_code and c_code != norm_code:
+                    raw_list = course_pi_map.setdefault(c_code, [])
+                    if not any(
+                        x.get("pgo_id") == item["pgo_id"] and x.get("pi") == item["pi"] and x.get("ied") == item["ied"]
+                        for x in raw_list
+                    ):
+                        raw_list.append(item)
 
             # 5. Courses_EE Master Table
             cur.execute("""
@@ -714,9 +731,10 @@ def query_accdb_bsee_courses(force_refresh: bool = False) -> List[Dict[str, Any]
 
                 co_list = course_coreqs.get(c_code, []) or course_coreqs.get(norm_code, [])
                 coreq_str = ", ".join(co_list) if co_list else "None"
+                req_co_list = course_required_coreqs.get(c_code, []) or course_required_coreqs.get(norm_code, [])
 
                 pi_mappings = course_pi_map.get(norm_code, []) or course_pi_map.get(c_code, [])
-                pgo_pi_summary = "; ".join([f"{m['pgo']}-{m['pi']} [{m['ied']}]" for m in pi_mappings[:3]]) if pi_mappings else ""
+                pgo_pi_summary = "; ".join([f"{m['pgo']}-{m['pi']} [{m['ied']}]" for m in pi_mappings]) if pi_mappings else ""
 
                 fb = fallback_lookup.get(norm_code, {}) or fallback_lookup.get(c_code, {})
                 # If accdb has no PI mapping for this course, fallback to existing mapping
@@ -743,6 +761,7 @@ def query_accdb_bsee_courses(force_refresh: bool = False) -> List[Dict[str, Any]
                     "semester": sem_map.get(sem, f"Semester {sem}"),
                     "prereqs": prereq_str,
                     "coreqs": coreq_str,
+                    "required_coreqs": list(req_co_list),
                     "pgo_pi": final_pgo_pi,
                     "pgo_pi_mappings": final_pgo_pi_mappings,
                     "topics": topics,
@@ -840,7 +859,7 @@ def export_accdb_cloud_bundle(output_path: Optional[str] = None) -> Dict[str, An
     courses = query_accdb_bsee_courses(force_refresh=True)
     bundle = {
         "source": "PGO-PI-IGA.accdb",
-        "exported_at": __import__("datetime").datetime.now().isoformat(timespec="seconds"),
+        "exported_at": time_utils.now_iso(),
         "pgo_count": len(tree),
         "courses_count": len(courses),
         "pgo_pi_tree": tree,

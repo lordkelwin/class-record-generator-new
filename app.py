@@ -1,7 +1,10 @@
 import config
 import copy
+import time_utils
 import syllabus_workflow
 import class_record_workflow
+import clo_report_workflow
+import clo_narrative_engine
 import oversight_report_generator
 
 from syllabus_evaluation_form import (
@@ -12,18 +15,16 @@ from syllabus_evaluation_form import (
 
 )
 
+import csv
 import io
-
+import math
 import os
 import secrets
-
 import re
-
 import tempfile
-
 import uuid
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import pandas as pd
 
@@ -56,6 +57,7 @@ import auth
 from auth import install_auth, current_user
 
 import courses_store
+import user_notifications
 
 # Authoritative BSEE curriculum sync directly from PGO-PI-IGA.accdb via SQL
 try:
@@ -93,9 +95,39 @@ def healthz():
         "project_id": getattr(config, "FIREBASE_PROJECT_ID", ""),
     }), 200
 
+@app.route("/manifest.json", methods=["GET"])
+def pwa_manifest():
+    resp = make_response(send_file(
+        os.path.join(app.root_path, "static", "manifest.json"),
+        mimetype="application/manifest+json",
+    ))
+    resp.headers["Content-Type"] = "application/manifest+json; charset=utf-8"
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+@app.route("/sw.js", methods=["GET"])
+def pwa_service_worker():
+    resp = make_response(send_file(
+        os.path.join(app.root_path, "static", "sw.js"),
+        mimetype="application/javascript",
+    ))
+    resp.headers["Content-Type"] = "application/javascript; charset=utf-8"
+    resp.headers["Service-Worker-Allowed"] = "/"
+    resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    return resp
+
+@app.route("/offline.html", methods=["GET"])
+def pwa_offline_page():
+    resp = make_response(send_file(
+        os.path.join(app.root_path, "static", "offline.html"),
+        mimetype="text/html",
+    ))
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
 @app.after_request
 def add_cache_control_headers(response):
-    if not request.path.startswith(("/static/", "/fonts/")):
+    if not request.path.startswith(("/static/", "/fonts/")) and request.path not in ("/manifest.json", "/sw.js", "/offline.html"):
         response.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
@@ -108,8 +140,8 @@ def add_cache_control_headers(response):
     if origin:
         response.headers["Access-Control-Allow-Origin"] = origin
         response.headers["Access-Control-Allow-Credentials"] = "true"
-        response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Requested-With, X-CSRF-Token, _csrf"
-        response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+        response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Requested-With, X-CSRF-Token, _csrf, X-Idle-Ignore"
+        response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
     return response
 
 from functools import wraps
@@ -570,67 +602,39 @@ def api_import_roster():
 
         if ext == ".csv":
 
-            df = pd.read_csv(f)
+            try:
+                df = pd.read_csv(f, dtype=str)
+            except UnicodeDecodeError:
+                f.seek(0)
+                df = pd.read_csv(f, dtype=str, encoding="latin1")
 
         elif ext in (".xlsx", ".xls"):
 
-            df = pd.read_excel(f)
+            df = pd.read_excel(f, dtype=str)
 
         else:
 
-            return jsonify({"error": "Unsupported file type. Upload a .csv or .xlsx student roster."}), 400
-
-
-
-
-
-
-
-        df.columns = [str(c).strip().lower() for c in df.columns]
+            return jsonify({"error": "Unsupported file type. Upload a .csv, .xlsx, or .xls student roster."}), 400
 
         students = []
 
-        for idx, row in df.iterrows():
+        for row_item in _parse_roster_dataframe(df, default_section="BSEE-3"):
 
-            sid = str(row.get("student_id", row.get("id", row.get("student no", f"2026-{1001 + idx}")))).strip()
-
-            last = str(row.get("last_name", row.get("lastname", row.get("surname", "")))).strip()
-
-            first = str(row.get("first_name", row.get("firstname", row.get("given name", "")))).strip()
-
-            if not last and "name" in df.columns:
-
-                full = str(row.get("name", "")).strip()
-
-                if "," in full:
-
-                    parts = full.split(",", 1)
-
-                    last, first = parts[0].strip(), parts[1].strip()
-
-                else:
-
-                    parts = full.split()
-
-                    last = parts[-1] if parts else ""
-
-                    first = " ".join(parts[:-1]) if len(parts) > 1 else full
-
-            prog = str(row.get("program_year", row.get("section", row.get("program", "BSEE-3")))).strip()
-
-            if last or first:
+            if row_item.get("last_name") or row_item.get("first_name"):
 
                 students.append(
 
                     StudentRecord(
 
-                        student_id=sid,
+                        student_id=row_item["student_id"],
 
-                        last_name=last,
+                        last_name=row_item["last_name"],
 
-                        first_name=first,
+                        first_name=row_item["first_name"],
 
-                        program_year=prog,
+                        middle_initial=row_item.get("middle_name", ""),
+
+                        program_year=row_item.get("program_year") or "BSEE-3",
 
                         scores={},
 
@@ -1031,13 +1035,16 @@ def api_get_course(course_id):
     wf_view["can_request_revision"] = is_author and (wf_view["status"] == "approved")
 
     cr_view = class_record_workflow.public_cr_view(doc, user)
+    clo_wf_view = clo_report_workflow.public_clo_report_workflow_view(doc, user)
 
     return jsonify({
         "course": doc,
         "blueprint": bp_dict,
         "workflow": wf_view,
         "class_record_workflow": cr_view,
+        "clo_report_workflow": clo_wf_view,
         "transmutation": build_transmutation_table(passing_pct),
+        "revision_ts": doc.get("updated_at") or "",
     })
 
 
@@ -1204,6 +1211,23 @@ def api_create_course():
 
 
 
+def _user_can_edit_course(user: Optional[Dict[str, Any]], doc: Dict[str, Any]) -> bool:
+    """Checks course ownership/co-author/admin authorization."""
+    if not user:
+        return False
+    if not user.get("can_access_faculty_tools", True):
+        return False
+    if user.get("role") == "admin":
+        return True
+    uname = (user.get("username") or "").strip().lower()
+    owner = (doc.get("owner") or "").strip().lower()
+    if not owner or owner == "default" or uname == owner:
+        return True
+    authors = courses_store.get_doc_authors(doc)
+    author_unames = {(a.get("username") or "").strip().lower() for a in authors}
+    return uname in author_unames
+
+
 @app.route("/api/courses/<course_id>", methods=["PUT", "POST"])
 
 @faculty_tools_required
@@ -1215,7 +1239,7 @@ def api_update_course(course_id):
 
     data = request.get_json(silent=True) or {}
 
-    existing_doc = courses_store.find_course(course_id)
+    existing_doc = courses_store._find_course_raw(course_id)
     if existing_doc:
         step_target = request.args.get("target_step") or request.args.get("step") or data.get("target_step")
         if step_target and str(step_target) in ["2", "3", "4", "5", "6", "7", "8", "gantt", "tos"]:
@@ -1226,6 +1250,10 @@ def api_update_course(course_id):
                 if err:
                     return err
 
+    # Never allow client-supplied PUT payload to overwrite or revert workflow/lock state
+    for _protected_key in ("workflow", "workflow_status", "approval_stage", "is_pending", "is_approved", "is_locked", "dean_approved", "dean_approved_at", "dean_approved_by", "resolved", "status", "clo_report_workflow"):
+        data.pop(_protected_key, None)
+
     updated = courses_store.save_course(username, course_id, data)
 
     return jsonify({
@@ -1235,6 +1263,84 @@ def api_update_course(course_id):
         "message": f"Subject '{updated.get('course_code')} ({updated.get('section')})' saved."
 
     })
+
+
+@app.route("/api/courses/<course_id>/delta", methods=["PATCH"])
+@faculty_tools_required
+def api_patch_course_delta(course_id):
+    """Surgical delta save endpoint for fast low-latency score & subfield updates."""
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    username = user["username"]
+
+    data = request.get_json(silent=True) or {}
+    existing_doc = courses_store._find_course_raw(course_id)
+    if not existing_doc:
+        return jsonify({"error": f"Course '{course_id}' not found."}), 404
+
+    if not _user_can_edit_course(user, existing_doc):
+        return jsonify({"error": "Forbidden: you do not own or co-author this course."}), 403
+
+    step_target = request.args.get("target_step") or request.args.get("step") or data.get("target_step")
+    if step_target and str(step_target) in ["2", "3", "4", "5", "6", "7", "8", "gantt", "tos"]:
+        is_roster_or_step1 = bool(data.get("is_roster_update") or data.get("is_student_update"))
+        if not is_roster_or_step1:
+            target_val = int(step_target) if str(step_target).isdigit() else str(step_target)
+            err = check_syllabus_approved_for_step(existing_doc, target_val)
+            if err:
+                return err
+
+    # Strip server-authoritative workflow/approval keys
+    clean_delta = dict(data)
+    for _protected_key in (
+        "workflow", "approval_workflow", "workflow_status", "approval_stage",
+        "is_pending", "is_approved", "is_locked", "locked",
+        "dean_approved", "dean_approved_at", "dean_approved_by",
+        "resolved", "status", "class_record_workflow", "clo_report_workflow",
+    ):
+        clean_delta.pop(_protected_key, None)
+
+    updated, err_msg = courses_store.patch_course_delta(course_id, clean_delta, actor=username)
+    if err_msg or not updated:
+        code = 403 if err_msg and "locked" in err_msg.lower() else 400
+        return jsonify({"error": err_msg or "Delta update failed."}), code
+
+    lightweight_raw = request.args.get("lightweight")
+    if lightweight_raw is None:
+        lightweight_raw = data.get("lightweight", False)
+    lightweight = str(lightweight_raw).strip().lower() in ("1", "true", "yes") if not isinstance(lightweight_raw, bool) else lightweight_raw
+
+    bp_out = updated.get("blueprint") or {}
+    wf_out = updated.get("workflow") or {}
+    cr_wf_out = updated.get("class_record_workflow") or {}
+    saved_at = updated.get("updated_at")
+    resp: Dict[str, Any] = {
+        "status": "ok",
+        "success": True,
+        "course_id": updated.get("id") or course_id,
+        "saved_at": saved_at,
+        "revision_ts": saved_at,
+        "class_record_summary": {
+            "student_count": len(bp_out.get("students") or []),
+            "workflow_status": wf_out.get("status", "draft"),
+            "class_record_status": cr_wf_out.get("status", "draft"),
+            "is_locked": bool(wf_out.get("is_locked") or updated.get("is_locked")),
+        },
+    }
+    if not lightweight:
+        resp["course"] = {
+            "id": updated.get("id") or course_id,
+            "course_code": updated.get("course_code"),
+            "course_title": updated.get("course_title"),
+            "section": updated.get("section"),
+            "semester_ay": updated.get("semester_ay"),
+            "updated_at": saved_at,
+            "workflow_status": updated.get("workflow_status"),
+            "is_locked": updated.get("is_locked"),
+            "dean_approved": updated.get("dean_approved"),
+        }
+    return jsonify(resp)
 
 
 
@@ -1457,10 +1563,10 @@ def is_authorized_oversight_user(user):
     if not user:
         return False
     role = (user.get("role") or "").strip().lower()
-    if role in ("admin", "staff"):
+    oversight_roles = {"dean", "associate_dean", "program_head", "qa_head", "staff"}
+    if role in ("admin", "staff") or role in oversight_roles:
         return True
     w_roles = set(str(r).strip().lower() for r in (user.get("workflow_roles") or []))
-    oversight_roles = {"dean", "associate_dean", "program_head", "qa_head", "staff"}
     return bool(w_roles.intersection(oversight_roles))
 
 
@@ -1479,7 +1585,9 @@ def api_get_workflow_requests():
     institutional_requests = []
     institutional_class_records = []
 
-    w_roles = user.get("workflow_roles") or []
+    w_roles = {str(r).strip().lower() for r in (user.get("workflow_roles") or []) if str(r).strip()}
+    if user.get("role"):
+        w_roles.add(str(user.get("role")).strip().lower())
     is_admin = (user.get("role") == "admin")
     is_staff = (user.get("role") == "staff" or "staff" in w_roles)
     can_view_institutional = is_authorized_oversight_user(user)
@@ -1494,8 +1602,31 @@ def api_get_workflow_requests():
         is_coauthor = (not is_owner) and (user["username"].lower() in author_unames)
         is_author = is_owner or is_coauthor
 
+        raw_wf = (doc_raw.get("workflow") or {}) if isinstance(doc_raw, dict) else {}
+        wf_status = str(wf.get("status") or raw_wf.get("status") or "").strip().lower()
+        approval_stage = str(
+            wf.get("approval_stage")
+            or raw_wf.get("approval_stage")
+            or (doc_raw.get("approval_stage") if isinstance(doc_raw, dict) else "")
+            or wf_status
+        ).strip().lower()
+        in_active_revision = wf_status in syllabus_workflow.REVISION_STATUSES
+        is_explicitly_not_pending = (
+            (wf.get("is_pending") is False)
+            or (raw_wf.get("is_pending") is False)
+            or (isinstance(doc_raw, dict) and doc_raw.get("is_pending") is False)
+        )
+        is_syl_approved_or_resolved = (
+            wf_status == "approved"
+            or approval_stage == "approved"
+            or wf.get("dean_approved") is True
+            or raw_wf.get("dean_approved") is True
+            or (isinstance(doc_raw, dict) and (doc_raw.get("dean_approved") is True or doc_raw.get("resolved") is True))
+            or (is_explicitly_not_pending and not in_active_revision)
+        )
+
         can_act = False
-        if doc_raw and (is_admin or not is_owner):
+        if doc_raw and (not is_syl_approved_or_resolved or in_active_revision) and (is_admin or not is_owner):
             can_act = syllabus_workflow.user_can_act(user, doc_raw)
         c["user_can_act"] = can_act
 
@@ -1518,7 +1649,7 @@ def api_get_workflow_requests():
             "for_qa_countersign", "for_student_acknowledgment", "for_dean_approval",
             "revision_for_program_head", "revision_for_associate_dean", "revision_for_dean"
         }
-        if can_act and wf.get("status") in ACTIVE_SYL_REVIEW_STATUSES:
+        if can_act and (not is_syl_approved_or_resolved or in_active_revision) and wf_status in ACTIVE_SYL_REVIEW_STATUSES:
             pending_action_for_me.append(c)
         elif doc_raw and wf.get("is_awaiting_coauthors") and is_author:
             user_has_sub = user["username"] in (wf.get("author_submissions") or {})
@@ -1656,6 +1787,8 @@ def api_submit_syllabus(course_id):
 
         import notification_service
         pub_wf = syllabus_workflow.public_view(doc)
+        ccode = str(doc.get("course_code") or (doc.get("blueprint") or {}).get("metadata", {}).get("course_code") or "Course")
+        submitter_name = user.get("full_name") or user.get("username") or "Faculty"
         if wf.get("is_awaiting_coauthors"):
             pending_authors = pub_wf.get("pending_authors") or []
             notification_service.notify_coauthor_submission_needed(
@@ -1663,12 +1796,35 @@ def api_submit_syllabus(course_id):
                 submitter_user=user,
                 pending_authors=pending_authors
             )
+            user_notifications.notify_users(
+                pending_authors,
+                event_type="coauthor_submission_needed",
+                title=f"Co-Author Submission Needed: {ccode}",
+                message=f"{submitter_name} initiated syllabus submission for {ccode}. Your confirmation is needed.",
+                target_ribbon="syllabus",
+                target_tab="tab-syllabus",
+                actor_username=user.get("username") or "",
+                actor_name=submitter_name,
+                doc=doc,
+            )
             msg = f"Your individual submission has been recorded. Awaiting confirmation from {len(pending_authors)} remaining co-author(s): {', '.join(a['name'] for a in pending_authors)}."
         else:
             notification_service.notify_syllabus_submitted(
                 doc,
                 submitter_user=user,
                 committee_members=wf.get("committee_members") or []
+            )
+            next_reviewers = syllabus_workflow.get_reviewers_for_step(doc) or (wf.get("committee_members") or [])
+            user_notifications.notify_users(
+                next_reviewers,
+                event_type="syllabus_submitted",
+                title=f"Syllabus Review Requested: {ccode}",
+                message=f"{submitter_name} submitted {ccode} for review ({wf.get('status_label') or 'Committee Review'}).",
+                target_ribbon="approvals",
+                target_tab="tab-approvals",
+                actor_username=user.get("username") or "",
+                actor_name=submitter_name,
+                doc=doc,
             )
             comm_name = wf.get("assigned_committee_name") or "the Review Committee"
             authors_count = len(pub_wf.get("authors") or [])
@@ -1687,6 +1843,10 @@ def api_submit_syllabus(course_id):
     except syllabus_workflow.WorkflowError as e:
 
         return jsonify({"error": str(e)}), 400
+
+    except Exception as e:
+
+        return jsonify({"error": f"Failed to persist workflow decision: {e}"}), 500
 
 
 
@@ -1730,6 +1890,10 @@ def api_withdraw_syllabus(course_id):
     except syllabus_workflow.WorkflowError as e:
 
         return jsonify({"error": str(e)}), 400
+
+    except Exception as e:
+
+        return jsonify({"error": f"Failed to persist workflow decision: {e}"}), 500
 
 
 
@@ -1821,6 +1985,10 @@ def api_save_evaluation_form(course_id):
 
         return jsonify({"error": str(e)}), 400
 
+    except Exception as e:
+
+        return jsonify({"error": f"Failed to persist workflow decision: {e}"}), 500
+
 
 
 
@@ -1871,12 +2039,22 @@ def api_sign_workflow_step(course_id):
 
     overall_rec = (data.get("overall_recommendation") or "").strip()
 
-    # If syllabus is already at for_dean_approval and faculty author/owner is endorsing
+    # If syllabus already auto-transitioned to for_dean_approval and non-dean faculty author is endorsing student_ack
     wf_curr = syllabus_workflow.get_workflow(doc)
     if wf_curr.get("status") == "for_dean_approval" and decision == "approve":
         curr_s = syllabus_workflow.current_step(wf_curr)
-        if curr_s and not syllabus_workflow.user_can_act(user, doc, curr_s):
-            if user.get("username") == doc.get("owner") or "faculty" in (user.get("workflow_roles") or []):
+        u_role = str(user.get("role") or "").strip().lower()
+        u_wroles = {str(r).strip().lower() for r in (user.get("workflow_roles") or [])}
+        is_dean_or_admin = (u_role in {"dean", "associate_dean", "admin"}) or bool(
+            u_wroles.intersection({"dean", "associate_dean", "admin"})
+        )
+        step_hint = str(data.get("step") or data.get("step_key") or "").strip().lower()
+        authors = courses_store.get_doc_authors(doc)
+        author_unames = {(a.get("username") or "").strip().lower() for a in authors}
+        u_lower = str(user.get("username") or "").strip().lower()
+        is_owner_or_author = (u_lower == str(doc.get("owner") or "").strip().lower()) or (u_lower in author_unames)
+        if curr_s and not is_dean_or_admin and not syllabus_workflow.user_can_act(user, doc, curr_s):
+            if is_owner_or_author and step_hint in ("", "student_ack"):
                 return jsonify({
                     "success": True,
                     "message": "Student acknowledgment criteria met. Syllabus has been endorsed to College Dean for approval.",
@@ -1892,23 +2070,120 @@ def api_sign_workflow_step(course_id):
         import notification_service
         status = wf.get("status")
         step_label = (syllabus_workflow.current_step(wf) or {}).get("label") or "Next Step"
+        ccode = str(doc.get("course_code") or (doc.get("blueprint") or {}).get("metadata", {}).get("course_code") or "Course")
+        signer_uname = user.get("username") or ""
+        signer_name = user.get("full_name") or signer_uname or "Reviewer"
+        authors = user_notifications.resolve_course_author_usernames(doc)
 
         if decision == "return":
             action_msg = "Syllabus returned for revision."
             notification_service.notify_syllabus_decision(doc, "return", user, remarks=remarks)
+            user_notifications.notify_users(
+                authors,
+                event_type="syllabus_returned",
+                title=f"Syllabus Returned: {ccode}",
+                message=f"{signer_name} returned {ccode} for revision. Remarks: {remarks or 'See review notes.'}",
+                target_ribbon="syllabus",
+                target_tab="tab-syllabus",
+                actor_username=signer_uname,
+                actor_name=signer_name,
+                doc=doc,
+            )
         elif status == "approved":
             action_msg = "Syllabus approved and locked! Class record is now unlocked."
             notification_service.notify_syllabus_decision(doc, "approve", user, remarks=remarks)
+            user_notifications.notify_users(
+                authors,
+                event_type="syllabus_approved",
+                title=f"Syllabus Approved & Locked: {ccode}",
+                message=f"{signer_name} approved and locked {ccode}. Class Record & Grade Scoring are now unlocked.",
+                target_ribbon="syllabus",
+                target_tab="tab-syllabus",
+                actor_username=signer_uname,
+                actor_name=signer_name,
+                doc=doc,
+            )
         elif status == "for_committee_chair":
             action_msg = "All committee members approved. Forwarded to Review Committee Chair for final committee endorsement."
             reviewers = syllabus_workflow.get_reviewers_for_step(doc)
             notification_service.notify_syllabus_forwarded(doc, "Review Committee Chair", reviewers, previous_signer=user, remarks=remarks)
+            user_notifications.notify_users(
+                reviewers,
+                event_type="syllabus_review_pending",
+                title=f"Committee Chair Endorsement Needed: {ccode}",
+                message=f"{ccode} was endorsed by Review Committee and awaits Committee Chair sign-off.",
+                target_ribbon="approvals",
+                target_tab="tab-approvals",
+                actor_username=signer_uname,
+                actor_name=signer_name,
+                doc=doc,
+            )
+            user_notifications.notify_users(
+                authors,
+                event_type="syllabus_endorsed",
+                title=f"Syllabus Endorsed: {ccode}",
+                message=f"{signer_name} endorsed {ccode}; forwarded to Review Committee Chair.",
+                target_ribbon="syllabus",
+                target_tab="tab-syllabus",
+                actor_username=signer_uname,
+                actor_name=signer_name,
+                doc=doc,
+                exclude_actor=True,
+            )
         elif status == "for_committee_review":
             action_msg = "Member signature recorded. Waiting for other committee member(s) to sign."
+            user_notifications.notify_users(
+                authors,
+                event_type="syllabus_endorsed",
+                title=f"Committee Signature Recorded: {ccode}",
+                message=f"{signer_name} signed {ccode}; awaiting remaining committee member(s).",
+                target_ribbon="syllabus",
+                target_tab="tab-syllabus",
+                actor_username=signer_uname,
+                actor_name=signer_name,
+                doc=doc,
+                exclude_actor=True,
+            )
         else:
             action_msg = f"Step signed and forwarded to {step_label}."
             reviewers = syllabus_workflow.get_reviewers_for_step(doc)
-            notification_service.notify_syllabus_forwarded(doc, step_label, reviewers, previous_signer=user, remarks=remarks) 
+            notification_service.notify_syllabus_forwarded(doc, step_label, reviewers, previous_signer=user, remarks=remarks)
+            if status == "for_student_acknowledgment":
+                user_notifications.notify_users(
+                    authors,
+                    event_type="student_ack_ready",
+                    title=f"QA Counter-Signed: {ccode}",
+                    message=f"{signer_name} counter-signed {ccode}. Student Acknowledgment (FM-USeP-MID-07) is now open.",
+                    target_ribbon="syllabus",
+                    target_tab="tab-syllabus",
+                    actor_username=signer_uname,
+                    actor_name=signer_name,
+                    doc=doc,
+                )
+            else:
+                user_notifications.notify_users(
+                    reviewers,
+                    event_type="syllabus_review_pending",
+                    title=f"Syllabus Awaiting {step_label}: {ccode}",
+                    message=f"{signer_name} endorsed {ccode}; now awaiting your action ({step_label}).",
+                    target_ribbon="approvals",
+                    target_tab="tab-approvals",
+                    actor_username=signer_uname,
+                    actor_name=signer_name,
+                    doc=doc,
+                )
+                user_notifications.notify_users(
+                    authors,
+                    event_type="syllabus_endorsed",
+                    title=f"Syllabus Forwarded to {step_label}: {ccode}",
+                    message=f"{signer_name} endorsed {ccode} to {step_label}.",
+                    target_ribbon="syllabus",
+                    target_tab="tab-syllabus",
+                    actor_username=signer_uname,
+                    actor_name=signer_name,
+                    doc=doc,
+                    exclude_actor=True,
+                ) 
 
         return jsonify({
 
@@ -1923,6 +2198,10 @@ def api_sign_workflow_step(course_id):
     except syllabus_workflow.WorkflowError as e:
 
         return jsonify({"error": str(e)}), 400
+
+    except Exception as e:
+
+        return jsonify({"error": f"Failed to persist workflow decision: {e}"}), 500
 
 
 
@@ -2462,6 +2741,89 @@ def api_export_course_syllabus_pdf(course_id):
     )
 
 
+def _notify_student_ack_threshold_if_transitioned(
+    doc: Dict[str, Any],
+    stats: Optional[Dict[str, Any]] = None,
+    actor: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Persists deduplicated in-app notifications to Dean and course authors when >=80% acks advance to Dean."""
+    try:
+        wf = doc.get("workflow") if isinstance(doc.get("workflow"), dict) else {}
+        cid = str(doc.get("id") or doc.get("course_id") or "")
+        bp = doc.get("blueprint") if isinstance(doc.get("blueprint"), dict) else {}
+        meta = bp.get("metadata") if isinstance(bp.get("metadata"), dict) else {}
+        ccode = str(doc.get("course_code") or meta.get("course_code") or "Course")
+        st = stats or syllabus_workflow.get_student_acknowledgment_stats(doc)
+        acked = st.get("total_acknowledged", 0)
+        total = st.get("total_students", 0)
+        pct = st.get("percentage", 0.0)
+        dedupe_key = f"ack_80_{cid}_cycle{wf.get('cycle', 1)}"
+        actor_uname = (actor or {}).get("username") or "system"
+        actor_name = (actor or {}).get("full_name") or actor_uname
+
+        dean_users = syllabus_workflow.get_reviewers_for_step(doc) or user_notifications.resolve_dean_usernames()
+        user_notifications.notify_users(
+            dean_users,
+            event_type="student_ack_threshold_met",
+            title=f"Dean Approval Ready: {ccode}",
+            message=f"{ccode} reached {acked}/{total} ({pct}%) student acknowledgments and is ready for Dean approval.",
+            target_ribbon="approvals",
+            target_tab="tab-approvals",
+            actor_username=actor_uname,
+            actor_name=actor_name,
+            dedupe_key=dedupe_key,
+            doc=doc,
+        )
+        authors = user_notifications.resolve_course_author_usernames(doc)
+        user_notifications.notify_users(
+            authors,
+            event_type="student_ack_threshold_met",
+            title=f"80% Student Acknowledgment Met: {ccode}",
+            message=f"{ccode} reached {acked}/{total} ({pct}%) student acknowledgments and was endorsed to the College Dean.",
+            target_ribbon="syllabus",
+            target_tab="tab-syllabus",
+            actor_username=actor_uname,
+            actor_name=actor_name,
+            dedupe_key=dedupe_key,
+            doc=doc,
+        )
+    except Exception:
+        pass
+
+
+@app.route("/api/notifications", methods=["GET"])
+def api_get_notifications():
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    try:
+        limit = min(100, max(1, int(request.args.get("limit", 40))))
+    except (TypeError, ValueError):
+        limit = 40
+    data = user_notifications.list_for_user(user["username"], user=user, limit=limit)
+    return jsonify({"success": True, **data})
+
+
+@app.route("/api/notifications/<notif_id>/read", methods=["POST"])
+def api_mark_notification_read(notif_id):
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    ok = user_notifications.mark_read(user["username"], notif_id)
+    if not ok:
+        return jsonify({"error": "Notification not found."}), 404
+    return jsonify({"success": True, "id": notif_id})
+
+
+@app.route("/api/notifications/read-all", methods=["POST"])
+def api_mark_all_notifications_read():
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    count = user_notifications.mark_all_read(user["username"])
+    return jsonify({"success": True, "marked_count": count})
+
+
 @app.route("/api/courses/<course_id>/student-acknowledgment", methods=["GET", "POST"])
 def api_course_student_acknowledgment(course_id):
     doc = courses_store.find_course(course_id)
@@ -2470,7 +2832,8 @@ def api_course_student_acknowledgment(course_id):
 
     bp_dict = doc.get("blueprint") or {}
     students = bp_dict.get("students") or []
-    acks = doc.get("student_acknowledgments") or (doc.get("workflow") or {}).get("student_acknowledgments") or []
+    acks, _, _ = syllabus_workflow._collect_active_student_acknowledgments(doc)
+    user = current_user()
 
     if request.method == "POST":
         data = request.get_json(silent=True) or {}
@@ -2479,7 +2842,7 @@ def api_course_student_acknowledgment(course_id):
         sig_data = (data.get("signature_data") or "").strip()
         email = (data.get("email") or "").strip()
         comment = (data.get("comment") or "").strip()
-        now_ts = datetime.now().isoformat(timespec="seconds")
+        now_ts = time_utils.now_iso()
 
         if not student_name:
             return jsonify({"error": "Student name is required."}), 400
@@ -2495,9 +2858,13 @@ def api_course_student_acknowledgment(course_id):
             "comment": comment,
         }
 
+        norm_sid = _norm_ack_id(student_id)
+        norm_sname = _norm_ack_name(student_name)
         updated = False
         for idx, a in enumerate(acks):
-            if (student_id and a.get("student_id") == student_id) or (student_name.lower() == (a.get("student_name") or "").lower()):
+            if (norm_sid and _norm_ack_id(a.get("student_id")) == norm_sid) or (
+                norm_sname and _norm_ack_name(a.get("student_name") or a.get("name")) == norm_sname
+            ):
                 acks[idx] = new_ack
                 updated = True
                 break
@@ -2517,7 +2884,7 @@ def api_course_student_acknowledgment(course_id):
                 st_entry = all_sts.get(student_id)
                 if not st_entry:
                     for k, v in all_sts.items():
-                        if student_store._normalize_id(k) == student_id or str(v.get("student_id") or "").lower() == student_id.lower():
+                        if _norm_ack_id(k) == norm_sid or _norm_ack_id(v.get("student_id")) == norm_sid:
                             st_entry = v
                             break
                 if st_entry:
@@ -2530,53 +2897,83 @@ def api_course_student_acknowledgment(course_id):
             except Exception as _e:
                 logger.debug("Error updating student_store in student-acknowledgment POST: %s", _e)
 
+        triggered_by = (user or {}).get("username", "system")
+        try:
+            transitioned, stats = syllabus_workflow.sync_student_ack_threshold_transition(
+                doc,
+                triggered_by=triggered_by,
+                persist_fn=courses_store.save_course_doc,
+            )
+            if not transitioned:
+                courses_store.save_course_doc(doc)
+        except Exception as _persist_err:
+            return jsonify({"error": f"Failed to persist student acknowledgment: {_persist_err}"}), 500
+        if transitioned:
+            _notify_student_ack_threshold_if_transitioned(doc, stats=stats, actor=user)
+        msg_suffix = (
+            " 80% threshold reached: Automatically endorsed to Dean for approval!"
+            if transitioned
+            else ""
+        )
 
-        import syllabus_workflow
-        stats = syllabus_workflow.get_student_acknowledgment_stats(doc)
-        wf_obj = doc.get("workflow") or {}
-        msg_suffix = ""
-        if wf_obj.get("status") == "for_student_acknowledgment" and stats.get("meets_threshold"):
-            wf_obj["status"] = "for_dean_approval"
-            wf_obj["status_label"] = syllabus_workflow.STATUS_LABELS["for_dean_approval"]
-            wf_obj["step_entered_at"] = now_ts
-            wf_obj["auto_endorsed_to_dean"] = True
-            wf_obj.setdefault("history", []).append({
-                "action": "student_ack_threshold_met",
-                "step": "student_ack",
-                "at": now_ts,
-                "by": "system",
-                "remarks": f"Student acknowledgment threshold reached ({stats['total_acknowledged']}/{stats['total_students']} signed, {stats['percentage']}%). Automatically endorsed to Dean for approval.",
-            })
-            doc["workflow"] = wf_obj
-            msg_suffix = " 80% threshold reached: Automatically endorsed to Dean for approval!"
-
-        courses_store.save_course_doc(doc)
+        wf_view = syllabus_workflow.public_view(doc)
+        if user:
+            can_act = syllabus_workflow.user_can_act(user, doc)
+            wf_view["can_sign"] = can_act
+            wf_view["user_can_act"] = can_act
         resp = jsonify({
             "success": True,
             "message": f"Syllabus acknowledgment recorded for {student_name}! {msg_suffix}".strip(),
             "acknowledgments": acks,
-            "total_acknowledged": len(acks),
-            "workflow": doc.get("workflow"),
+            "total_acknowledged": stats["total_acknowledged"],
+            "total_students": stats["total_students"],
+            "student_ack_stats": stats,
+            "workflow": wf_view,
         })
         resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
         resp.headers["Pragma"] = "no-cache"
         resp.headers["Expires"] = "0"
         return resp
 
+    try:
+        _, stats = syllabus_workflow.sync_student_ack_threshold_transition(
+            doc,
+            persist_fn=courses_store.save_course_doc,
+        )
+    except Exception as _sync_err:
+        app.logger.warning("Retroactive student-ack transition persist failed for %s: %s", course_id, _sync_err)
+        stats = syllabus_workflow.get_student_acknowledgment_stats(doc)
+
     # Combined roster view mapping each enrolled student to acknowledgment status, signature, and comments
-    ack_by_id = {str(a.get("student_id") or "").strip().lower(): a for a in acks if a.get("student_id")}
-    ack_by_name = {str(a.get("student_name") or "").strip().lower(): a for a in acks if a.get("student_name")}
+    removed_ids = {_norm_ack_id(x) for x in (bp_dict.get("removed_student_ids") or []) if _norm_ack_id(x)}
+    ack_by_id = {_norm_ack_id(a.get("student_id")): a for a in acks if _norm_ack_id(a.get("student_id"))}
+    ack_by_name = {_norm_ack_name(a.get("student_name") or a.get("name")): a for a in acks if _norm_ack_name(a.get("student_name") or a.get("name"))}
 
     roster = []
+    seen_roster_ids = set()
     for s in students:
+        if not isinstance(s, dict):
+            continue
         sid = str(s.get("student_id") or "").strip()
+        nsid = _norm_ack_id(sid)
+        if nsid and nsid in removed_ids:
+            continue
+        if nsid:
+            if nsid in seen_roster_ids:
+                continue
+            seen_roster_ids.add(nsid)
         sname = str(s.get("name") or "").strip()
         if not sname:
             last = s.get("last_name") or ""
             first = s.get("first_name") or ""
             sname = f"{last}, {first}".strip(", ") if (last or first) else sid
 
-        ack = ack_by_id.get(sid.lower()) or ack_by_name.get(sname.lower())
+        ack = ack_by_id.get(nsid) if nsid else None
+        if ack is None:
+            for nm_var in syllabus_workflow._student_name_variants(s):
+                if nm_var in ack_by_name:
+                    ack = ack_by_name[nm_var]
+                    break
         roster.append({
             "student_id": sid,
             "name": sname,
@@ -2590,10 +2987,15 @@ def api_course_student_acknowledgment(course_id):
             "comment": ack.get("comment", "") if ack else "",
         })
 
-    known_sids = {str(r.get("student_id") or "").strip().lower() for r in roster}
-    for a in acks:
-        asid = str(a.get("student_id") or "").strip().lower()
-        if asid and asid not in known_sids:
+    if not roster:
+        for a in acks:
+            asid = _norm_ack_id(a.get("student_id"))
+            if asid and asid in removed_ids:
+                continue
+            if asid and asid in seen_roster_ids:
+                continue
+            if asid:
+                seen_roster_ids.add(asid)
             roster.append({
                 "student_id": a.get("student_id") or "",
                 "name": a.get("student_name") or "",
@@ -2606,9 +3008,12 @@ def api_course_student_acknowledgment(course_id):
                 "signature_data": a.get("signature_data"),
                 "comment": a.get("comment", ""),
             })
-            known_sids.add(asid)
 
-    total_ack = len([r for r in roster if r.get("is_acknowledged")])
+    wf_view = syllabus_workflow.public_view(doc)
+    if user:
+        can_act = syllabus_workflow.user_can_act(user, doc)
+        wf_view["can_sign"] = can_act
+        wf_view["user_can_act"] = can_act
 
     resp = jsonify({
         "course_id": course_id,
@@ -2617,11 +3022,13 @@ def api_course_student_acknowledgment(course_id):
         "section": doc.get("section"),
         "semester_ay": doc.get("semester_ay"),
         "is_approved": (doc.get("workflow") or {}).get("status") == "approved",
+        "workflow": wf_view,
+        "student_ack_stats": stats,
         "students": students,
         "roster": roster,
         "acknowledgments": acks,
-        "total_students": len(roster),
-        "total_acknowledged": total_ack,
+        "total_students": stats["total_students"],
+        "total_acknowledged": stats["total_acknowledged"],
     })
     resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
     resp.headers["Pragma"] = "no-cache"
@@ -2879,7 +3286,7 @@ def api_import_course_student_acknowledgment(course_id):
         if first_last:
             roster_by_name[_norm_ack_name(first_last)] = s
 
-    now_ts = datetime.now().isoformat(timespec="seconds")
+    now_ts = time_utils.now_iso()
     imported_count = 0
     matched_existing_count = 0
     added_students_count = 0
@@ -2975,24 +3382,31 @@ def api_import_course_student_acknowledgment(course_id):
         doc["blueprint"]["student_acknowledgments"] = acks
         doc["blueprint"]["students"] = students
 
-    import syllabus_workflow
-    stats = syllabus_workflow.get_student_acknowledgment_stats(doc)
-    wf_obj = doc.get("workflow") or {}
-    if wf_obj.get("status") == "for_student_acknowledgment" and stats.get("meets_threshold"):
-        wf_obj["status"] = "for_dean_approval"
-        wf_obj["status_label"] = syllabus_workflow.STATUS_LABELS["for_dean_approval"]
-        wf_obj["step_entered_at"] = now_ts
-        wf_obj["auto_endorsed_to_dean"] = True
-        wf_obj.setdefault("history", []).append({
-            "action": "student_ack_threshold_met",
-            "step": "student_ack",
-            "at": now_ts,
-            "by": (current_user() or {}).get("username", "faculty"),
-            "remarks": f"Imported signed file '{filename}': {stats['total_acknowledged']}/{stats['total_students']} signed ({stats['percentage']}%). Automatically endorsed to Dean for approval.",
-        })
-        doc["workflow"] = wf_obj
-
-    courses_store.save_course_doc(doc)
+    user = current_user()
+    triggered_by = (user or {}).get("username", "faculty")
+    pre_stats = syllabus_workflow.get_student_acknowledgment_stats(doc)
+    try:
+        _transitioned, stats = syllabus_workflow.sync_student_ack_threshold_transition(
+            doc,
+            triggered_by=triggered_by,
+            persist_fn=courses_store.save_course_doc,
+            remarks=(
+                f"Imported signed file '{filename}': "
+                f"{pre_stats['total_acknowledged']}/{pre_stats['total_students']} signed "
+                f"({pre_stats['percentage']}%). Automatically endorsed to Dean for approval."
+            ),
+        )
+        if not _transitioned:
+            courses_store.save_course_doc(doc)
+        else:
+            _notify_student_ack_threshold_if_transitioned(doc, stats=stats, actor=user)
+    except Exception as _persist_err:
+        return jsonify({"error": f"Failed to persist imported student acknowledgments: {_persist_err}"}), 500
+    wf_view = syllabus_workflow.public_view(doc)
+    if user:
+        can_act = syllabus_workflow.user_can_act(user, doc)
+        wf_view["can_sign"] = can_act
+        wf_view["user_can_act"] = can_act
 
     return jsonify({
         "success": True,
@@ -3005,7 +3419,8 @@ def api_import_course_student_acknowledgment(course_id):
         "acknowledgments": acks,
         "total_acknowledged": stats.get("total_acknowledged", len(acks)),
         "total_students": stats.get("total_students", len(students)),
-        "workflow": doc.get("workflow"),
+        "student_ack_stats": stats,
+        "workflow": wf_view,
         "message": (
             f"Imported {imported_count} signed acknowledgment record(s) from {filename}."
             if imported_count > 0
@@ -3033,6 +3448,122 @@ def api_download_roster_template():
     )
 
 
+def _clean_roster_cell(val: Any) -> str:
+    """Safely normalizes a pandas/JSON cell value to a clean string, stripping NaN/None."""
+    if val is None:
+        return ""
+    try:
+        if pd.isna(val):
+            return ""
+    except Exception:
+        pass
+    s = " ".join(str(val).strip().split())
+    if s.lower() in ("nan", "none", "null", "<na>", "nat"):
+        return ""
+    if re.fullmatch(r"\d+\.0", s):
+        s = s[:-2]
+    return s
+
+
+def _pick_roster_col(row_dict: Dict[str, Any], candidates: List[str]) -> str:
+    """Picks the first non-empty normalized cell value matching any candidate header."""
+    norm_map = {re.sub(r"[\s_\-/]+", "", k.lower()): v for k, v in row_dict.items()}
+    for cand in candidates:
+        if cand in row_dict:
+            cleaned = _clean_roster_cell(row_dict[cand])
+            if cleaned:
+                return cleaned
+        norm_cand = re.sub(r"[\s_\-/]+", "", cand.lower())
+        if norm_cand in norm_map:
+            cleaned = _clean_roster_cell(norm_map[norm_cand])
+            if cleaned:
+                return cleaned
+    return ""
+
+
+def _parse_roster_dataframe(df: pd.DataFrame, default_section: str = "BSEE-3") -> List[Dict[str, str]]:
+    """Parses a pandas DataFrame of student roster rows safely without NaN leakage."""
+    df = df.copy()
+    df.columns = [re.sub(r"\s+", " ", str(c).strip().lower()) for c in df.columns]
+    parsed: List[Dict[str, str]] = []
+
+    for idx, row in df.iterrows():
+        row_dict = row.to_dict()
+        raw_sid = _pick_roster_col(
+            row_dict,
+            [
+                "student_id", "student id", "id", "id_no", "id no",
+                "id_number", "id number", "student_no", "student no",
+                "student_number", "student number",
+            ],
+        )
+        sid = student_store.normalize_student_id(raw_sid) if raw_sid else ""
+        last = _pick_roster_col(row_dict, ["last_name", "last name", "lastname", "surname", "family_name", "family name"])
+        first = _pick_roster_col(row_dict, ["first_name", "first name", "firstname", "given_name", "given name"])
+        middle = _pick_roster_col(
+            row_dict,
+            ["middle_name", "middle name", "middlename", "middle_initial", "middle initial", "middleinitial", "mi", "m.i.", "m_i", "middle"],
+        )
+        full = _pick_roster_col(row_dict, ["name", "student_name", "student name", "full_name", "full name"])
+        prog = _pick_roster_col(
+            row_dict,
+            ["program_year", "program year", "program/year", "program / year", "program_sec", "program/sec", "program / sec", "program", "section", "year_section"],
+        )
+        email = _pick_roster_col(row_dict, ["email", "email_address", "email address", "e-mail"]).lower()
+
+        if not any([sid, last, first, middle, full, email]):
+            continue
+
+        if not sid:
+            row_num = int(idx) if isinstance(idx, (int, float)) else len(parsed)
+            sid = f"2026-{1001 + row_num}"
+
+        if (not last or not first) and full:
+            if "," in full:
+                parts = full.split(",", 1)
+                last = last or parts[0].strip()
+                rest = parts[1].strip()
+                if not first and rest:
+                    m_init = re.match(r"^(.+?)\s+([A-Za-z]\.)$", rest)
+                    if not middle and m_init:
+                        first = m_init.group(1).strip()
+                        middle = m_init.group(2).strip()
+                    else:
+                        first = rest
+            else:
+                parts = full.split()
+                if not last:
+                    last = parts[-1] if parts else ""
+                if not first:
+                    given_parts = parts[:-1] if len(parts) > 1 else ([full] if full else [])
+                    if not middle and len(given_parts) >= 2 and re.fullmatch(r"[A-Za-z]\.?", given_parts[-1]):
+                        middle = given_parts[-1]
+                        first = " ".join(given_parts[:-1])
+                    else:
+                        first = " ".join(given_parts)
+
+        prog = prog or _clean_roster_cell(default_section) or "BSEE-3"
+        email = email or f"{sid.lower()}@usep.edu.ph"
+
+        if last or first:
+            given = f"{first} {middle}".strip() if middle else first
+            display_name = f"{last}, {given}".strip(", ") if (last and given) else (last or given)
+        else:
+            display_name = full or sid
+
+        parsed.append({
+            "student_id": sid,
+            "last_name": last,
+            "first_name": first,
+            "middle_name": middle,
+            "name": display_name,
+            "program_year": prog,
+            "email": email,
+        })
+
+    return parsed
+
+
 @app.route("/api/courses/<course_id>/roster/import", methods=["POST"])
 @faculty_tools_required
 def api_course_roster_import(course_id):
@@ -3045,52 +3576,34 @@ def api_course_roster_import(course_id):
         return jsonify({"error": f"Course '{course_id}' not found."}), 404
 
     bp = doc.get("blueprint") or {}
+    meta = bp.get("metadata") or {}
+    default_sec = _clean_roster_cell(doc.get("section") or meta.get("section") or "BSEE-3")
     students = bp.get("students") or []
-    existing_by_id = {str(s.get("student_id") or "").strip().lower(): s for s in students if s.get("student_id")}
+    existing_by_id = {}
+    for s in students:
+        raw_existing_sid = _clean_roster_cell(s.get("student_id"))
+        if raw_existing_sid:
+            norm_existing_sid = student_store.normalize_student_id(raw_existing_sid).lower()
+            existing_by_id[norm_existing_sid] = s
 
     imported_list = []
 
     if "file" in request.files and request.files["file"].filename:
         f = request.files["file"]
-        ext = os.path.splitext(f.filename)[1].lower()
+        ext = os.path.splitext(f.filename or "")[1].lower()
         try:
             if ext == ".csv":
-                df = pd.read_csv(f)
+                try:
+                    df = pd.read_csv(f, dtype=str)
+                except UnicodeDecodeError:
+                    f.seek(0)
+                    df = pd.read_csv(f, dtype=str, encoding="latin1")
             elif ext in (".xlsx", ".xls"):
-                df = pd.read_excel(f)
+                df = pd.read_excel(f, dtype=str)
             else:
-                return jsonify({"error": "Unsupported file format. Please upload a .csv or .xlsx file."}), 400
+                return jsonify({"error": "Unsupported file format. Please upload a .csv, .xlsx, or .xls file."}), 400
 
-            df.columns = [str(c).strip().lower() for c in df.columns]
-
-            for idx, row in df.iterrows():
-                sid = str(row.get("student_id", row.get("id", row.get("student no", row.get("student_no", f"2026-{1001 + idx}"))))).strip()
-                last = str(row.get("last_name", row.get("lastname", row.get("surname", "")))).strip()
-                first = str(row.get("first_name", row.get("firstname", row.get("given name", row.get("given_name", ""))))).strip()
-                full = str(row.get("name", row.get("student_name", row.get("full_name", "")))).strip()
-
-                if not last and full:
-                    if "," in full:
-                        parts = full.split(",", 1)
-                        last = parts[0].strip()
-                        first = parts[1].strip()
-                    else:
-                        parts = full.split()
-                        last = parts[-1] if parts else ""
-                        first = " ".join(parts[:-1]) if len(parts) > 1 else full
-
-                prog = str(row.get("program_year", row.get("program", row.get("section", doc.get("section") or "BSEE-3")))).strip()
-                email = str(row.get("email", row.get("email_address", f"{sid.lower()}@usep.edu.ph"))).strip()
-
-                if sid or last or first or full:
-                    imported_list.append({
-                        "student_id": sid,
-                        "last_name": last,
-                        "first_name": first,
-                        "name": f"{last}, {first}".strip(", ") if (last or first) else (full or sid),
-                        "program_year": prog,
-                        "email": email,
-                    })
+            imported_list = _parse_roster_dataframe(df, default_section=default_sec)
         except Exception as e:
             return jsonify({"error": f"Failed to parse uploaded roster file: {e}"}), 400
     else:
@@ -3100,42 +3613,73 @@ def api_course_roster_import(course_id):
 
         if paste_text:
             lines = paste_text.splitlines()
-            for idx, line in enumerate(lines):
+            for line in lines:
                 line = line.strip()
-                if not line or line.lower().startswith("student") or line.lower().startswith("id"):
+                if not line or line.lower().startswith("student") or re.match(r"^id\s*[,\t]", line, re.I):
                     continue
                 parts = [p.strip() for p in (line.split("\t") if "\t" in line else line.split(","))]
                 if len(parts) == 1:
-                    sid = parts[0]
-                    imported_list.append({"student_id": sid, "name": sid, "last_name": sid, "first_name": ""})
-                elif len(parts) >= 2:
-                    sid = parts[0]
-                    last = parts[1]
-                    first = parts[2] if len(parts) > 2 else ""
-                    prog = parts[3] if len(parts) > 3 else (doc.get("section") or "Engineering")
-                    imported_list.append({
-                        "student_id": sid,
-                        "last_name": last,
-                        "first_name": first,
-                        "name": f"{last}, {first}".strip(", "),
-                        "program_year": prog,
-                        "email": f"{sid.lower()}@usep.edu.ph"
-                    })
-        elif isinstance(raw_students, list):
-            for s in raw_students:
-                if isinstance(s, dict):
-                    sid = str(s.get("student_id") or "").strip()
-                    last = str(s.get("last_name") or "").strip()
-                    first = str(s.get("first_name") or "").strip()
-                    name = str(s.get("name") or "").strip()
-                    prog = str(s.get("program_year") or s.get("section") or doc.get("section") or "").strip()
-                    email = str(s.get("email") or f"{sid.lower()}@usep.edu.ph").strip()
+                    sid = student_store.normalize_student_id(_clean_roster_cell(parts[0]))
                     if sid:
+                        imported_list.append({
+                            "student_id": sid,
+                            "name": sid,
+                            "last_name": sid,
+                            "first_name": "",
+                            "middle_name": "",
+                            "program_year": default_sec or "Engineering",
+                            "email": f"{sid.lower()}@usep.edu.ph",
+                        })
+                elif len(parts) >= 2:
+                    sid = student_store.normalize_student_id(_clean_roster_cell(parts[0]))
+                    last = _clean_roster_cell(parts[1])
+                    first = _clean_roster_cell(parts[2]) if len(parts) > 2 else ""
+                    middle = ""
+                    prog = default_sec or "Engineering"
+                    email = ""
+                    if len(parts) == 4:
+                        prog = _clean_roster_cell(parts[3]) or prog
+                    elif len(parts) >= 5:
+                        # Support optional middle_name or email column
+                        if "@" in parts[4]:
+                            prog = _clean_roster_cell(parts[3]) or prog
+                            email = _clean_roster_cell(parts[4]).lower()
+                        else:
+                            middle = _clean_roster_cell(parts[3])
+                            prog = _clean_roster_cell(parts[4]) or prog
+                            if len(parts) >= 6 and "@" in parts[5]:
+                                email = _clean_roster_cell(parts[5]).lower()
+                    if sid:
+                        given = f"{first} {middle}".strip() if middle else first
+                        disp_name = f"{last}, {given}".strip(", ") if (last or given) else sid
                         imported_list.append({
                             "student_id": sid,
                             "last_name": last,
                             "first_name": first,
-                            "name": name or (f"{last}, {first}".strip(", ") if (last or first) else sid),
+                            "middle_name": middle,
+                            "name": disp_name,
+                            "program_year": prog,
+                            "email": email or f"{sid.lower()}@usep.edu.ph",
+                        })
+        elif isinstance(raw_students, list):
+            for s in raw_students:
+                if isinstance(s, dict):
+                    sid = student_store.normalize_student_id(_clean_roster_cell(s.get("student_id")))
+                    last = _clean_roster_cell(s.get("last_name"))
+                    first = _clean_roster_cell(s.get("first_name"))
+                    middle = _clean_roster_cell(s.get("middle_name") or s.get("middle_initial"))
+                    name = _clean_roster_cell(s.get("name"))
+                    prog = _clean_roster_cell(s.get("program_year") or s.get("section")) or default_sec
+                    email = _clean_roster_cell(s.get("email")).lower() or (f"{sid.lower()}@usep.edu.ph" if sid else "")
+                    if sid:
+                        given = f"{first} {middle}".strip() if middle else first
+                        disp_name = name or (f"{last}, {given}".strip(", ") if (last or given) else sid)
+                        imported_list.append({
+                            "student_id": sid,
+                            "last_name": last,
+                            "first_name": first,
+                            "middle_name": middle,
+                            "name": disp_name,
                             "program_year": prog,
                             "email": email,
                         })
@@ -3145,17 +3689,20 @@ def api_course_roster_import(course_id):
 
     added_count = 0
     updated_count = 0
+    imported_sids_norm = set()
 
     for item in imported_list:
         sid = item.get("student_id")
         if not sid:
             continue
         sid_norm = sid.strip().lower()
+        imported_sids_norm.add(sid_norm)
 
         student_store.register_or_update_student(
             student_id=sid,
             last_name=item.get("last_name") or "",
             first_name=item.get("first_name") or "",
+            middle_name=item.get("middle_name") or "",
             full_name=item.get("name") or "",
             email=item.get("email") or "",
             program_year=item.get("program_year") or "",
@@ -3164,13 +3711,26 @@ def api_course_roster_import(course_id):
 
         if sid_norm in existing_by_id:
             existing = existing_by_id[sid_norm]
-            existing.update(item)
+            existing["student_id"] = sid
+            if item.get("last_name"):
+                existing["last_name"] = item["last_name"]
+            if item.get("first_name"):
+                existing["first_name"] = item["first_name"]
+            if item.get("middle_name"):
+                existing["middle_name"] = item["middle_name"]
+            if item.get("name"):
+                existing["name"] = item["name"]
+            if item.get("program_year"):
+                existing["program_year"] = item["program_year"]
+            if item.get("email"):
+                existing["email"] = item["email"]
             updated_count += 1
         else:
             student_rec = {
                 "student_id": sid,
                 "last_name": item.get("last_name") or "",
                 "first_name": item.get("first_name") or "",
+                "middle_name": item.get("middle_name") or "",
                 "name": item.get("name") or sid,
                 "program_year": item.get("program_year") or "",
                 "email": item.get("email") or "",
@@ -3181,6 +3741,12 @@ def api_course_roster_import(course_id):
             added_count += 1
 
     bp["students"] = students
+    removed = bp.get("removed_student_ids") or []
+    bp["removed_student_ids"] = [
+        x for x in removed
+        if student_store.normalize_student_id(_clean_roster_cell(x)).lower() not in imported_sids_norm
+    ]
+    bp["class_record_initialized"] = True
     doc["blueprint"] = bp
     courses_store.save_course_doc(doc)
 
@@ -3190,6 +3756,529 @@ def api_course_roster_import(course_id):
         "total_students": len(students),
         "added_count": added_count,
         "updated_count": updated_count,
+        "students": students,
+    })
+
+
+def _parse_item_clo_list(co_id_str: Any, valid_clos: List[str]) -> List[str]:
+    """Python mirror of frontend parseCloList() for consistent score column keys."""
+    raw = str(co_id_str or "").strip()
+    if not raw:
+        return [valid_clos[0] if valid_clos else "CLO1"]
+    norm_fn = lambda s: re.sub(r"\s+", "", str(s or "")).upper()
+    tokens = [t.split(":")[0].strip() for t in re.split(r"[,;/]+", raw) if t.split(":")[0].strip()]
+    unique: List[str] = []
+    for tok in tokens:
+        t_norm = norm_fn(tok)
+        matched = None
+        for vc in valid_clos:
+            vc_norm = norm_fn(vc)
+            if vc_norm == t_norm or vc_norm.replace("CO", "CLO") == t_norm.replace("CO", "CLO"):
+                matched = vc
+                break
+        cand = matched or tok.upper()
+        if cand not in unique:
+            unique.append(cand)
+    return unique or [valid_clos[0] if valid_clos else "CLO1"]
+
+
+def _build_course_score_columns(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Builds consolidated per-CLO assessment score columns matching renderLiveGradebookAndReports."""
+    raw_bp = (doc or {}).get("blueprint") if isinstance(doc, dict) else {}
+    bp = copy.deepcopy(raw_bp) if isinstance(raw_bp, dict) else {}
+    categories = bp.get("categories")
+    if not isinstance(categories, list):
+        categories = []
+    has_items = any(
+        isinstance(c, dict)
+        and isinstance(c.get("items"), list)
+        and any(isinstance(it, dict) and it.get("item_id") for it in c.get("items"))
+        for c in categories
+    )
+    if not has_items:
+        courses_store.sync_blueprint_assessments_from_activities(bp)
+        categories = bp.get("categories") if isinstance(bp.get("categories"), list) else []
+
+    raw_outcomes = bp.get("course_outcomes")
+    if not isinstance(raw_outcomes, list):
+        raw_outcomes = []
+    valid_clos = [
+        str(c.get("co_id") or "").strip()
+        for c in raw_outcomes
+        if isinstance(c, dict) and str(c.get("co_id") or "").strip()
+    ]
+    if not valid_clos:
+        valid_clos = ["CLO1"]
+
+    def _term_order(c: Dict[str, Any]) -> Tuple[int, str]:
+        t = str(c.get("term") or "Midterm").strip()
+        if t == "Midterm":
+            return (0, t)
+        if t == "Finals":
+            return (1, t)
+        return (2, t)
+
+    sorted_cats = sorted([c for c in categories if isinstance(c, dict)], key=_term_order)
+    cols: List[Dict[str, Any]] = []
+    for c_idx, cat in enumerate(sorted_cats):
+        term = str(cat.get("term") or "Midterm").strip()
+        a_type = str(cat.get("assessment_type") or "SA").strip().upper()
+        a_code = str(cat.get("assessment_code") or f"{a_type}{c_idx + 1}").strip().upper()
+        try:
+            cat_wt = float(cat.get("weight_pct") or 0.0)
+            if not math.isfinite(cat_wt):
+                cat_wt = 0.0
+        except (TypeError, ValueError):
+            cat_wt = 0.0
+        raw_items = cat.get("items")
+        items = [it for it in raw_items if isinstance(it, dict) and it.get("item_id")] if isinstance(raw_items, list) else []
+        n_items = max(1, len(items))
+        def_wt = 0.0 if a_type == "FA" else (cat_wt / n_items)
+
+        for it in items:
+            item_id = str(it.get("item_id") or "").strip()
+            if not item_id:
+                continue
+            title = str(it.get("name") or item_id).strip()
+            clos = _parse_item_clo_list(it.get("co_id"), valid_clos)
+            raw_pts = it.get("clo_points") or {}
+            pts_map: Dict[str, float] = {}
+            if isinstance(raw_pts, dict):
+                for pk, pv in raw_pts.items():
+                    try:
+                        if pv is not None and str(pv).strip() != "":
+                            f_pv = float(pv)
+                            if math.isfinite(f_pv) and f_pv > 0:
+                                pts_map[str(pk).strip().upper()] = f_pv
+                    except (TypeError, ValueError):
+                        pass
+
+            try:
+                base_max = float(it.get("max_score") or 30.0)
+                if not math.isfinite(base_max) or base_max <= 0:
+                    base_max = 30.0
+            except (TypeError, ValueError):
+                base_max = 30.0
+            tot_max = sum(pts_map.get(c.upper(), 0.0) for c in clos)
+            if tot_max <= 0:
+                tot_max = base_max
+
+            try:
+                it_wt = 0.0 if a_type == "FA" else float(it.get("weight_pct") or def_wt)
+                if not math.isfinite(it_wt):
+                    it_wt = def_wt
+            except (TypeError, ValueError):
+                it_wt = def_wt
+
+            for clo_id in clos:
+                clo_upper = clo_id.upper()
+                clo_max = pts_map.get(clo_upper) or round(tot_max / max(1, len(clos)), 2)
+                frac_wt = round(it_wt * (clo_max / tot_max), 2) if tot_max > 0 else round(it_wt / max(1, len(clos)), 2)
+                col_key = f"{item_id}__{clo_upper}"
+                max_str = f"{clo_max:g}"
+                header_label = f"{col_key} | {title} ({clo_upper}) [Max: {max_str}]"
+                cols.append({
+                    "col_key": col_key,
+                    "item_id": item_id,
+                    "clo_id": clo_upper,
+                    "title": title,
+                    "term": term,
+                    "assessment_type": a_type,
+                    "assessment_code": a_code,
+                    "max_score": float(clo_max),
+                    "total_item_max": float(tot_max),
+                    "weight_pct": float(frac_wt),
+                    "header_label": header_label,
+                })
+
+    if not cols:
+        first_clo = valid_clos[0].upper() if valid_clos else "CLO1"
+        default_specs = [
+            ("Q1", "Quiz 1", "Midterm", "SA1", 30.0, 20.0),
+            ("MT", "Midterm Exam", "Midterm", "SA2", 50.0, 30.0),
+            ("FE", "Final Exam", "Finals", "SA3", 50.0, 50.0),
+        ]
+        for item_id, title, term, a_code, max_sc, wt_pct in default_specs:
+            col_key = f"{item_id}__{first_clo}"
+            cols.append({
+                "col_key": col_key,
+                "item_id": item_id,
+                "clo_id": first_clo,
+                "title": title,
+                "term": term,
+                "assessment_type": "SA",
+                "assessment_code": a_code,
+                "max_score": max_sc,
+                "total_item_max": max_sc,
+                "weight_pct": wt_pct,
+                "header_label": f"{col_key} | {title} ({first_clo}) [Max: {max_sc:g}]",
+            })
+
+    return cols
+
+
+def _existing_student_col_score(st: Dict[str, Any], col: Dict[str, Any]) -> Any:
+    """Reads an existing student score for a col_key with legacy/item fallback."""
+    if not isinstance(st, dict):
+        return ""
+    clo_scores = st.get("clo_scores") if isinstance(st.get("clo_scores"), dict) else {}
+    scores = st.get("scores") if isinstance(st.get("scores"), dict) else {}
+    col_key = col["col_key"]
+    for src in (clo_scores, scores):
+        if col_key in src and src[col_key] is not None and str(src[col_key]).strip() != "":
+            return src[col_key]
+    m_num = re.search(r"(\d+)$", col["clo_id"])
+    if m_num:
+        leg_key = f"{col['item_id']}_{m_num.group(1)}"
+        for src in (clo_scores, scores):
+            if leg_key in src and src[leg_key] is not None and str(src[leg_key]).strip() != "":
+                return src[leg_key]
+    item_id = col["item_id"]
+    if item_id in scores and scores[item_id] is not None and str(scores[item_id]).strip() != "":
+        try:
+            raw_tot = float(scores[item_id])
+            if not math.isfinite(raw_tot):
+                return ""
+            tot_max = col["total_item_max"]
+            ratio = (col["max_score"] / tot_max) if tot_max > 0 else 1.0
+            return round(raw_tot * ratio, 2)
+        except (TypeError, ValueError):
+            pass
+    return ""
+
+
+@app.route("/api/courses/<course_id>/scores/sample-template", methods=["GET"])
+@faculty_tools_required
+def api_course_score_sample_template(course_id):
+    """Generates a pre-populated .xlsx or .csv sample score import template for a course."""
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+
+    doc = courses_store._find_course_raw(course_id)
+    if not doc:
+        return jsonify({"error": f"Course '{course_id}' not found."}), 404
+    if not _user_can_edit_course(user, doc):
+        return jsonify({"error": "Forbidden: you do not own or co-author this course."}), 403
+
+    fmt = (request.args.get("format") or "xlsx").strip().lower()
+    if fmt not in ("xlsx", "csv"):
+        return jsonify({"error": "Unsupported format. Use format=xlsx or format=csv."}), 400
+
+    raw_bp = doc.get("blueprint")
+    bp = raw_bp if isinstance(raw_bp, dict) else {}
+    raw_students = bp.get("students")
+    students = raw_students if isinstance(raw_students, list) else []
+    cols = _build_course_score_columns(doc)
+
+    headers = ["Student ID", "Student Name"] + [c["header_label"] for c in cols]
+    ref_row = ["MAX SCORE / WEIGHT", "Reference Only (Do Not Edit)"] + [
+        f"Max: {c['max_score']:g} | Wt: {c['weight_pct']:g}%" for c in cols
+    ]
+
+    data_rows: List[List[Any]] = []
+    for st in students:
+        if not isinstance(st, dict):
+            continue
+        sid = str(st.get("student_id") or "").strip()
+        full_name = str(
+            st.get("name")
+            or f"{st.get('last_name', '')}, {st.get('first_name', '')}".strip(", ")
+            or sid
+        ).strip()
+        row = [sid, full_name] + [_existing_student_col_score(st, c) for c in cols]
+        data_rows.append(row)
+
+    c_code = re.sub(r"[^A-Za-z0-9_-]+", "_", str(doc.get("course_code") or "Course").strip()).strip("_") or "Course"
+
+    if fmt == "csv":
+        sio = io.StringIO()
+        writer = csv.writer(sio)
+        writer.writerow(headers)
+        writer.writerow(ref_row)
+        for r in data_rows:
+            writer.writerow(r)
+        csv_bytes = sio.getvalue().encode("utf-8-sig")
+        csv_filename = f"{c_code}_Sample_Score_Import.csv"
+        resp = send_file(
+            io.BytesIO(csv_bytes),
+            as_attachment=True,
+            download_name=csv_filename,
+            mimetype="text/csv; charset=utf-8",
+        )
+        resp.headers["Content-Type"] = "text/csv; charset=utf-8"
+        resp.headers["Content-Disposition"] = f'attachment; filename="{csv_filename}"'
+        return resp
+
+    import openpyxl
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Score Import Template"
+
+    header_fill = PatternFill(start_color="0F2942", end_color="0F2942", fill_type="solid")
+    header_font = Font(bold=True, color="FFFFFF", size=10)
+    ref_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
+    ref_font = Font(italic=True, bold=True, color="78350F", size=9)
+
+    ws.append(headers)
+    for col_idx in range(1, len(headers) + 1):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center" if col_idx > 2 else "left", vertical="center", wrap_text=True)
+
+    ws.append(ref_row)
+    for col_idx in range(1, len(ref_row) + 1):
+        cell = ws.cell(row=2, column=col_idx)
+        cell.fill = ref_fill
+        cell.font = ref_font
+        cell.alignment = Alignment(horizontal="center" if col_idx > 2 else "left", vertical="center")
+
+    for r in data_rows:
+        ws.append(r)
+
+    ws.freeze_panes = "C3"
+    ws.column_dimensions["A"].width = 16
+    ws.column_dimensions["B"].width = 28
+    for idx in range(3, len(headers) + 1):
+        col_letter = openpyxl.utils.get_column_letter(idx)
+        ws.column_dimensions[col_letter].width = 24
+
+    bio = io.BytesIO()
+    wb.save(bio)
+    bio.seek(0)
+    xlsx_filename = f"{c_code}_Sample_Score_Import.xlsx"
+    resp = send_file(
+        bio,
+        as_attachment=True,
+        download_name=xlsx_filename,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    resp.headers["Content-Type"] = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    resp.headers["Content-Disposition"] = f'attachment; filename="{xlsx_filename}"'
+    return resp
+
+
+def _match_score_import_column(header_text: Any, cols: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Matches an uploaded spreadsheet header cell to a course score column definition."""
+    raw = str(header_text or "").strip()
+    if not raw:
+        return None
+    token_before_pipe = raw.split("|", 1)[0].strip()
+    by_key_exact = {c["col_key"]: c for c in cols}
+    by_key_lower = {c["col_key"].lower(): c for c in cols}
+
+    if token_before_pipe in by_key_exact:
+        return by_key_exact[token_before_pipe]
+    if token_before_pipe.lower() in by_key_lower:
+        return by_key_lower[token_before_pipe.lower()]
+    if raw in by_key_exact:
+        return by_key_exact[raw]
+    if raw.lower() in by_key_lower:
+        return by_key_lower[raw.lower()]
+
+    # Fallback: unique item_id or "title (CLO)" match
+    item_matches = [c for c in cols if c["item_id"].lower() == token_before_pipe.lower()]
+    if len(item_matches) == 1:
+        return item_matches[0]
+    for c in cols:
+        title_clo = f"{c['title']} ({c['clo_id']})".lower()
+        if raw.lower() == title_clo or raw.lower().startswith(title_clo):
+            return c
+    return None
+
+
+@app.route("/api/courses/<course_id>/scores/import", methods=["POST"])
+@faculty_tools_required
+def api_course_score_import(course_id):
+    """Imports student assessment scores from .xlsx, .xls, or .csv via patch_course_delta."""
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+
+    doc = courses_store._find_course_raw(course_id)
+    if not doc:
+        return jsonify({"error": f"Course '{course_id}' not found."}), 404
+    if not _user_can_edit_course(user, doc):
+        return jsonify({"error": "Forbidden: you do not own or co-author this course."}), 403
+    if class_record_workflow.is_class_record_locked(doc):
+        return jsonify({"error": "Class record is locked during sign-off or finalization."}), 403
+
+    if "file" not in request.files or not request.files["file"].filename:
+        return jsonify({"error": "No score import file uploaded."}), 400
+
+    f = request.files["file"]
+    ext = os.path.splitext(f.filename or "")[1].lower()
+    if ext not in (".xlsx", ".xls", ".csv"):
+        return jsonify({"error": "Unsupported file format. Please upload a .xlsx, .xls, or .csv file."}), 400
+
+    raw_bytes = f.read()
+    rows: List[List[Any]] = []
+    try:
+        if ext == ".csv":
+            try:
+                text = raw_bytes.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                text = raw_bytes.decode("latin1")
+            rows = [list(r) for r in csv.reader(io.StringIO(text))]
+        elif ext == ".xlsx":
+            import openpyxl
+            wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), data_only=True)
+            ws = wb.active
+            rows = [list(r) for r in ws.iter_rows(values_only=True)]
+        else:
+            df = pd.read_excel(io.BytesIO(raw_bytes), header=None, dtype=object)
+            rows = df.values.tolist()
+    except Exception as err:
+        return jsonify({"error": f"Failed to parse score import file: {err}"}), 400
+
+    if not rows:
+        return jsonify({"error": "Uploaded file is empty."}), 400
+
+    # Locate header row (first row containing a Student ID or Student Name column)
+    header_idx = 0
+    sid_col_idx: Optional[int] = None
+    name_col_idx: Optional[int] = None
+    for r_idx, row in enumerate(rows[:5]):
+        tmp_sid = None
+        tmp_name = None
+        for c_idx, cell in enumerate(row):
+            norm_h = re.sub(r"[\s_\-/]+", "", str(cell or "").strip().lower())
+            if norm_h in ("studentid", "id", "id#", "idno", "idnumber", "studentno", "studentnumber") and tmp_sid is None:
+                tmp_sid = c_idx
+            elif norm_h in ("studentname", "name", "fullname") and tmp_name is None:
+                tmp_name = c_idx
+        if tmp_sid is not None or tmp_name is not None:
+            header_idx = r_idx
+            sid_col_idx = tmp_sid
+            name_col_idx = tmp_name
+            break
+
+    if sid_col_idx is None and name_col_idx is None:
+        return jsonify({"error": "Could not locate 'Student ID' or 'Student Name' column header."}), 400
+
+    cols = _build_course_score_columns(doc)
+    header_row = rows[header_idx]
+    matched_cols: Dict[int, Dict[str, Any]] = {}
+    for c_idx, h_val in enumerate(header_row):
+        if c_idx in (sid_col_idx, name_col_idx):
+            continue
+        col_meta = _match_score_import_column(h_val, cols)
+        if col_meta is not None:
+            matched_cols[c_idx] = col_meta
+
+    if not matched_cols:
+        return jsonify({"error": "No matching assessment score columns were found in the uploaded file."}), 400
+
+    students = (doc.get("blueprint") or {}).get("students") or []
+    by_sid: Dict[str, Tuple[int, Dict[str, Any]]] = {}
+    by_name: Dict[str, Tuple[int, Dict[str, Any]]] = {}
+    for s_idx, st in enumerate(students):
+        if not isinstance(st, dict):
+            continue
+        raw_sid = str(st.get("student_id") or "").strip()
+        if raw_sid:
+            norm_sid = student_store.normalize_student_id(raw_sid).lower()
+            by_sid[norm_sid] = (s_idx, st)
+            by_sid[raw_sid.lower()] = (s_idx, st)
+        disp_name = str(
+            st.get("name") or f"{st.get('last_name', '')}, {st.get('first_name', '')}".strip(", ")
+        ).strip().lower()
+        if disp_name:
+            by_name[disp_name] = (s_idx, st)
+
+    warnings: List[str] = []
+    score_updates: List[Dict[str, Any]] = []
+    updated_student_indices = set()
+
+    for r_offset, row in enumerate(rows[header_idx + 1:], start=header_idx + 2):
+        if not row or all(cell is None or str(cell).strip() == "" for cell in row):
+            continue
+        sid_cell = _clean_roster_cell(row[sid_col_idx]) if (sid_col_idx is not None and sid_col_idx < len(row)) else ""
+        name_cell = _clean_roster_cell(row[name_col_idx]) if (name_col_idx is not None and name_col_idx < len(row)) else ""
+
+        # Skip instructional / Max Score reference hint rows cleanly
+        sid_upper = sid_cell.upper()
+        name_upper = name_cell.upper()
+        if (
+            sid_upper.startswith(("MAX SCORE", "WEIGHT", "REFERENCE", "DO NOT", "INSTRUCTION"))
+            or name_upper.startswith(("DO NOT OVERWRITE", "REFERENCE ONLY"))
+        ):
+            continue
+
+        matched_entry = None
+        if sid_cell:
+            sid_norm = student_store.normalize_student_id(sid_cell).lower()
+            matched_entry = by_sid.get(sid_norm) or by_sid.get(sid_cell.lower())
+        if matched_entry is None and name_cell:
+            matched_entry = by_name.get(name_cell.lower())
+
+        if matched_entry is None:
+            warnings.append(f"Row {r_offset}: Student '{sid_cell or name_cell}' not found in enrolled roster.")
+            continue
+
+        s_idx, st_obj = matched_entry
+        for c_idx, col_meta in matched_cols.items():
+            raw_cell = row[c_idx] if c_idx < len(row) else None
+            if raw_cell is None:
+                continue
+            if isinstance(raw_cell, float) and math.isnan(raw_cell):
+                continue
+            cell_str = str(raw_cell).strip()
+            if cell_str == "" or cell_str.lower() in ("nan", "none", "null"):
+                continue
+
+            try:
+                num_val = float(cell_str)
+                if math.isnan(num_val) or math.isinf(num_val):
+                    raise ValueError("non-finite")
+            except (TypeError, ValueError):
+                warnings.append(
+                    f"Row {r_offset}, column '{col_meta['col_key']}': invalid non-numeric score '{raw_cell}' ignored."
+                )
+                continue
+
+            max_sc = float(col_meta["max_score"])
+            if num_val < 0.0:
+                warnings.append(
+                    f"Row {r_offset}, column '{col_meta['col_key']}': score {num_val:g} clamped to 0."
+                )
+                num_val = 0.0
+            elif max_sc > 0.0 and num_val > max_sc:
+                warnings.append(
+                    f"Row {r_offset}, column '{col_meta['col_key']}': score {num_val:g} clamped to max {max_sc:g}."
+                )
+                num_val = max_sc
+
+            num_val = round(num_val, 2)
+            score_updates.append({
+                "student_index": s_idx,
+                "student_id": st_obj.get("student_id"),
+                "col_key": col_meta["col_key"],
+                "score": num_val,
+            })
+            updated_student_indices.add(s_idx)
+
+    if score_updates:
+        updated_doc, err_msg = courses_store.patch_course_delta(
+            course_id,
+            {"score_updates": score_updates},
+            actor=user["username"],
+        )
+        if err_msg or not updated_doc:
+            return jsonify({"error": err_msg or "Failed to persist imported scores."}), 400
+    else:
+        updated_doc = doc
+
+    return jsonify({
+        "status": "ok",
+        "success": True,
+        "updated_students": len(updated_student_indices),
+        "updated_cells": len(score_updates),
+        "warnings": warnings,
+        "students": (updated_doc.get("blueprint") or {}).get("students") or [],
     })
 
 
@@ -3313,21 +4402,24 @@ def api_course_roster_remove_student(course_id):
 
     bp = doc.get("blueprint") or {}
     students = bp.get("students") or []
-    students = [s for s in students if str(s.get("student_id") or "").strip().lower() != sid.lower()]
+    sid_norm = _norm_ack_id(sid)
+    students = [s for s in students if _norm_ack_id(s.get("student_id")) != sid_norm]
 
     bp["students"] = students
     bp["class_record_initialized"] = True
     removed_list = bp.setdefault("removed_student_ids", [])
-    if sid.lower() not in [str(x).strip().lower() for x in removed_list]:
+    if sid_norm not in [_norm_ack_id(x) for x in removed_list]:
         removed_list.append(sid)
     doc["blueprint"] = bp
 
-    # Also clean up student_acknowledgments in doc and workflow
+    # Also clean up student_acknowledgments in doc, workflow, and blueprint
     if "student_acknowledgments" in doc and isinstance(doc["student_acknowledgments"], list):
-        doc["student_acknowledgments"] = [a for a in doc["student_acknowledgments"] if str(a.get("student_id") or "").strip().lower() != sid.lower()]
+        doc["student_acknowledgments"] = [a for a in doc["student_acknowledgments"] if _norm_ack_id(a.get("student_id")) != sid_norm]
     wf = doc.get("workflow") or {}
     if isinstance(wf, dict) and "student_acknowledgments" in wf and isinstance(wf["student_acknowledgments"], list):
-        wf["student_acknowledgments"] = [a for a in wf["student_acknowledgments"] if str(a.get("student_id") or "").strip().lower() != sid.lower()]
+        wf["student_acknowledgments"] = [a for a in wf["student_acknowledgments"] if _norm_ack_id(a.get("student_id")) != sid_norm]
+    if "student_acknowledgments" in bp and isinstance(bp["student_acknowledgments"], list):
+        bp["student_acknowledgments"] = [a for a in bp["student_acknowledgments"] if _norm_ack_id(a.get("student_id")) != sid_norm]
 
     # Disenroll from student_store & SQLite persistence
     try:
@@ -3337,11 +4429,18 @@ def api_course_roster_remove_student(course_id):
         logger.debug("Error disenrolling student in api_course_roster_remove_student: %s", _e)
 
     courses_store.save_course_doc(doc)
+    stats = syllabus_workflow.get_student_acknowledgment_stats(doc)
+    wf_view = syllabus_workflow.public_view(doc)
+    can_act = syllabus_workflow.user_can_act(user, doc)
+    wf_view["can_sign"] = can_act
+    wf_view["user_can_act"] = can_act
 
     resp = jsonify({
         "success": True,
         "message": f"Student '{sid}' removed from course roster.",
         "total_students": len(students),
+        "student_ack_stats": stats,
+        "workflow": wf_view,
     })
     resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
     resp.headers["Pragma"] = "no-cache"
@@ -3349,26 +4448,43 @@ def api_course_roster_remove_student(course_id):
     return resp
 
 
+@app.route("/api/session/keepalive", methods=["POST"])
+def api_session_keepalive():
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required. Please sign in again.", "reason": "unauthenticated"}), 401
+    auth.touch_session_activity(force=True)
+    return jsonify({
+        "ok": True,
+        "timeout_seconds": auth.IDLE_TIMEOUT_SECONDS,
+        "last_activity_pst": session.get("last_activity_pst"),
+    }), 200
+
+
 @app.route("/student/login", methods=["GET", "POST"], endpoint="student_login")
 def student_login():
+    reason = (request.args.get("reason") or "").strip()
+    is_idle_timeout = (reason == "idle_timeout")
+    is_signed_out_elsewhere = (reason == "signed_out_elsewhere")
     is_signed_out = bool(request.args.get("signed_out"))
-    if request.method == "GET" and is_signed_out:
+    if request.method == "GET" and (is_signed_out or is_idle_timeout or is_signed_out_elsewhere):
         session.clear()
         auth.get_csrf_token()
         session.modified = True
 
     user = current_user()
-    if user and user.get("role") == "student" and not (request.method == "GET" and is_signed_out):
+    if user and user.get("role") == "student" and not (request.method == "GET" and (is_signed_out or is_idle_timeout or is_signed_out_elsewhere)):
         return redirect(url_for("student_dashboard"))
 
     if request.method == "GET":
         auth.get_csrf_token()
         session.modified = True
 
-    error = None
-    success = "You have been signed out from the Student Portal." if is_signed_out else None
+    error = "Your session timed out after 5 minutes of inactivity. Please sign in again." if is_idle_timeout else None
+    info = "You were signed out because you signed out other devices or signed in elsewhere." if is_signed_out_elsewhere else None
+    success = "You have been signed out from the Student Portal." if (is_signed_out and not is_idle_timeout and not is_signed_out_elsewhere) else None
     student_id = ""
-    next_url = request.args.get("next") or ""
+    next_url = (request.form.get("next") or request.args.get("next") or "").strip() if request.method == "POST" else (request.args.get("next") or "")
 
     if request.method == "POST":
         student_id = (request.form.get("student_id") or "").strip()
@@ -3384,23 +4500,29 @@ def student_login():
         else:
             ok, st, err_msg = student_store.verify_student_login(student_id, secret)
             if ok and st:
-                session.clear()
-                session.permanent = True
-                session["username"] = st["student_id"]
-                session["student_id"] = st["student_id"]
-                session["student_name"] = st.get("full_name") or st.get("name") or st.get("student_id")
-                session["role"] = "student"
-                session["email"] = st.get("email") or f"{st['student_id']}@usep.edu.ph"
-                session["has_signature"] = bool(st.get("signature_data"))
-                auth.get_csrf_token()
+                if hasattr(auth, "establish_student_session"):
+                    auth.establish_student_session(st, auth_provider="password")
+                else:
+                    session.clear()
+                    session.permanent = True
+                    session["username"] = st["student_id"]
+                    session["student_id"] = st["student_id"]
+                    session["student_name"] = st.get("full_name") or st.get("name") or st.get("student_id")
+                    session["role"] = "student"
+                    session["email"] = st.get("email") or f"{st['student_id']}@usep.edu.ph"
+                    session["has_signature"] = bool(st.get("signature_data"))
+                    session["auth_provider"] = "password"
+                    session["session_id"] = secrets.token_urlsafe(24)
+                    auth.touch_session_activity(force=True)
+                    auth.get_csrf_token()
 
-                if next_url and next_url.startswith("/student"):
+                if next_url and next_url.startswith("/student") and not next_url.startswith("//"):
                     return redirect(next_url)
                 return redirect(url_for("student_dashboard"))
             else:
                 error = err_msg or "Authentication failed. Please verify your Student ID and Last Name."
 
-    resp = make_response(render_template("student_login.html", error=error, success=success, student_id=student_id, next_url=next_url))
+    resp = make_response(render_template("student_login.html", error=error, info=info, success=success, student_id=student_id, next_url=next_url))
     resp.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
     resp.headers["Pragma"] = "no-cache"
     resp.headers["Expires"] = "0"
@@ -3408,23 +4530,168 @@ def student_login():
     return resp
 
 
+def _find_student_profile_by_email(email: str) -> Optional[Dict[str, Any]]:
+    """Matches a verified @usep.edu.ph email against student_store and course rosters."""
+    email_lower = str(email or "").strip().lower()
+    if not email_lower:
+        return None
+    local_part = email_lower.split("@", 1)[0].strip()
+
+    lookup_fn = getattr(student_store, "lookup_student_by_email", None)
+    if callable(lookup_fn):
+        prof = lookup_fn(email_lower)
+        if isinstance(prof, dict) and prof.get("student_id"):
+            return prof
+
+    try:
+        all_students = student_store._load_students() or {}
+        for sid, rec in all_students.items():
+            if not isinstance(rec, dict):
+                continue
+            rec_email = str(rec.get("email") or "").strip().lower()
+            rec_sid = str(rec.get("student_id") or sid).strip().lower()
+            if rec_email == email_lower or (local_part and rec_sid == local_part):
+                return rec
+    except Exception:
+        pass
+
+    try:
+        for doc in (courses_store.list_all_workflow_courses() or []):
+            bp = doc.get("blueprint") or {}
+            for st in (bp.get("students") or []):
+                if not isinstance(st, dict):
+                    continue
+                st_email = str(st.get("email") or "").strip().lower()
+                raw_sid = str(st.get("student_id") or "").strip()
+                norm_sid = student_store.normalize_student_id(raw_sid).lower()
+                if (st_email and st_email == email_lower) or (local_part and norm_sid == local_part):
+                    reg = student_store.get_or_register_student(raw_sid or local_part, last_name_guess=st.get("last_name") or "")
+                    if isinstance(reg, dict) and reg.get("student_id"):
+                        if not reg.get("email"):
+                            reg["email"] = email_lower
+                        return reg
+                    last_n = (st.get("last_name") or "").strip()
+                    first_n = (st.get("first_name") or "").strip()
+                    full_name = st.get("full_name") or st.get("name") or (f"{last_n}, {first_n}".strip(", ") or raw_sid)
+                    return {
+                        "student_id": student_store.normalize_student_id(raw_sid) or local_part,
+                        "full_name": full_name,
+                        "last_name": last_n,
+                        "first_name": first_n,
+                        "email": st_email or email_lower,
+                        "program_year": st.get("program_year") or bp.get("metadata", {}).get("section") or doc.get("section") or "Engineering",
+                        "signature_data": st.get("signature_data") or "",
+                        "status": "active",
+                        "is_active": 1,
+                    }
+    except Exception:
+        pass
+
+    try:
+        roster_match = student_store.find_student_in_course_rosters(email_lower)
+        if isinstance(roster_match, dict) and roster_match.get("student_id"):
+            reg = student_store.get_or_register_student(roster_match["student_id"], last_name_guess=roster_match.get("last_name") or "")
+            return reg or roster_match
+    except Exception:
+        pass
+
+    return None
+
+
+@app.route("/student/google-login", methods=["POST"], endpoint="student_google_login")
+def student_google_login():
+    csrf_required = app.config.get("WTF_CSRF_ENABLED", True)
+    if csrf_required and not auth._is_csrf_valid():
+        return jsonify({"error": "Invalid or missing security token. Please reload the page and try again."}), 403
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = request.form.to_dict() if request.form else {}
+    id_token = str(data.get("id_token") or "").strip()
+    next_url = str(data.get("next") or request.args.get("next") or "").strip()
+    if not id_token:
+        return jsonify({"error": "Missing Google ID token."}), 400
+
+    verify_fn = getattr(auth, "verify_usep_google_id_token", None)
+    if not callable(verify_fn):
+        return jsonify({"error": "Institutional Google Sign-In verification is currently unavailable."}), 503
+
+    claims, err_msg = verify_fn(id_token)
+    if err_msg or not isinstance(claims, dict):
+        return jsonify({"error": err_msg or "Only official @usep.edu.ph institutional Google accounts are permitted."}), 403
+
+    email = str(claims.get("email") or "").strip().lower()
+    email_verified = bool(claims.get("email_verified", False))
+    if not email_verified or not email.endswith("@usep.edu.ph"):
+        return jsonify({"error": "Only official @usep.edu.ph institutional Google accounts are permitted."}), 403
+
+    profile = _find_student_profile_by_email(email)
+    if not profile:
+        return jsonify({
+            "error": (
+                f"No enrolled student record matched '{email}'. "
+                "Please ensure your @usep.edu.ph email is listed in your course roster or sign in with your Student ID."
+            )
+        }), 403
+
+    is_active = profile.get("is_active", 1)
+    status_str = str(profile.get("status", "active")).lower()
+    if is_active in (0, False, "0", "false") or status_str in ("inactive", "disabled", "suspended"):
+        return jsonify({"error": "Your student account is currently deactivated. Please contact your department administrator."}), 403
+
+    if not profile.get("email"):
+        profile["email"] = email
+
+    if hasattr(auth, "establish_student_session"):
+        auth.establish_student_session(profile, auth_provider="google")
+    else:
+        sid = profile["student_id"]
+        session.clear()
+        session.permanent = True
+        session["username"] = sid
+        session["student_id"] = sid
+        session["student_name"] = profile.get("full_name") or profile.get("name") or sid
+        session["role"] = "student"
+        session["email"] = profile.get("email") or email
+        session["has_signature"] = bool(profile.get("signature_data"))
+        session["auth_provider"] = "google"
+        session["session_id"] = secrets.token_urlsafe(24)
+        auth.touch_session_activity(force=True)
+        auth.get_csrf_token()
+
+    try:
+        student_store._record_student_login(profile["student_id"])
+    except Exception:
+        pass
+
+    redirect_url = next_url if (next_url.startswith("/student") and not next_url.startswith("//")) else url_for("student_dashboard")
+    return jsonify({
+        "success": True,
+        "redirect": redirect_url,
+        "student": {
+            "student_id": profile["student_id"],
+            "full_name": profile.get("full_name") or profile["student_id"],
+            "email": email,
+        },
+    }), 200
+
+
 @app.route("/student/logout", methods=["GET", "POST"], endpoint="student_logout")
 def student_logout():
+    reason = (request.args.get("reason") or request.form.get("reason") or "").strip()
+    sid = session.get("student_id") or session.get("username")
+    sess_id = session.get("session_id")
+    if sid and sess_id:
+        try:
+            import session_tracker
+            session_tracker.remove_session(f"student:{sid}", sess_id)
+        except Exception:
+            pass
     session.clear()
     session.modified = True
-    cookie_name = app.config.get("SESSION_COOKIE_NAME", "__session")
-    remember_name = app.config.get("REMEMBER_COOKIE_NAME", "__session_remember")
-    is_secure = bool(app.config.get("SESSION_COOKIE_SECURE", False))
-    resp = make_response(redirect(url_for("student_login", signed_out=1)))
-    for cname in {cookie_name, "__session", "session", remember_name}:
-        resp.delete_cookie(cname, path="/")
-        resp.delete_cookie(cname, path="/student")
-        resp.delete_cookie(cname)
-        resp.set_cookie(cname, "", expires=0, max_age=0, path="/", secure=is_secure, httponly=True, samesite="Lax")
-    resp.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
-    resp.headers["Pragma"] = "no-cache"
-    resp.headers["Expires"] = "0"
-    resp.headers["Vary"] = "Cookie"
+    target = url_for("student_login", reason=reason) if reason else url_for("student_login", signed_out=1)
+    resp = make_response(redirect(target))
+    auth.expire_session_cookies(resp)
     return resp
 
 
@@ -3495,6 +4762,9 @@ def api_student_sign_acknowledgment():
     sid = user.get("student_id") or user.get("username")
     s_name = user.get("full_name") or sid
 
+    pre_doc = courses_store.find_course(course_id)
+    pre_status = ((pre_doc or {}).get("workflow") or {}).get("status", "").strip().lower()
+
     ok, msg, ack_rec = student_store.record_student_acknowledgment(
         student_id=sid,
         course_id=course_id,
@@ -3506,6 +4776,14 @@ def api_student_sign_acknowledgment():
 
     if not ok:
         return jsonify({"error": msg}), 400
+
+    post_doc = courses_store.find_course(course_id)
+    if post_doc:
+        post_wf = post_doc.get("workflow") if isinstance(post_doc.get("workflow"), dict) else {}
+        if (post_wf.get("status") or "").strip().lower() == "for_dean_approval" and (
+            pre_status == "for_student_acknowledgment" or post_wf.get("auto_endorsed_to_dean")
+        ):
+            _notify_student_ack_threshold_if_transitioned(post_doc, actor=user)
 
     session["has_signature"] = True
 
@@ -3600,6 +4878,19 @@ def api_request_syllabus_revision(course_id):
         import notification_service
         reviewers = syllabus_workflow.get_reviewers_for_step(doc)
         notification_service.notify_revision_requested(doc, user, target_role, reviewers, reason)
+        ccode = str(doc.get("course_code") or (doc.get("blueprint") or {}).get("metadata", {}).get("course_code") or "Course")
+        req_name = user.get("full_name") or user.get("username") or "Faculty"
+        user_notifications.notify_users(
+            reviewers,
+            event_type="revision_requested",
+            title=f"Revision Request: {ccode} ({target_role})",
+            message=f"{req_name} requested to unlock {ccode} for revision: {reason or 'No reason given.'}",
+            target_ribbon="approvals",
+            target_tab="tab-approvals",
+            actor_username=user.get("username") or "",
+            actor_name=req_name,
+            doc=doc,
+        )
 
         return jsonify({
             "success": True,
@@ -3629,16 +4920,64 @@ def api_syllabus_revision_action(course_id):
         status = wf_view.get("status")
 
         import notification_service
+        ccode = str(doc.get("course_code") or (doc.get("blueprint") or {}).get("metadata", {}).get("course_code") or "Course")
+        rev_name = user.get("full_name") or user.get("username") or "Reviewer"
+        authors = user_notifications.resolve_course_author_usernames(doc)
         if status == "draft":
             msg = f"Syllabus revision request approved by Dean! Syllabus is now unlocked for Cycle {wf_view.get('cycle', 2)} updates."
             notification_service.notify_revision_decision(doc, "approved", user, remarks=remarks)
+            user_notifications.notify_users(
+                authors,
+                event_type="revision_approved",
+                title=f"Revision Request Approved: {ccode}",
+                message=f"{rev_name} approved unlocking {ccode} for Cycle {wf_view.get('cycle', 2)} updates.",
+                target_ribbon="syllabus",
+                target_tab="tab-syllabus",
+                actor_username=user.get("username") or "",
+                actor_name=rev_name,
+                doc=doc,
+            )
         elif status == "revision_for_dean":
             msg = "Syllabus revision request endorsed and forwarded to the Dean for final approval."
             reviewers = syllabus_workflow.get_reviewers_for_step(doc)
             notification_service.notify_syllabus_forwarded(doc, "College Dean (Revision Approval)", reviewers, previous_signer=user, remarks=remarks)
+            user_notifications.notify_users(
+                reviewers,
+                event_type="revision_endorsed",
+                title=f"Dean Revision Approval Needed: {ccode}",
+                message=f"{rev_name} endorsed the revision request for {ccode} to the College Dean.",
+                target_ribbon="approvals",
+                target_tab="tab-approvals",
+                actor_username=user.get("username") or "",
+                actor_name=rev_name,
+                doc=doc,
+            )
+            user_notifications.notify_users(
+                authors,
+                event_type="revision_endorsed",
+                title=f"Revision Request Endorsed: {ccode}",
+                message=f"{rev_name} endorsed your revision request for {ccode} to the College Dean.",
+                target_ribbon="syllabus",
+                target_tab="tab-syllabus",
+                actor_username=user.get("username") or "",
+                actor_name=rev_name,
+                doc=doc,
+                exclude_actor=True,
+            )
         elif status == "approved":
             msg = "Syllabus revision request was rejected. The syllabus remains approved and locked."
             notification_service.notify_revision_decision(doc, "rejected", user, remarks=remarks)
+            user_notifications.notify_users(
+                authors,
+                event_type="revision_rejected",
+                title=f"Revision Request Rejected: {ccode}",
+                message=f"{rev_name} rejected the revision request for {ccode}. Remarks: {remarks or 'None provided.'}",
+                target_ribbon="syllabus",
+                target_tab="tab-syllabus",
+                actor_username=user.get("username") or "",
+                actor_name=rev_name,
+                doc=doc,
+            )
         else:
             msg = "Revision request updated."
         return jsonify({
@@ -3690,7 +5029,7 @@ def api_send_course_reminder(course_id):
     q_age = syllabus_workflow.get_queue_age(doc)
     days = q_age.get("days_in_queue", 0.0)
     notification_service.notify_bottleneck_reminder(doc, reviewers, days)
-    now_iso = datetime.now().isoformat(timespec="seconds")
+    now_iso = time_utils.now_iso()
     wf["last_reminder_sent_at"] = now_iso
     syllabus_workflow._log(
         wf,
@@ -3819,6 +5158,587 @@ def api_request_class_record_revision(course_id):
 
 
 # =========================================================================
+# CLO ASSESSMENT REPORT (FM-USeP-MID-10) AUTO-SYNC, PERSISTENCE & WORKFLOW
+# =========================================================================
+
+def _build_synced_clo_report_payload(
+    doc: Dict[str, Any],
+    force_sync: bool = False,
+    regenerate_narratives: bool = False,
+    use_ai: bool = False,
+    explicit_gemini_key: str = "",
+) -> Dict[str, Any]:
+    """
+    Synchronizes approved syllabus course_outcomes, summative syllabus_assessment_activities,
+    and rubrics with persisted metadata["course_assessment_plan"] and blueprint["clo_report"],
+    computing live per-CLO metrics and data-driven (or optional Gemini AI) narratives.
+    Preserves existing faculty manual edits unless force_sync=True or regenerate_narratives=True.
+    """
+    raw_bp = (doc or {}).get("blueprint") if isinstance(doc, dict) else {}
+    bp = copy.deepcopy(raw_bp) if isinstance(raw_bp, dict) else {}
+    meta = bp.get("metadata") if isinstance(bp.get("metadata"), dict) else {}
+
+    raw_outcomes = bp.get("course_outcomes")
+    outcomes = [
+        copy.deepcopy(co) for co in (raw_outcomes if isinstance(raw_outcomes, list) else [])
+        if isinstance(co, dict) and str(co.get("co_id") or "").strip()
+    ]
+    raw_rubrics = bp.get("rubrics")
+    rubrics = [
+        copy.deepcopy(r) for r in (raw_rubrics if isinstance(raw_rubrics, list) else [])
+        if isinstance(r, dict)
+    ]
+
+    raw_acts = meta.get("syllabus_assessment_activities")
+    if not isinstance(raw_acts, list):
+        raw_acts = []
+
+    syl_acts: List[Dict[str, Any]] = []
+    for a in raw_acts:
+        if not isinstance(a, dict):
+            continue
+        code = str(a.get("code") or "").strip().upper()
+        atype = str(a.get("type") or "").strip().lower()
+        is_formative = atype.startswith("form") or code.startswith("FA")
+        is_summative = atype.startswith("summ") or code.startswith("SA")
+        try:
+            wt_val = float(a.get("weight_pct") or 0.0)
+        except (TypeError, ValueError):
+            wt_val = 0.0
+        if not is_formative and (is_summative or wt_val > 0) and (code or str(a.get("activity") or "").strip()):
+            syl_acts.append(copy.deepcopy(a))
+
+    if not syl_acts:
+        seen_codes: Set[str] = set()
+        for cat in (bp.get("categories") or []):
+            if not isinstance(cat, dict):
+                continue
+            if str(cat.get("assessment_type") or "SA").strip().upper() != "SA":
+                continue
+            a_code = str(cat.get("assessment_code") or "").strip().upper()
+            if not a_code or a_code in seen_codes:
+                continue
+            seen_codes.add(a_code)
+            clos_found: List[str] = []
+            for it in (cat.get("items") or []):
+                if not isinstance(it, dict):
+                    continue
+                for tok in re.split(r"[,;/]+", str(it.get("co_id") or "")):
+                    t_clean = tok.strip().upper()
+                    if t_clean and t_clean not in clos_found:
+                        clos_found.append(t_clean)
+            try:
+                wt_val = float(cat.get("weight_pct") or 0.0)
+            except (TypeError, ValueError):
+                wt_val = 0.0
+            syl_acts.append({
+                "code": a_code,
+                "activity": str(cat.get("name") or a_code).strip(),
+                "type": "Summative",
+                "weight_pct": wt_val,
+                "clo_aligned": ", ".join(clos_found),
+            })
+
+    def_rubric_text = (
+        "Objective / Concept-type Items Score / Problem Solving Items Score "
+        "(with Rubric in Problem Solving) / Short Essay Items Score (with Rubric in Short Essay)"
+    )
+    existing_plan_raw = meta.get("course_assessment_plan")
+    existing_plan = [
+        copy.deepcopy(r) for r in existing_plan_raw
+        if isinstance(r, dict) and not str(r.get("code") or "").strip().upper().startswith("FA")
+    ] if isinstance(existing_plan_raw, list) else []
+
+    co_ids = [str(co.get("co_id") or "").strip() for co in outcomes]
+
+    if existing_plan and not force_sync:
+        cap_out = existing_plan
+        for row in cap_out:
+            c_plans = row.get("clo_plans")
+            if not isinstance(c_plans, dict):
+                c_plans = {}
+                row["clo_plans"] = c_plans
+            for co_id in co_ids:
+                if co_id and co_id not in c_plans:
+                    c_plans[co_id] = "N/A"
+    else:
+        existing_by_code = {
+            str(r.get("code") or "").strip().upper(): r
+            for r in existing_plan if str(r.get("code") or "").strip()
+        }
+        cap_out = []
+        for idx, act in enumerate(syl_acts):
+            code = str(act.get("code") or f"SA{idx + 1}").strip().upper()
+            act_name = str(act.get("activity") or act.get("description") or code).strip()
+            try:
+                wt = float(act.get("weight_pct") or 0.0)
+            except (TypeError, ValueError):
+                wt = 0.0
+            label = f"{act_name} ({wt:.0f}%)"
+            aligned_raw = str(act.get("clo_aligned") or "").strip()
+            aligned_clos = _parse_item_clo_list(aligned_raw, co_ids) if aligned_raw else []
+            existing_row = existing_by_code.get(code) if not force_sync else None
+
+            rubric_desc = def_rubric_text
+            matched_rubric = next(
+                (r for r in rubrics if any(str(ac).strip().upper() == code for ac in (r.get("assessment_codes") or []))),
+                None,
+            )
+            if matched_rubric and str(matched_rubric.get("title") or "").strip():
+                rubric_desc = f"{str(matched_rubric['title']).strip()} (Rubric-evaluated)"
+            elif str(act.get("description") or "").strip():
+                rubric_desc = str(act["description"]).strip()
+
+            clo_plans: Dict[str, str] = {}
+            for co_id in co_ids:
+                if existing_row and isinstance(existing_row.get("clo_plans"), dict) and co_id in existing_row["clo_plans"]:
+                    clo_plans[co_id] = existing_row["clo_plans"][co_id]
+                else:
+                    is_aligned = (not aligned_clos) or any(c.upper() == co_id.upper() for c in aligned_clos)
+                    clo_plans[co_id] = rubric_desc if is_aligned else "N/A"
+
+            cap_out.append({
+                "code": code,
+                "component_name": (existing_row.get("component_name") if existing_row and existing_row.get("component_name") else label),
+                "weight_pct": wt if wt > 0 else (existing_row.get("weight_pct", 0.0) if existing_row else 0.0),
+                "block_height": (existing_row.get("block_height") if existing_row and existing_row.get("block_height") else 70),
+                "clo_plans": clo_plans,
+            })
+
+    existing_clo_rep = bp.get("clo_report")
+    clo_rep = copy.deepcopy(existing_clo_rep) if isinstance(existing_clo_rep, dict) else {}
+    remarks_by_clo = clo_rep.get("remarks_by_clo") if isinstance(clo_rep.get("remarks_by_clo"), dict) else {}
+    actions_by_clo = clo_rep.get("actions_needed_by_clo") if isinstance(clo_rep.get("actions_needed_by_clo"), dict) else {}
+    target_overrides = clo_rep.get("target_overrides") if isinstance(clo_rep.get("target_overrides"), dict) else {}
+    auto_by_clo = clo_rep.get("auto_generated_by_clo") if isinstance(clo_rep.get("auto_generated_by_clo"), dict) else {}
+    for co_id in co_ids:
+        remarks_by_clo.setdefault(co_id, "")
+        actions_by_clo.setdefault(co_id, "")
+
+    now_iso = time_utils.now_iso()
+    clo_rep_out = {
+        **clo_rep,
+        "remarks_by_clo": remarks_by_clo,
+        "actions_needed_by_clo": actions_by_clo,
+        "general_remarks": str(clo_rep.get("general_remarks") or ""),
+        "target_overrides": target_overrides,
+        "auto_generated_by_clo": auto_by_clo,
+        "updated_at": str(clo_rep.get("updated_at") or ""),
+        "last_synced_at": now_iso if (force_sync or not clo_rep.get("last_synced_at")) else str(clo_rep.get("last_synced_at")),
+    }
+
+    current_sig = clo_narrative_engine.compute_score_signature(bp)
+    clo_metrics, sa_rows, overall_weighted = clo_narrative_engine.compute_clo_metrics(bp)
+
+    narratives_empty = bool(co_ids) and (
+        not any(str(remarks_by_clo.get(c) or "").strip() for c in co_ids)
+        or not any(str(actions_by_clo.get(c) or "").strip() for c in co_ids)
+        or not str(clo_rep_out.get("general_remarks") or "").strip()
+    )
+    sig_changed = bool(co_ids) and (str(clo_rep.get("score_signature") or "") != current_sig)
+    is_locked = clo_report_workflow.is_clo_report_locked(doc) if isinstance(doc, dict) else False
+
+    narratives_updated = False
+    generation_source = str(clo_rep.get("generation_source") or "deterministic")
+    should_generate = bool(co_ids) and (
+        force_sync or regenerate_narratives or narratives_empty or sig_changed
+    ) and (not is_locked or force_sync or regenerate_narratives)
+
+    if should_generate:
+        doc_ctx = copy.deepcopy(doc) if isinstance(doc, dict) else {}
+        doc_ctx["blueprint"] = bp
+        bp["clo_report"] = clo_rep_out
+        gen_res = clo_narrative_engine.generate_clo_narratives(
+            doc_ctx,
+            force_regenerate=bool(regenerate_narratives),
+            use_ai=bool(use_ai),
+            gemini_api_key=explicit_gemini_key,
+        )
+        clo_rep_out["remarks_by_clo"] = gen_res["remarks_by_clo"]
+        clo_rep_out["actions_needed_by_clo"] = gen_res["actions_needed_by_clo"]
+        clo_rep_out["general_remarks"] = gen_res["general_remarks"]
+        clo_rep_out["auto_generated_by_clo"] = gen_res["auto_generated_by_clo"]
+        clo_rep_out["auto_generated_general_remarks"] = gen_res["auto_generated_general_remarks"]
+        clo_rep_out["manual_general_remarks"] = gen_res["manual_general_remarks"]
+        clo_rep_out["score_signature"] = gen_res["score_signature"]
+        clo_rep_out["generation_source"] = gen_res["generation_source"]
+        clo_rep_out["last_auto_refreshed_at"] = now_iso
+        clo_rep_out["updated_at"] = now_iso
+        clo_metrics = gen_res["clo_metrics"]
+        sa_rows = gen_res["sa_rows"]
+        overall_weighted = gen_res["overall_weighted"]
+        generation_source = gen_res["generation_source"]
+        narratives_updated = True
+    elif not clo_rep_out.get("score_signature"):
+        clo_rep_out["score_signature"] = current_sig
+
+    return {
+        "course_outcomes": outcomes,
+        "synced_outcomes": outcomes,
+        "rubrics": rubrics,
+        "syllabus_assessment_activities": syl_acts,
+        "synced_assessments": syl_acts,
+        "course_assessment_plan": cap_out,
+        "clo_report": clo_rep_out,
+        "sa_rows": sa_rows,
+        "overall_weighted": overall_weighted,
+        "clo_metrics": clo_metrics,
+        "generation_source": generation_source,
+        "narratives_updated": narratives_updated,
+        "synced_hash": syllabus_workflow.compute_hash(bp) if bp else "",
+    }
+
+
+@app.route("/api/courses/<course_id>/clo-report", methods=["GET"])
+def api_get_course_clo_report(course_id):
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    doc = courses_store.find_course(course_id)
+    if not doc:
+        return jsonify({"error": f"Course '{course_id}' not found."}), 404
+    if not (
+        _user_can_edit_course(user, doc)
+        or is_authorized_oversight_user(user)
+        or clo_report_workflow.user_can_review_clo_report(user, doc)
+    ):
+        return jsonify({"error": "Forbidden: you do not have access to this course's CLO Report."}), 403
+
+    force_raw = str(request.args.get("force_sync") or "").strip().lower()
+    force_sync = force_raw in ("1", "true", "yes")
+    synced = _build_synced_clo_report_payload(
+        doc,
+        force_sync=force_sync,
+        regenerate_narratives=False,
+        use_ai=False,
+    )
+
+    if (
+        (force_sync or synced.get("narratives_updated"))
+        and not clo_report_workflow.is_clo_report_locked(doc)
+        and _user_can_edit_course(user, doc)
+    ):
+        try:
+            updated, err_msg = courses_store.patch_course_delta(
+                course_id,
+                {
+                    "course_assessment_plan": synced["course_assessment_plan"],
+                    "clo_report_patch": synced["clo_report"],
+                },
+                actor=user["username"],
+            )
+            if updated and not err_msg:
+                doc = updated
+        except Exception as _persist_err:
+            logger.debug("Non-fatal CLO report auto-sync persist error for %s: %s", course_id, _persist_err)
+
+    clo_view = clo_report_workflow.public_clo_report_workflow_view(doc, user)
+    bp = doc.get("blueprint") or {}
+    meta = bp.get("metadata") or {}
+    wf = doc.get("workflow") or {}
+    return jsonify({
+        "success": True,
+        "course_id": doc.get("id") or course_id,
+        "course_code": doc.get("course_code") or meta.get("course_code") or "",
+        "course_title": doc.get("course_title") or meta.get("course_title") or "",
+        "section": doc.get("section") or meta.get("section") or "",
+        "clo_report_workflow": clo_view,
+        "approved_syllabus": {
+            "status": wf.get("status", "draft"),
+            "approved_at": wf.get("dean_approved_at") or wf.get("approved_at"),
+        },
+        **synced,
+    })
+
+
+@app.route("/api/courses/<course_id>/clo-report/sync", methods=["POST"])
+@faculty_tools_required
+def api_sync_course_clo_report(course_id):
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    doc = courses_store.find_course(course_id)
+    if not doc:
+        return jsonify({"error": f"Course '{course_id}' not found."}), 404
+    if not _user_can_edit_course(user, doc):
+        return jsonify({"error": "Forbidden: you do not own or co-author this course."}), 403
+    if clo_report_workflow.is_clo_report_locked(doc):
+        return jsonify({"error": "CLO Report is locked during review or after approval."}), 409
+
+    body = request.get_json(silent=True) or {}
+    use_ai = bool(body.get("use_ai", True))
+    explicit_gemini_key = str(body.get("gemini_api_key") or "").strip()
+
+    synced = _build_synced_clo_report_payload(
+        doc,
+        force_sync=True,
+        regenerate_narratives=True,
+        use_ai=use_ai,
+        explicit_gemini_key=explicit_gemini_key,
+    )
+
+    updated, err_msg = courses_store.patch_course_delta(
+        course_id,
+        {
+            "course_assessment_plan": synced["course_assessment_plan"],
+            "clo_report_patch": synced["clo_report"],
+        },
+        actor=user["username"],
+    )
+    if err_msg or not updated:
+        code = 409 if err_msg and "locked" in err_msg.lower() else 400
+        return jsonify({"error": err_msg or "Failed to persist synced CLO Report."}), code
+
+    updated_bp = updated.get("blueprint") or {}
+    updated_meta = updated_bp.get("metadata") or {}
+    clo_view = clo_report_workflow.public_clo_report_workflow_view(updated, user)
+    wf = updated.get("workflow") or {}
+    return jsonify({
+        "success": True,
+        "course_id": updated.get("id") or course_id,
+        "course_assessment_plan": updated_meta.get("course_assessment_plan") or synced["course_assessment_plan"],
+        "clo_report": updated_bp.get("clo_report") or synced["clo_report"],
+        "clo_report_workflow": clo_view,
+        "synced_outcomes": synced["synced_outcomes"],
+        "synced_assessments": synced["synced_assessments"],
+        "clo_metrics": synced["clo_metrics"],
+        "generation_source": synced["generation_source"],
+        "sa_rows": synced["sa_rows"],
+        "overall_weighted": synced["overall_weighted"],
+        "synced_hash": synced["synced_hash"],
+        "approved_syllabus": {
+            "status": wf.get("status", "draft"),
+            "approved_at": wf.get("dean_approved_at") or wf.get("approved_at"),
+        },
+    })
+
+
+@app.route("/api/courses/<course_id>/clo-report", methods=["PUT"])
+@faculty_tools_required
+def api_save_course_clo_report(course_id):
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    doc = courses_store._find_course_raw(course_id)
+    if not doc:
+        return jsonify({"error": f"Course '{course_id}' not found."}), 404
+    if not _user_can_edit_course(user, doc):
+        return jsonify({"error": "Forbidden: you do not own or co-author this course."}), 403
+    if clo_report_workflow.is_clo_report_locked(doc):
+        return jsonify({"error": "CLO Report is locked during review or after approval."}), 409
+
+    data = request.get_json(silent=True) or {}
+    clo_patch: Dict[str, Any] = {}
+    if isinstance(data.get("clo_report"), dict):
+        clo_patch.update(data["clo_report"])
+    for k in (
+        "remarks_by_clo",
+        "actions_needed_by_clo",
+        "general_remarks",
+        "target_overrides",
+        "last_synced_at",
+        "auto_generated_by_clo",
+        "manual_general_remarks",
+        "auto_generated_general_remarks",
+    ):
+        if k in data:
+            clo_patch[k] = data[k]
+
+    delta_payload: Dict[str, Any] = {}
+    if clo_patch:
+        delta_payload["clo_report_patch"] = clo_patch
+    if isinstance(data.get("course_assessment_plan"), list):
+        delta_payload["course_assessment_plan"] = data["course_assessment_plan"]
+    if not delta_payload:
+        delta_payload["clo_report_patch"] = {}
+
+    updated, err_msg = courses_store.patch_course_delta(course_id, delta_payload, actor=user["username"])
+    if err_msg or not updated:
+        code = 409 if err_msg and "locked" in err_msg.lower() else 400
+        return jsonify({"error": err_msg or "Failed to save CLO Report."}), code
+
+    updated_bp = updated.get("blueprint") or {}
+    updated_meta = updated_bp.get("metadata") or {}
+    clo_view = clo_report_workflow.public_clo_report_workflow_view(updated, user)
+    return jsonify({
+        "success": True,
+        "course_id": updated.get("id") or course_id,
+        "clo_report": updated_bp.get("clo_report") or {},
+        "course_assessment_plan": updated_meta.get("course_assessment_plan") or [],
+        "clo_report_workflow": clo_view,
+        "updated_at": updated.get("updated_at"),
+    })
+
+
+@app.route("/api/courses/<course_id>/clo-report/submit", methods=["POST"])
+@faculty_tools_required
+def api_submit_course_clo_report(course_id):
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    doc = courses_store.find_course(course_id)
+    if not doc:
+        return jsonify({"error": f"Course '{course_id}' not found."}), 404
+
+    data = request.get_json(silent=True) or {}
+    notes = (data.get("notes") or data.get("submission_notes") or "").strip()
+    sig_data = data.get("signature_data") or user.get("signature_data") or ""
+    try:
+        clo_report_workflow.submit_clo_report(doc, user, notes=notes, signature_data=sig_data)
+        courses_store.save_course_doc(doc)
+        clo_view = clo_report_workflow.public_clo_report_workflow_view(doc, user)
+
+        reviewers = clo_report_workflow.next_reviewers_for_clo_report(doc)
+        bp = doc.get("blueprint") or {}
+        meta = bp.get("metadata") or {}
+        ccode = str(doc.get("course_code") or meta.get("course_code") or "Course")
+        sec = str(doc.get("section") or meta.get("section") or "")
+        actor_uname = user.get("username") or ""
+        actor_name = user.get("full_name") or actor_uname or "Faculty"
+        user_notifications.notify_users(
+            reviewers,
+            event_type="clo_report_submitted",
+            title=f"CLO Report Awaiting {clo_view['target_reviewer_label']}: {ccode}",
+            message=f"{actor_name} submitted the CLO Assessment Report for {ccode} ({sec}) for your review.",
+            target_ribbon="approvals",
+            target_tab="tab-approvals",
+            actor_username=actor_uname,
+            actor_name=actor_name,
+            doc=doc,
+        )
+        return jsonify({
+            "success": True,
+            "message": f"CLO Report submitted for {clo_view['target_reviewer_label']} review.",
+            "clo_report_workflow": clo_view,
+        })
+    except clo_report_workflow.CLOReportWorkflowError as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@app.route("/api/courses/<course_id>/clo-report/review", methods=["POST"])
+def api_review_course_clo_report(course_id):
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    doc = courses_store.find_course(course_id)
+    if not doc:
+        return jsonify({"error": f"Course '{course_id}' not found."}), 404
+
+    data = request.get_json(silent=True) or {}
+    decision = (data.get("decision") or "approve").strip().lower()
+    remarks = (data.get("remarks") or "").strip()
+    sig_data = data.get("signature_data") or user.get("signature_data") or ""
+    try:
+        clo_report_workflow.review_clo_report(doc, user, decision=decision, remarks=remarks, signature_data=sig_data)
+        courses_store.save_course_doc(doc)
+        clo_view = clo_report_workflow.public_clo_report_workflow_view(doc, user)
+
+        authors = user_notifications.resolve_course_author_usernames(doc)
+        bp = doc.get("blueprint") or {}
+        meta = bp.get("metadata") or {}
+        ccode = str(doc.get("course_code") or meta.get("course_code") or "Course")
+        actor_uname = user.get("username") or ""
+        actor_name = user.get("full_name") or actor_uname or "Reviewer"
+        if decision == "return":
+            user_notifications.notify_users(
+                authors,
+                event_type="clo_report_returned",
+                title=f"CLO Report Returned: {ccode}",
+                message=f"{actor_name} returned the CLO Assessment Report for {ccode}. Remarks: {remarks}",
+                target_ribbon="clo_report",
+                target_tab="tab-clo-report",
+                actor_username=actor_uname,
+                actor_name=actor_name,
+                doc=doc,
+                exclude_actor=True,
+            )
+            msg = f"CLO Report returned for revision. ({clo_view['status_label']})"
+        else:
+            user_notifications.notify_users(
+                authors,
+                event_type="clo_report_approved",
+                title=f"CLO Report Approved: {ccode}",
+                message=f"{actor_name} approved the CLO Assessment Report for {ccode}.",
+                target_ribbon="clo_report",
+                target_tab="tab-clo-report",
+                actor_username=actor_uname,
+                actor_name=actor_name,
+                doc=doc,
+                exclude_actor=True,
+            )
+            msg = f"CLO Report approved and locked. ({clo_view['status_label']})"
+        return jsonify({
+            "success": True,
+            "message": msg,
+            "clo_report_workflow": clo_view,
+        })
+    except clo_report_workflow.CLOReportWorkflowError as e:
+        err_str = str(e)
+        status_code = 403 if "only the authorized" in err_str.lower() else 400
+        return jsonify({"error": err_str}), status_code
+
+
+@app.route("/api/workflow/clo-reports", methods=["GET"])
+def api_get_workflow_clo_reports():
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+
+    all_courses = courses_store.list_all_workflow_courses()
+    pending_action_for_me: List[Dict[str, Any]] = []
+    my_submitted_clo_reports: List[Dict[str, Any]] = []
+    institutional_clo_reports: List[Dict[str, Any]] = []
+
+    w_roles = {str(r).strip().lower() for r in (user.get("workflow_roles") or []) if str(r).strip()}
+    if user.get("role"):
+        w_roles.add(str(user.get("role")).strip().lower())
+    is_admin = (user.get("role") == "admin")
+    is_staff = (user.get("role") == "staff" or "staff" in w_roles)
+    can_view_institutional = is_authorized_oversight_user(user)
+    user_lower = (user.get("username") or "").strip().lower()
+
+    for c in all_courses:
+        doc_raw = c.pop("doc_raw", None)
+        if not isinstance(doc_raw, dict):
+            continue
+        clo_view = clo_report_workflow.public_clo_report_workflow_view(doc_raw, user)
+        c["clo_report_workflow"] = clo_view
+        c["clo_report_status"] = clo_view.get("status", "draft")
+        c["user_can_review_clo"] = bool(clo_view.get("can_review"))
+
+        owner_lower = (c.get("owner") or "").strip().lower()
+        is_owner = (owner_lower == user_lower)
+        authors = c.get("authors") or courses_store.get_doc_authors(doc_raw)
+        author_unames = {(a.get("username") or "").strip().lower() for a in authors if isinstance(a, dict)}
+        is_author = is_owner or (user_lower in author_unames)
+        c["is_owner"] = is_owner
+
+        if clo_view.get("can_review") and clo_view.get("status") in {"for_program_head", "for_associate_dean"}:
+            pending_action_for_me.append(c)
+
+        if is_author:
+            my_submitted_clo_reports.append(c)
+
+        if can_view_institutional:
+            if "program_head" in w_roles and not (
+                is_admin or is_staff or "dean" in w_roles or "associate_dean" in w_roles or "qa_head" in w_roles
+            ):
+                p_codes = {str(p).strip().upper() for p in (user.get("program_codes") or []) if str(p).strip()}
+                c_prog = str(c.get("program_code") or (doc_raw.get("program_code") or "")).strip().upper()
+                if not p_codes or "*" in p_codes or c_prog in p_codes:
+                    institutional_clo_reports.append(c)
+            else:
+                institutional_clo_reports.append(c)
+
+    return jsonify({
+        "pending_action_for_me": pending_action_for_me,
+        "my_submitted_clo_reports": my_submitted_clo_reports,
+        "institutional_clo_reports": institutional_clo_reports,
+        "pending_count": len(pending_action_for_me),
+    })
+
+
+# =========================================================================
 # STAFF OVERSIGHT ANALYTICS & AUTO-GENERATED AUDIT REPORTS
 # =========================================================================
 
@@ -3930,6 +5850,101 @@ def api_get_pgo_node_drilldown():
     except Exception as exc:
         app.logger.exception("PGO Node Drilldown failed: %s", exc)
         return jsonify({"error": f"Unable to load PGO node details: {exc}"}), 500
+
+
+# =========================================================================
+# CDIO SYLLABUS 3.0 & IGA QUANTIFICATION, EXPORT, AND RBAC DASHBOARDS API
+# =========================================================================
+
+@app.route("/api/courses/<course_id>/cdio-iga-report", methods=["GET"])
+def api_course_cdio_iga_report(course_id):
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+    if user.get("role") == "student":
+        return jsonify({"error": "Forbidden: CDIO & IGA reports are for Faculty and Academic Leadership."}), 403
+
+    doc = courses_store.find_course(course_id)
+    if not doc:
+        return jsonify({"error": f"Course '{course_id}' not found."}), 404
+
+    import cdio_iga_engine
+    if not cdio_iga_engine.user_can_view_course(user, doc):
+        return jsonify({"error": "Forbidden: you do not have access to this course report."}), 403
+
+    try:
+        report = cdio_iga_engine.compute_course_cdio_iga_report(doc)
+        return jsonify(report)
+    except Exception as exc:
+        app.logger.exception("Course CDIO/IGA report failed for %s: %s", course_id, exc)
+        return jsonify({"error": f"Unable to compute CDIO & IGA report: {exc}"}), 500
+
+
+@app.route("/api/courses/<course_id>/export-cdio-iga-report", methods=["GET"])
+def api_export_course_cdio_iga_report(course_id):
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+    if user.get("role") == "student":
+        return jsonify({"error": "Forbidden: CDIO & IGA exports are for Faculty and Academic Leadership."}), 403
+
+    doc = courses_store.find_course(course_id)
+    if not doc:
+        return jsonify({"error": f"Course '{course_id}' not found."}), 404
+
+    import cdio_iga_engine
+    if not cdio_iga_engine.user_can_view_course(user, doc):
+        return jsonify({"error": "Forbidden: you do not have access to export this course report."}), 403
+
+    fmt = (request.args.get("format") or "xlsx").strip().lower()
+    if fmt not in ("xlsx", "csv"):
+        return jsonify({"error": f"Unsupported export format '{fmt}'. Use 'xlsx' or 'csv'."}), 400
+
+    report = cdio_iga_engine.compute_course_cdio_iga_report(doc)
+    safe_code = re.sub(r'[\\/*?:"<>|\s]+', "_", str(report.get("course_code") or "Course").strip()) or "Course"
+    safe_sec = re.sub(r'[\\/*?:"<>|\s]+', "_", str(report.get("section") or "Section").strip()) or "Section"
+
+    if fmt == "csv":
+        csv_bytes = cdio_iga_engine.export_course_cdio_iga_csv(report)
+        filename = f"{safe_code}_{safe_sec}_CDIO_IGA_Report.csv"
+        return send_file(
+            io.BytesIO(csv_bytes),
+            as_attachment=True,
+            download_name=filename,
+            mimetype="text/csv; charset=utf-8",
+        )
+
+    xlsx_bytes = cdio_iga_engine.export_course_cdio_iga_xlsx(report)
+    filename = f"{safe_code}_{safe_sec}_CDIO_IGA_Report.xlsx"
+    return send_file(
+        io.BytesIO(xlsx_bytes),
+        as_attachment=True,
+        download_name=filename,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+
+@app.route("/api/dashboard/iga-cdio", methods=["GET"])
+def api_dashboard_iga_cdio():
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+    if user.get("role") == "student":
+        return jsonify({"error": "Forbidden: IGA & CDIO dashboards are for Faculty and Academic Leadership."}), 403
+
+    try:
+        import cdio_iga_engine
+        program_filter = request.args.get("program", "ALL")
+        course_filter = request.args.get("course_id", "ALL")
+        payload = cdio_iga_engine.build_iga_cdio_dashboard(
+            user=user,
+            program_filter=program_filter,
+            course_filter=course_filter,
+        )
+        return jsonify(payload)
+    except Exception as exc:
+        app.logger.exception("IGA & CDIO dashboard failed: %s", exc)
+        return jsonify({"error": f"Unable to load IGA & CDIO dashboard: {exc}"}), 500
 
 
 # =========================================================================
@@ -4100,6 +6115,35 @@ def _run_built_in_local_ocr(raw_bytes: bytes) -> tuple:
     if img_obj.mode not in ("RGB", "L"):
         img_obj = img_obj.convert("RGB")
 
+    # 0. Try PaddleOCR if installed
+    try:
+        import paddle_ocr_engine
+        if hasattr(paddle_ocr_engine, "ocr_words_paddle") and (
+            not hasattr(paddle_ocr_engine, "is_paddleocr_available")
+            or paddle_ocr_engine.is_paddleocr_available()
+        ):
+            p_res = paddle_ocr_engine.ocr_words_paddle(img_obj)
+            if isinstance(p_res, tuple) and p_res and isinstance(p_res[0], list):
+                lines_map: Dict[int, List[str]] = {}
+                for w in p_res[0]:
+                    if isinstance(w, dict) and str(w.get("text") or "").strip():
+                        ln_idx = int(w.get("line_num") or 0)
+                        lines_map.setdefault(ln_idx, []).append(str(w["text"]).strip())
+                p_txt = "\n".join(" ".join(lines_map[k]) for k in sorted(lines_map.keys())).strip()
+                if p_txt:
+                    return p_txt, "paddleocr"
+        elif hasattr(paddle_ocr_engine, "extract_text_from_bytes"):
+            p_txt = (paddle_ocr_engine.extract_text_from_bytes(raw_bytes) or "").strip()
+            if p_txt:
+                return p_txt, "paddle_ocr"
+        elif hasattr(paddle_ocr_engine, "ocr_image"):
+            p_res = paddle_ocr_engine.ocr_image(img_obj)
+            p_txt = (p_res.get("text") if isinstance(p_res, dict) else str(p_res or "")).strip()
+            if p_txt:
+                return p_txt, "paddle_ocr"
+    except Exception:
+        pass
+
     # 1. Try pytesseract if installed
     try:
         import pytesseract
@@ -4169,148 +6213,133 @@ def _run_built_in_local_ocr(raw_bytes: bytes) -> tuple:
 def api_syllabus_section_ocr_extract():
     """
     Performs OCR / Vision extraction for a specific Course Syllabus Creator (Step 1)
-    section from an uploaded/clipboard-pasted image or raw text payload.
-    Defaults to the built-in out-of-the-box OCR engine (zero config required),
-    with optional specialized Gemini Vision model override.
+    section (or `full_syllabus`) from an uploaded/clipboard-pasted image, PDF, or raw text.
+    Delegates to `syllabus_parser.extract_syllabus_section_from_image_or_text` for
+    multi-stage image preprocessing + layout-aware table/document extraction.
     """
     import base64
-    import json as _json
-    import requests as _req
+    from syllabus_parser import (
+        SYLLABUS_OCR_SECTION_PROMPTS,
+        extract_pdf_multipage_with_diagnostics,
+        extract_syllabus_section_from_image_or_text,
+        parse_syllabus_ocr_section,
+    )
 
     payload = request.get_json(silent=True) if request.is_json else None
+    image_bytes = None
+    filename = ""
     if payload:
-        section_key = str(payload.get("section_key") or "learning_plan").strip()
+        section_key = str(payload.get("section_key") or "learning_plan").strip().lower()
         ocr_mode = str(payload.get("ocr_mode") or "default").strip().lower()
-        gemini_key = str(payload.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY") or "").strip()
+        explicit_req_key = str(payload.get("gemini_api_key") or "").strip()
+        gemini_key = str(explicit_req_key or os.environ.get("GEMINI_API_KEY") or "").strip()
         raw_text_in = str(payload.get("raw_text") or "").strip()
         img_b64 = str(payload.get("image_base64") or "").strip()
         mime_type = str(payload.get("mime_type") or "image/png").strip()
+        filename = str(payload.get("filename") or "").strip()
+        program_code = str(payload.get("program_code") or "EE").strip() or "EE"
         if "," in img_b64 and img_b64.startswith("data:"):
             hdr, img_b64 = img_b64.split(",", 1)
             if ":" in hdr and ";" in hdr:
                 mime_type = hdr.split(":", 1)[1].split(";", 1)[0]
     else:
-        section_key = str(request.form.get("section_key") or "learning_plan").strip()
+        section_key = str(request.form.get("section_key") or "learning_plan").strip().lower()
         ocr_mode = str(request.form.get("ocr_mode") or "default").strip().lower()
-        gemini_key = str(request.form.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY") or "").strip()
+        explicit_req_key = str(request.form.get("gemini_api_key") or "").strip()
+        gemini_key = str(explicit_req_key or os.environ.get("GEMINI_API_KEY") or "").strip()
         raw_text_in = str(request.form.get("raw_text") or "").strip()
+        program_code = str(request.form.get("program_code") or "EE").strip() or "EE"
         img_b64 = ""
         mime_type = "image/png"
         up_file = request.files.get("image") or request.files.get("file")
         if up_file and up_file.filename:
-            raw_bytes = up_file.read()
+            filename = up_file.filename
+            image_bytes = up_file.read()
             mime_type = up_file.mimetype or "image/png"
-            img_b64 = base64.b64encode(raw_bytes).decode("ascii")
 
-    if section_key not in _SYLLABUS_OCR_SECTION_PROMPTS:
+    if section_key not in SYLLABUS_OCR_SECTION_PROMPTS:
         return jsonify({"error": f"Unknown syllabus section '{section_key}'."}), 400
 
-    # 1. If explicit raw text was sent without an image, parse directly
-    if raw_text_in and not img_b64:
-        parsed = _parse_ocr_raw_text_fallback(section_key, raw_text_in)
-        return jsonify({
-            "success": True,
-            "engine": "structured_text_parser",
-            "section_key": section_key,
-            "raw_text": raw_text_in,
-            "data": parsed,
-        })
-
-    if not img_b64 and not raw_text_in:
-        return jsonify({"error": "Please upload an image, paste a screenshot (Ctrl+V), or provide extracted text."}), 400
-
-    # 2. Specialized Vision Model Override (when chosen under Advanced or an explicit API key was supplied)
-    explicit_req_key = str((payload or request.form).get("gemini_api_key") or "").strip()
-    use_specialized_gemini = bool(
-        gemini_key and (ocr_mode.startswith("gemini") or bool(explicit_req_key))
+    # Handle PDF file uploads directly inside the OCR modal via hybrid multi-page PDF + OCR parser
+    is_pdf = (
+        (mime_type.lower() == "application/pdf")
+        or filename.lower().endswith(".pdf")
+        or (img_b64.startswith("JVBERi0"))
+        or (image_bytes is not None and image_bytes[:5] == b"%PDF-")
     )
-    if use_specialized_gemini:
-        model_id = "gemini-2.5-pro" if "pro" in ocr_mode else "gemini-2.5-flash"
-        prompt = (
-            "You are performing strict OCR and structured extraction on an engineering course syllabus screenshot "
-            "for the University of Southeastern Philippines (USeP FM-USeP-MID-01).\n"
-            f"{_SYLLABUS_OCR_SECTION_PROMPTS[section_key]}\n"
-            "Return ONLY valid JSON without markdown code fences or commentary."
-        )
+    if is_pdf and (image_bytes or img_b64):
+        tmp_pdf = None
         try:
-            resp_g = _req.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent?key={gemini_key}",
-                json={
-                    "contents": [{
-                        "parts": [
-                            {"text": prompt},
-                            {"inline_data": {"mime_type": mime_type, "data": img_b64}},
-                        ]
-                    }]
-                },
-                timeout=45,
+            pdf_raw = image_bytes if image_bytes else base64.b64decode(img_b64)
+            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+                tf.write(pdf_raw)
+                tmp_pdf = tf.name
+            pdf_res = extract_pdf_multipage_with_diagnostics(
+                tmp_pdf,
+                section_key=section_key,
+                ocr_mode=ocr_mode,
+                gemini_api_key=gemini_key,
+                explicit_gemini_key=explicit_req_key,
             )
-            if not resp_g.ok:
-                err_msg = f"Specialized Vision model returned HTTP {resp_g.status_code}."
-                return jsonify({"success": False, "error": err_msg, "section_key": section_key}), 502
+            diagnostics = pdf_res.get("diagnostics") or {}
+            if pdf_res.get("error") and ocr_mode.startswith("gemini"):
+                return jsonify({
+                    "success": False,
+                    "section_key": section_key,
+                    "error": pdf_res["error"],
+                    "diagnostics": diagnostics,
+                }), 502
 
-            raw_cand = (
-                resp_g.json()
-                .get("candidates", [{}])[0]
-                .get("content", {})
-                .get("parts", [{}])[0]
-                .get("text", "")
-                .strip()
+            pdf_text = pdf_res.get("raw_text") or ""
+            merged_tables = pdf_res.get("tables") or []
+            eng_name = pdf_res.get("engine") or "pdf_native_layout"
+            parsed = (
+                parse_syllabus_ocr_section(section_key, pdf_text, merged_tables, program_code=program_code)
+                if (pdf_text or merged_tables)
+                else {}
             )
-            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_cand, flags=re.IGNORECASE).strip()
-            try:
-                parsed_json = _json.loads(cleaned)
-                if not isinstance(parsed_json, dict):
-                    parsed_json = {"items": parsed_json}
-                return jsonify({
-                    "success": True,
-                    "engine": "gemini_vision",
-                    "model": model_id,
-                    "section_key": section_key,
-                    "raw_text": raw_cand,
-                    "data": parsed_json,
-                })
-            except Exception:
-                parsed = _parse_ocr_raw_text_fallback(section_key, cleaned)
-                return jsonify({
-                    "success": True,
-                    "engine": "gemini_vision_text_fallback",
-                    "model": model_id,
-                    "section_key": section_key,
-                    "raw_text": cleaned,
-                    "data": parsed,
-                })
-        except Exception as exc:
-            if ocr_mode.startswith("gemini"):
-                return jsonify({"success": False, "error": f"Specialized Vision OCR failed: {exc}", "section_key": section_key}), 502
 
-    # 3. Default Built-In Out-of-the-Box Local OCR Engine (Tesseract / Native Windows WinRT OCR)
-    try:
-        raw_img_bytes = base64.b64decode(img_b64)
-        ocr_text, eng_name = _run_built_in_local_ocr(raw_img_bytes)
-        if ocr_text:
-            parsed = _parse_ocr_raw_text_fallback(section_key, ocr_text)
-            return jsonify({
+            resp_payload = {
                 "success": True,
                 "engine": eng_name,
                 "section_key": section_key,
-                "raw_text": ocr_text,
+                "raw_text": pdf_text,
                 "data": parsed,
-            })
-        return jsonify({
-            "success": True,
-            "engine": "built_in_default_ocr",
-            "section_key": section_key,
-            "raw_text": "",
-            "data": {},
-            "warning": "No readable text detected in this image. You can paste/type text directly in the Raw Text box or select a specialized Vision model under Advanced.",
-        })
-    except Exception as exc:
-        return jsonify({
-            "success": False,
-            "section_key": section_key,
-            "error": f"Built-in OCR could not process the uploaded image: {exc}",
-        }), 400
+                "diagnostics": diagnostics,
+            }
+            if pdf_res.get("model"):
+                resp_payload["model"] = pdf_res["model"]
+            if not pdf_text and not merged_tables:
+                resp_payload["warning"] = (
+                    "No readable text detected in this PDF. You can paste text in the Raw Text box "
+                    "or select a specialized Vision model under Advanced."
+                )
+            return jsonify(resp_payload), 200
+        except Exception as exc:
+            return jsonify({
+                "success": False,
+                "section_key": section_key,
+                "error": f"Could not extract syllabus PDF: {exc}",
+            }), 400
+        finally:
+            if tmp_pdf and os.path.exists(tmp_pdf):
+                try:
+                    os.unlink(tmp_pdf)
+                except OSError:
+                    pass
+
+    result, status_code = extract_syllabus_section_from_image_or_text(
+        section_key=section_key,
+        image_bytes=image_bytes,
+        image_base64=img_b64,
+        mime_type=mime_type,
+        raw_text=raw_text_in,
+        ocr_mode=ocr_mode,
+        gemini_api_key=gemini_key,
+        explicit_gemini_key=explicit_req_key,
+        program_code=program_code,
+    )
+    return jsonify(result), status_code
 
 
 @app.route("/api/admin/faculty-list", methods=["GET"])
@@ -4986,19 +7015,21 @@ def api_student_course_performance(course_id):
         survey_rec = None
 
     survey_completed = bool(survey_rec and survey_rec.get("is_completed"))
-    final_grade_unlocked = bool(all_assessments_finalized and survey_completed)
+    final_grade_unlocked = bool(survey_completed)
+    final_grade_lock_reason = None if final_grade_unlocked else "Complete Course Exit Survey to View Final Grade"
 
     grades_payload = {
         "midterm_grade": matched_perf["midterm_grade"],
-        "finals_grade": matched_perf["finals_grade"] if final_grade_unlocked else None,
+        "finals_grade": matched_perf["finals_grade"],
         "average_final_grade": matched_perf["average_final_grade"] if final_grade_unlocked else None,
         "transmuted_grade": matched_perf["transmuted_grade"] if final_grade_unlocked else None,
         "passed": matched_perf["passed"] if final_grade_unlocked else None,
         "status_label": (
             ("PASSED" if matched_perf["passed"] else "IN PROGRESS / DEFICIENT")
             if final_grade_unlocked
-            else ("LOCKED_SURVEY_REQUIRED" if (all_assessments_finalized and not survey_completed) else "PENDING_COMPLETION")
+            else "LOCKED_SURVEY_REQUIRED"
         ),
+        "final_grade_lock_reason": final_grade_lock_reason,
         "passing_cutoff": passing_pct,
     }
 
@@ -5028,11 +7059,8 @@ def api_student_course_performance(course_id):
             "survey_completed": survey_completed,
             "survey_submitted_at": survey_rec.get("submitted_at") if survey_rec else None,
             "final_grade_unlocked": final_grade_unlocked,
-            "lock_reason": (
-                None if final_grade_unlocked else (
-                    "survey_required" if (all_assessments_finalized and not survey_completed) else "pending_grades"
-                )
-            ),
+            "lock_reason": None if final_grade_unlocked else "survey_required",
+            "final_grade_lock_reason": final_grade_lock_reason,
         },
         "grades": grades_payload,
         "class_average": {
@@ -5068,11 +7096,11 @@ def api_student_course_performance(course_id):
         "comparison": {
             "afg_diff": afg_diff if final_grade_unlocked else None,
             "midterm_diff": mg_diff,
-            "finals_diff": fg_diff if final_grade_unlocked else None,
+            "finals_diff": fg_diff,
             "rank": student_rank if final_grade_unlocked else None,
             "total_students": n_st,
             "percentile": percentile if final_grade_unlocked else None,
-            "standing_label": standing_label if final_grade_unlocked else ("Survey Required" if (all_assessments_finalized and not survey_completed) else "In Progress"),
+            "standing_label": standing_label if final_grade_unlocked else "Survey Required",
             "is_above_average": (afg_diff >= 0) if final_grade_unlocked else None,
         },
         "clo_attainment": matched_perf["clo_summary"],
@@ -5224,6 +7252,50 @@ def api_student_course_exit_survey(course_id):
         cqi_anchors=cqi_anchors,
         challenging_topics=challenging_topics,
     )
+    try:
+        summary = db_persistence.get_course_survey_aggregates_db(course_id, clos)
+        total_resp = int(summary.get("total_responses") or 0)
+        removed_sids = {str(x).strip().lower() for x in (bp.get("removed_student_ids") or []) if str(x).strip()}
+        enrolled_students = [
+            s for s in (bp.get("students") or [])
+            if isinstance(s, dict) and str(s.get("student_id") or "").strip().lower() not in removed_sids
+        ]
+        enrolled_count = len(enrolled_students)
+        ccode = str(doc.get("course_code") or meta.get("course_code") or "Course")
+        milestone_key = None
+        milestone_title = ""
+        milestone_msg = ""
+        if enrolled_count > 0:
+            for pct_target in (100, 80, 50):
+                if total_resp * 100 >= enrolled_count * pct_target:
+                    milestone_key = str(pct_target)
+                    milestone_title = f"Exit Survey {pct_target}% Milestone: {ccode}"
+                    milestone_msg = f"{total_resp}/{enrolled_count} enrolled students ({round((total_resp / enrolled_count) * 100, 1)}%) completed the Course Exit Survey for {ccode}."
+                    break
+        if milestone_key is None and total_resp >= 1:
+            milestone_key = "first_response"
+            milestone_title = f"First Exit Survey Response: {ccode}"
+            milestone_msg = (
+                f"First Course Exit Survey response received for {ccode} ({total_resp}/{enrolled_count} enrolled)."
+                if enrolled_count > 0
+                else f"First Course Exit Survey response received for {ccode}."
+            )
+        if milestone_key:
+            authors = user_notifications.resolve_course_author_usernames(doc)
+            user_notifications.notify_users(
+                authors,
+                event_type="exit_survey_milestone",
+                title=milestone_title,
+                message=milestone_msg,
+                target_ribbon="syllabus",
+                target_tab="tab-cqi",
+                actor_username=sid,
+                actor_name=user.get("full_name") or sid,
+                dedupe_key=f"exit_milestone_{course_id}_{milestone_key}",
+                doc=doc,
+            )
+    except Exception:
+        pass
     return jsonify({
         "success": True,
         "survey": saved,
@@ -5275,6 +7347,7 @@ def api_get_course_cqi_plan(course_id):
         "success": True,
         "course_id": course_id,
         "three_source_summary": three_source,
+        "cdio_iga_gaps": three_source.get("cdio_iga_gaps") or [],
         "cqi_plan_record": plan_row,
         "blueprint_cqi": bp_cqi,
     })
@@ -5343,6 +7416,7 @@ def api_synthesize_course_cqi_plan(course_id):
         "engine": draft["engine"],
         "cqi_plan": cqi_obj,
         "cqi_plan_record": plan_rec,
+        "cdio_iga_gaps": draft.get("cdio_iga_gaps") or [],
         "three_source_summary": draft["three_source_summary"],
     })
 
@@ -5375,7 +7449,7 @@ def api_submit_course_cqi_plan(course_id):
     import db_persistence
 
     three_source = cqi_engine.collect_three_source_cqi_data(doc)
-    now_dt = datetime.now()
+    now_dt = time_utils.now_manila()
     now_ts = now_dt.isoformat(timespec="seconds")
     sem_ay = doc.get("semester_ay") or meta.get("semester_ay") or ""
     default_revisit_date, revisit_term = cqi_engine.compute_cqi_revisit_schedule(sem_ay, now_dt)
@@ -5422,6 +7496,29 @@ def api_submit_course_cqi_plan(course_id):
         "revisit_status": "Upcoming",
     })
     courses_store.save_course_doc(doc)
+
+    try:
+        ccode = str(doc.get("course_code") or meta.get("course_code") or "Course")
+        fac_name = user.get("full_name") or user.get("username") or "Faculty"
+        oversight = user_notifications.resolve_oversight_usernames(
+            doc,
+            roles=("program_head", "qa_head", "dean", "associate_dean"),
+            program_code=plan_rec.get("program_code"),
+        )
+        user_notifications.notify_users(
+            oversight,
+            event_type="cqi_submitted",
+            title=f"CQI Plan Submitted: {ccode}",
+            message=f"{fac_name} submitted Step 9 CQI Plan for {ccode} (Revisit scheduled: {revisit_date}).",
+            target_ribbon="approvals",
+            target_tab="tab-approvals",
+            actor_username=user.get("username") or "",
+            actor_name=fac_name,
+            doc=doc,
+            exclude_actor=True,
+        )
+    except Exception:
+        pass
 
     return jsonify({
         "success": True,
@@ -5573,6 +7670,37 @@ def api_review_submitted_cqi_plan(course_id):
         bp_cqi["reviewed_by_name"] = updated["reviewed_by_name"]
         courses_store.save_course_doc(doc)
 
+    try:
+        ccode = str(updated.get("course_code") or (doc.get("course_code") if doc else "") or "Course")
+        rev_name = user.get("full_name") or user.get("username") or "Reviewer"
+        recipients = user_notifications.resolve_course_author_usernames(doc) if doc else []
+        if updated.get("faculty_username"):
+            recipients.append(updated["faculty_username"])
+        action_labels = {
+            "approve": "Approved & Scheduled",
+            "close": "Verified & Closed",
+            "verify": "Verified & Closed",
+            "return": "Returned for Revision",
+            "update_revisit": "Revisit Schedule Updated",
+        }
+        act_lbl = action_labels.get(action, updated.get("status") or "Reviewed")
+        user_notifications.notify_users(
+            recipients,
+            event_type=f"cqi_{action}",
+            title=f"CQI Plan {act_lbl}: {ccode}",
+            message=f"{rev_name} updated CQI Plan for {ccode} ({act_lbl}). Remarks: {remarks or 'None.'}",
+            course_id=course_id,
+            course_code=ccode,
+            course_title=updated.get("course_title") or "",
+            target_ribbon="syllabus",
+            target_tab="tab-cqi",
+            actor_username=user.get("username") or "",
+            actor_name=rev_name,
+            doc=doc,
+        )
+    except Exception:
+        pass
+
     return jsonify({
         "success": True,
         "cqi_plan_record": updated,
@@ -5652,9 +7780,8 @@ def api_student_acknowledge_assessment(course_id):
     if not matched_st:
         return jsonify({"error": "Enrolled student record not found in this course."}), 404
 
-    from datetime import datetime
-    now_str = datetime.now().strftime("%Y-%m-%d %I:%M:%S %p")
-    now_iso = datetime.now().isoformat()
+    now_str = time_utils.now_str("%Y-%m-%d %I:%M:%S %p")
+    now_iso = time_utils.now_iso()
 
     sig_data = (data.get("signature_data") or "").strip()
     if not sig_data:

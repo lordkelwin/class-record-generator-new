@@ -60,3 +60,16 @@ data/sent_notifications.json
 data/pilot_firestore_seed.json
 public_hosting/
 .firebase/
+
+# Environment secrets & Firebase credentials
+.env
+.env.*
+*service-account*.json
+*firebase-adminsdk*.json
+
+# Runtime session & SQLite WAL/SHM/log/backup files
+data/active_sessions.json
+*.db-wal
+*.db-shm
+*.log
+*.bak

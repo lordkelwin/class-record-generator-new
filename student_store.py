@@ -13,13 +13,15 @@ Handles:
 """
 
 import json
+import math
 import os
 import re
 import threading
-from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 import logging
 from werkzeug.security import check_password_hash, generate_password_hash
+
+import time_utils
 
 logger = logging.getLogger(__name__)
 
@@ -103,9 +105,33 @@ def _get_all_courses() -> List[Dict[str, Any]]:
     return list(courses_map.values())
 
 
+def _is_firebase_enabled() -> bool:
+    """Returns True when Cloud Firestore backend is active (`USE_FIREBASE=true`)."""
+    if "config" in globals():
+        return bool(getattr(config, "USE_FIREBASE", False))
+    return os.environ.get("USE_FIREBASE", "false").lower() in ("true", "1", "yes")
+
+
+def _clean_student_field(val: Any) -> str:
+    """Safely converts a roster/student field value to a normalized string without NaN artifacts."""
+    if val is None:
+        return ""
+    if isinstance(val, float) and math.isnan(val):
+        return ""
+    try:
+        if "NAType" in type(val).__name__ or "NaTType" in type(val).__name__:
+            return ""
+    except Exception:
+        pass
+    s = " ".join(str(val).strip().split())
+    if s.lower() in ("nan", "none", "null", "<na>", "nat"):
+        return ""
+    return s
+
+
 def _load_students() -> Dict[str, Dict[str, Any]]:
     """Loads all students from SQLite / Cloud Firestore and local JSON, preferring DB in Firebase mode."""
-    use_fb = bool(getattr(config, "USE_FIREBASE", False)) if "config" in globals() else False
+    use_fb = _is_firebase_enabled()
     merged: Dict[str, Dict[str, Any]] = {}
     if not use_fb and os.path.exists(STUDENTS_FILE):
         try:
@@ -148,7 +174,9 @@ def _save_students(data: Dict[str, Dict[str, Any]]) -> None:
         import db_persistence
         db_persistence.save_students_dict_to_db(data)
     except Exception as e:
-        logger.debug("Error saving students to db: %s", e)
+        logger.warning("Error saving students to db: %s", e)
+    if _is_firebase_enabled():
+        return
     with _lock:
         os.makedirs(DATA_DIR, exist_ok=True)
         import time
@@ -202,18 +230,21 @@ def sync_course_roster_students(doc: Dict[str, Any]) -> int:
     with _lock:
         students = _load_students()
         for st in roster:
-            sid = normalize_student_id(str(st.get("student_id") or ""))
+            sid = normalize_student_id(_clean_student_field(st.get("student_id")))
             if not sid:
                 continue
-            last_n = (st.get("last_name") or "").strip()
-            first_n = (st.get("first_name") or "").strip()
-            name = (st.get("name") or "").strip()
+            last_n = _clean_student_field(st.get("last_name"))
+            first_n = _clean_student_field(st.get("first_name"))
+            middle_n = _clean_student_field(st.get("middle_name") or st.get("middle_initial"))
+            name = _clean_student_field(st.get("name"))
             if not last_n and name:
                 parts = [p.strip() for p in name.split(",", 1)]
                 last_n = parts[0] if parts else ""
                 first_n = parts[1] if len(parts) > 1 else ""
-            full_n = f"{last_n}, {first_n}".strip(", ") if (last_n or first_n) else (name or sid)
-            py = st.get("program_year") or sec or prog
+            given_n = f"{first_n} {middle_n}".strip() if middle_n else first_n
+            full_n = f"{last_n}, {given_n}".strip(", ") if (last_n or given_n) else (name or sid)
+            py = _clean_student_field(st.get("program_year")) or sec or prog
+            email_val = _clean_student_field(st.get("email")).lower()
 
             rec = students.get(sid, {})
             rec["student_id"] = sid
@@ -224,16 +255,20 @@ def sync_course_roster_students(doc: Dict[str, Any]) -> int:
                 rec["last_name"] = last_n
             if first_n and not rec.get("first_name"):
                 rec["first_name"] = first_n
+            if middle_n and not rec.get("middle_name"):
+                rec["middle_name"] = middle_n
             if py and not rec.get("program_year"):
                 rec["program_year"] = py
-            if not rec.get("email"):
+            if email_val and not rec.get("email"):
+                rec["email"] = email_val
+            elif not rec.get("email"):
                 rec["email"] = f"{sid.lower()}@usep.edu.ph"
             if not rec.get("password_hash"):
                 rec["password_hash"] = generate_password_hash(DEFAULT_STUDENT_PASSWORD)
             rec.setdefault("status", "active")
             rec.setdefault("is_active", 1)
             rec.setdefault("signature_data", "")
-            rec.setdefault("created_at", datetime.now().isoformat(timespec="seconds"))
+            rec.setdefault("created_at", time_utils.now_iso())
 
             enrolled = rec.get("enrolled_courses") or []
             if cid and cid not in enrolled:
@@ -272,6 +307,8 @@ def disenroll_student_from_course(student_id: str, course_id: str) -> bool:
             rec["enrolled_courses"] = enrolled
             if "assessment_acknowledgments" in rec and isinstance(rec["assessment_acknowledgments"], dict):
                 rec["assessment_acknowledgments"].pop(cid, None)
+            if "syllabus_acknowledgments" in rec and isinstance(rec["syllabus_acknowledgments"], dict):
+                rec["syllabus_acknowledgments"].pop(cid, None)
             students[k] = rec
 
         _save_students(students)
@@ -334,7 +371,7 @@ def sync_all_course_students_to_store() -> int:
                 rec.setdefault("status", "active")
                 rec.setdefault("is_active", 1)
                 rec.setdefault("signature_data", "")
-                rec.setdefault("created_at", datetime.now().isoformat(timespec="seconds"))
+                rec.setdefault("created_at", time_utils.now_iso())
 
                 enrolled = rec.get("enrolled_courses") or []
                 if cid and cid not in enrolled:
@@ -441,21 +478,42 @@ def register_or_update_student(
     course_id: str = "",
     password: str = "",
 ) -> Dict[str, Any]:
-    """Registers or updates a student profile in data/students.json and SQLite app_students."""
-    sid = normalize_student_id(student_id)
+    """Registers or updates a student profile in data/students.json and SQLite/Firestore app_students."""
+    sid = normalize_student_id(_clean_student_field(student_id))
     if not sid:
         return {}
 
-    if not full_name:
-        if first_name and last_name:
-            full_name = f"{last_name}, {first_name}".strip()
-        elif last_name:
-            full_name = last_name
+    clean_last = _clean_student_field(last_name)
+    clean_first = _clean_student_field(first_name)
+    clean_middle = _clean_student_field(middle_name)
+    clean_full = _clean_student_field(full_name)
+    clean_email = _clean_student_field(email).lower()
+    clean_prog = _clean_student_field(program_year)
+    clean_sig = _clean_student_field(signature_data)
+    clean_cid = _clean_student_field(course_id)
+
+    if not clean_last and clean_full:
+        if "," in clean_full:
+            parts = [p.strip() for p in clean_full.split(",", 1)]
+            clean_last = parts[0] if parts else clean_full
+            if not clean_first and len(parts) > 1:
+                clean_first = parts[1]
         else:
-            full_name = sid
-    if not last_name and full_name:
-        parts = [p.strip() for p in full_name.split(",", 1)]
-        last_name = parts[0] if parts else full_name
+            parts = clean_full.split()
+            clean_last = parts[-1] if parts else clean_full
+            if not clean_first and len(parts) > 1:
+                clean_first = " ".join(parts[:-1])
+
+    if not clean_full:
+        given = f"{clean_first} {clean_middle}".strip() if clean_middle else clean_first
+        if clean_last and given:
+            clean_full = f"{clean_last}, {given}".strip(", ")
+        elif clean_last:
+            clean_full = clean_last
+        elif given:
+            clean_full = given
+        else:
+            clean_full = sid
 
     with _lock:
         students = _load_students()
@@ -463,12 +521,12 @@ def register_or_update_student(
         st.update({
             "student_id": sid,
             "username": st.get("username") or sid,
-            "full_name": full_name or st.get("full_name") or sid,
-            "last_name": last_name or st.get("last_name") or "",
-            "first_name": first_name or st.get("first_name") or "",
-            "middle_name": middle_name or st.get("middle_name") or "",
-            "program_year": program_year or st.get("program_year") or "",
-            "email": email or st.get("email") or f"{sid.lower()}@usep.edu.ph",
+            "full_name": clean_full or st.get("full_name") or sid,
+            "last_name": clean_last or st.get("last_name") or "",
+            "first_name": clean_first or st.get("first_name") or "",
+            "middle_name": clean_middle or st.get("middle_name") or "",
+            "program_year": clean_prog or st.get("program_year") or "",
+            "email": clean_email or st.get("email") or f"{sid.lower()}@usep.edu.ph",
             "status": "active",
             "is_active": 1,
         })
@@ -477,14 +535,14 @@ def register_or_update_student(
         elif not st.get("password_hash"):
             st["password_hash"] = generate_password_hash(DEFAULT_STUDENT_PASSWORD)
 
-        if signature_data:
-            st["signature_data"] = signature_data
+        if clean_sig:
+            st["signature_data"] = clean_sig
         if "created_at" not in st:
-            st["created_at"] = datetime.now().isoformat(timespec="seconds")
+            st["created_at"] = time_utils.now_iso()
 
         enrolled = st.get("enrolled_courses") or []
-        if course_id and course_id not in enrolled:
-            enrolled.append(course_id)
+        if clean_cid and clean_cid not in enrolled:
+            enrolled.append(clean_cid)
         st["enrolled_courses"] = enrolled
 
         students[sid] = st
@@ -552,8 +610,8 @@ def get_or_register_student(student_id: str, last_name_guess: str = "") -> Optio
             "password_hash": generate_password_hash(DEFAULT_STUDENT_PASSWORD),
             "signature_data": "",
             "enrolled_courses": roster_st.get("enrolled_courses") or [],
-            "created_at": datetime.now().isoformat(timespec="seconds"),
-            "last_login": datetime.now().isoformat(timespec="seconds"),
+            "created_at": time_utils.now_iso(),
+            "last_login": time_utils.now_iso(),
         }
         students[actual_sid] = new_st
         _save_students(students)
@@ -681,7 +739,7 @@ def _record_student_login(sid: str) -> None:
     with _lock:
         students = _load_students()
         if sid in students:
-            students[sid]["last_login"] = datetime.now().isoformat(timespec="seconds")
+            students[sid]["last_login"] = time_utils.now_iso()
             _save_students(students)
 
 
@@ -950,8 +1008,8 @@ def record_student_acknowledgment(
     s_name = student_name or st_profile.get("full_name") or sid
     email = st_profile.get("email") or f"{sid}@usep.edu.ph"
 
-    now_ts = datetime.now().isoformat(timespec="seconds")
-    now_date = datetime.now().strftime("%B %d, %Y")
+    now_ts = time_utils.now_iso()
+    now_date = time_utils.now_str("%B %d, %Y")
 
     new_ack = {
         "student_id": sid,
@@ -964,10 +1022,18 @@ def record_student_acknowledgment(
         "comment": (comment or "").strip(),
     }
 
-    acks = doc.get("student_acknowledgments") or wf.get("student_acknowledgments") or []
+    import syllabus_workflow
+
+    acks = list(
+        doc.get("student_acknowledgments")
+        or wf.get("student_acknowledgments")
+        or ((doc.get("blueprint") or {}).get("student_acknowledgments"))
+        or []
+    )
+    sid_norm_key = syllabus_workflow.normalize_student_ack_id(sid)
     updated = False
     for idx, a in enumerate(acks):
-        if str(a.get("student_id") or "").strip().lower() == sid.lower():
+        if syllabus_workflow.normalize_student_ack_id(a.get("student_id")) == sid_norm_key:
             acks[idx] = new_ack
             updated = True
             break
@@ -981,23 +1047,15 @@ def record_student_acknowledgment(
     if isinstance(bp, dict):
         bp["student_acknowledgments"] = acks
 
-    import syllabus_workflow
-    stats = syllabus_workflow.get_student_acknowledgment_stats(doc)
-    wf_status = (wf.get("status") or "").lower()
-    msg_suffix = ""
-    if wf_status == "for_student_acknowledgment" and stats.get("meets_threshold"):
-        wf["status"] = "for_dean_approval"
-        wf["status_label"] = syllabus_workflow.STATUS_LABELS["for_dean_approval"]
-        wf["step_entered_at"] = now_ts
-        wf["auto_endorsed_to_dean"] = True
-        wf.setdefault("history", []).append({
-            "action": "student_ack_threshold_met",
-            "step": "student_ack",
-            "at": now_ts,
-            "by": "system",
-            "remarks": f"Student acknowledgment threshold reached ({stats['total_acknowledged']}/{stats['total_students']} signed, {stats['percentage']}%). Automatically endorsed to Dean for approval.",
-        })
-        msg_suffix = " 80% threshold reached: Automatically endorsed to Dean for approval!"
+    transitioned, _stats = syllabus_workflow.sync_student_ack_threshold_transition(
+        doc,
+        triggered_by="system",
+    )
+    msg_suffix = (
+        " 80% threshold reached: Automatically endorsed to Dean for approval!"
+        if transitioned
+        else ""
+    )
 
     courses_store.save_course_doc(doc)
 

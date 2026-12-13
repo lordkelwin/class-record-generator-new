@@ -1,24 +1,23 @@
 """
-Official USeP Syllabus Evaluation Tool (FM-USeP-MID-02).
+Official USeP Syllabus Evaluation Tool (FM-USeP-MID-02, Issue Status 01, Rev 00).
 
 Strictly conforms to:
-  - Syllabus/Final/Syllabus-Evaluation-Form_AEE 321.pdf (Official 5-Page Folio Format)
-  - controlled documents/FM-USeP-MID-02-Syllabus-Evaluation-Form_rev01.docx (Revision 01)
+  - samples/Syllabus-Evaluation-Form_EE 211.docx (Official Folio Legal Portrait Format)
 """
-import io
 import os
 import re
 import base64
 import tempfile
-from datetime import datetime
 from typing import Any, Dict, List, Optional
 from fpdf import FPDF
 
+import time_utils
+
 FORM_INFO = {
     "form_no": "FM-USeP-MID-02",
-    "issue_status": "02",
-    "revision_no": "01",
-    "date_effective": "24 September 2026",
+    "issue_status": "01",
+    "revision_no": "00",
+    "date_effective": "05 January 2026",
     "approved_by": "President",
     "title": "SYLLABUS EVALUATION FORM",
 }
@@ -76,7 +75,7 @@ _GAD_DOMAINS = [
             {"id": "gad_1_1", "text": "1.1 Gender Equality: At least one or more ILOs embrace the principle of equal learning opportunities and expectations for all genders, ensuring fairness in student engagement and achievement."},
             {"id": "gad_1_2", "text": "1.2 Gender Equity: At least one or more ILOs aim to empower underrepresented or marginalized genders in the discipline."},
             {"id": "gad_1_3", "text": "1.3 Gender Sensitivity: At least one or more ILOs promote gender fair values and perspectives."},
-        ]
+        ],
     },
     {
         "domain": "Domain 2: Teaching-Learning Activities (TLAs)",
@@ -85,7 +84,7 @@ _GAD_DOMAINS = [
             {"id": "gad_2_1", "text": "2.1 Gender Equality: At least one or more TLAs employ classroom activities that ensure equal engagement and participation for all learners."},
             {"id": "gad_2_2", "text": "2.2 Gender Equity: At least one or more TLAs employ classroom activities that support a learning environment that promotes respect and value for all genders."},
             {"id": "gad_2_3", "text": "2.3 Gender Sensitivity: At least one or more TLAs employ classroom activities encompassing various perspectives."},
-        ]
+        ],
     },
     {
         "domain": "Domain 3: Learning Contents/Topics",
@@ -94,7 +93,7 @@ _GAD_DOMAINS = [
             {"id": "gad_3_1", "text": "3.1 Gender Equality: At least one or more learning content/s provide a balanced representation of gender in texts, authors, and theories."},
             {"id": "gad_3_2", "text": "3.2 Gender Equity: At least one or more learning content/s includes discussion on gender issues relevant to different social, cultural, or economic groups."},
             {"id": "gad_3_3", "text": "3.3 Gender Sensitivity: At least one or more learning content/s explicitly include topics or discussions related to gender."},
-        ]
+        ],
     },
     {
         "domain": "Domain 4: Assessment Tasks (ATs)",
@@ -103,8 +102,8 @@ _GAD_DOMAINS = [
             {"id": "gad_4_1", "text": "4.1 Gender Equality: At least one or more ATs provide equal opportunities for students of all genders to demonstrate learning through varied assessment formats."},
             {"id": "gad_4_2", "text": "4.2 Gender Equity: At least one or more ATs include flexible assessment tasks provisions for students experiencing gender-related challenges or responsibilities."},
             {"id": "gad_4_3", "text": "4.3 Gender Sensitivity: At least one or more ATs and grading methods are free from gender biases or assumptions."},
-        ]
-    }
+        ],
+    },
 ]
 
 _GAD_ITEMS_FLAT = [it for d in _GAD_DOMAINS for it in d["items"]]
@@ -112,52 +111,64 @@ _GAD_ITEMS_FLAT = [it for d in _GAD_DOMAINS for it in d["items"]]
 ANNEX_A_SECTIONS: List[Dict[str, Any]] = [
     {
         "category": "Conceive, Design, Implement, Operate (CDIO) Framework Checklist",
+        "fill_rgb": (237, 125, 49),  # #ED7D31 exact DOCX color
+        "text_rgb": (0, 0, 0),
         "items": [
             {"id": "cdio_1", "text": "● The course objectives are clearly defined and encourage innovation and idea generation."},
             {"id": "cdio_2", "text": "● The course provides opportunities for students to engage in iterative design and refinement."},
             {"id": "cdio_3", "text": "● The course includes hands-on activities and practical implementation."},
             {"id": "cdio_4", "text": "● The course includes real-world applications and user feedback."},
-        ]
+        ],
     },
     {
         "category": "Fourth Industrial Revolution (FIRe) Checklist",
+        "fill_rgb": (255, 192, 0),  # #FFC000 exact DOCX color
+        "text_rgb": (0, 0, 0),
         "items": [
             {"id": "fire_1", "text": "● The syllabus promotes critical thinking, creativity, communication, and collaboration through learning activities."},
             {"id": "fire_2", "text": "● The syllabus fosters character qualities such as curiosity, initiative, persistence, adaptability, leadership, and social and cultural awareness."},
             {"id": "fire_3", "text": "● The syllabus includes content on innovation and promotes inclusive practices in technology use and development."},
             {"id": "fire_4", "text": "● The syllabus incorporates discussions on the circular economy, sustainability, and green technologies."},
-        ]
+        ],
     },
     {
         "category": "Cultural Sensitivity and Conflict Sensitivity Checklist",
+        "fill_rgb": (74, 134, 232),  # #4A86E8 exact DOCX color
+        "text_rgb": (255, 255, 255),
         "items": [
             {"id": "cult_1", "text": "● The syllabus content includes localized or culturally relevant examples, contexts, or activities."},
             {"id": "cult_2", "text": "● The instructional materials reflected in the syllabus are respectful of local, ethnic, or indigenous knowledge systems."},
             {"id": "cult_3", "text": "● Activities promote multicultural awareness, peace education, or community-based perspectives."},
-        ]
+        ],
     },
     {
         "category": "Sustainable Development Goals Framework Alignment",
+        "fill_rgb": (213, 166, 189),  # #D5A6BD exact DOCX color
+        "text_rgb": (0, 0, 0),
         "items": [
             {"id": "sdg_1", "text": "● Course topics explicitly or implicitly support one or more SDGs (e.g., Quality Education, Gender Equality, Climate Action)"},
             {"id": "sdg_2", "text": "● Teaching-learning activities encourage sustainability-oriented thinking and advocacy."},
             {"id": "sdg_3", "text": "● Activities provide opportunities for students to reflect on or act on global/local development issues."},
-        ]
+        ],
     },
     {
         "category": "Gender and Development Framework Checklist",
+        "fill_rgb": (112, 173, 71),  # #70AD47 exact DOCX color
+        "text_rgb": (0, 0, 0),
         "note": "Note: At least one indicator must be marked yes to indicate minimum compliance with each domain.",
         "domains": _GAD_DOMAINS,
-        "items": _GAD_ITEMS_FLAT
+        "items": _GAD_ITEMS_FLAT,
     },
     {
         "category": "Curriculum Mapping Alignment",
+        "fill_rgb": (255, 217, 102),  # #FFD966 exact DOCX color
+        "text_rgb": (0, 0, 0),
         "items": [
             {"id": "map_1", "text": "● Course Outcomes (COs) are clearly aligned with Program Goals/Objectives (PGOs) and Program Outcomes (PIs)"},
             {"id": "map_2", "text": "● Intended Learning Outcomes (ILOs), Content, TLAs, and Assessment Tasks are consistently aligned and clearly mapped based on the Assessment Plan."},
             {"id": "map_3", "text": "● The Revised Bloom’s Taxonomy is applied across course learning outcomes and assessments, consistent with the appropriate PQF level."},
-        ]
-    }
+        ],
+    },
 ]
 
 
@@ -183,52 +194,49 @@ def get_default_checklist_structure() -> Dict[str, Any]:
             {"username": "", "name": "", "role": "Review Committee Member"},
             {"username": "", "name": "", "role": "Review Committee Member"},
         ],
-        "eval_date": datetime.now().strftime("%B %d, %Y"),
+        "eval_date": time_utils.now_str("%B %d, %Y"),
     }
 
 
-def _clean_text(val: Any) -> str:
-    """Sanitizes text to Latin-1 safe characters for standard PDF core fonts."""
+def _clean_text(val: Any, has_ttf: bool = True) -> str:
+    """Sanitizes text cleanly for Arial TrueType (rich typography) or Helvetica Latin-1 fallback."""
     if val is None:
         return ""
     s = str(val)
     replacements = {
-        "\u2013": "-",
-        "\u2014": "--",
+        "\u2013": "–" if has_ttf else "-",
+        "\u2014": "—" if has_ttf else "--",
         "\u2018": "'",
         "\u2019": "'",
         "\u201c": '"',
         "\u201d": '"',
-        "\u2022": "*",
-        "\u25cf": "*",
-        "\u2713": "v",
-        "\u2714": "v",
+        "\u2022": "•" if has_ttf else "*",
+        "\u25cf": "•" if has_ttf else "*",
+        "\u2713": "/",
+        "\u2714": "/",
         "\u2717": "x",
         "\u2718": "x",
-        "\u2192": "->",
+        "\u2192": "→" if has_ttf else "->",
         "\u2026": "...",
         "\u00a0": " ",
         "\u200b": "",
+        "\u200c": "",
+        "\u200d": "",
+        "\ufeff": "",
         "\u2003": " ",
         "\u2002": " ",
         "\u2009": " ",
-        "\u2265": ">=",
-        "\u2264": "<=",
-        "\u00b1": "+/-",
-        "\u00b0": " deg",
-        "✓": "v",
-        "✔": "v",
-        "●": "*",
-        "–": "-",
-        "—": "--",
-        "’": "'",
-        "‘": "'",
-        "“": '"',
-        "”": '"',
+        "\u2265": "≥" if has_ttf else ">=",
+        "\u2264": "≤" if has_ttf else "<=",
+        "\u00b1": "±" if has_ttf else "+/-",
+        "\u00b0": "°" if has_ttf else " deg",
     }
     for orig, rep in replacements.items():
         s = s.replace(orig, rep)
-    return s.encode("latin-1", "replace").decode("latin-1")
+    s = re.sub(r"[\U00010000-\U0010ffff]", "", s)
+    if not has_ttf:
+        return s.encode("latin-1", "replace").decode("latin-1")
+    return s
 
 
 def _save_data_url_image(data_url: str) -> Optional[str]:
@@ -251,41 +259,194 @@ def _save_data_url_image(data_url: str) -> Optional[str]:
         return None
 
 
+def _parse_sem_ay(meta: Dict[str, Any], doc: Dict[str, Any]) -> tuple:
+    """Extracts semester and academic_year from meta/doc, parsing semester_ay when split fields are absent."""
+    sem = str(meta.get("semester") or "").strip()
+    ay = str(meta.get("academic_year") or "").strip()
+    raw = str(meta.get("semester_ay") or doc.get("semester_ay") or "").strip()
+    if not sem:
+        if "," in raw:
+            sem = raw.split(",")[0].strip()
+        else:
+            m_sem = re.search(r"((?:1st|2nd|First|Second|Summer)\s*Semester|Summer)", raw, re.I)
+            sem = m_sem.group(0).strip() if m_sem else "1st Semester"
+    if not ay:
+        m_ay = re.search(r"(\d{4}\s*[-–]\s*\d{4})", raw)
+        if m_ay:
+            ay = m_ay.group(1).replace(" ", "")
+        elif "," in raw:
+            ay = raw.split(",")[-1].replace("A.Y.", "").replace("AY", "").strip()
+        else:
+            ay = "2026-2027"
+    return sem, ay
+
+
+def _format_sig_date(sig_obj: Optional[Dict[str, Any]]) -> str:
+    if not sig_obj:
+        return "_____________"
+    ds = str(sig_obj.get("date_signed") or "").strip()
+    if ds:
+        dt = time_utils.parse_manila_dt(ds)
+        return dt.strftime("%b %d, %Y %I:%M %p PST") if dt else ds
+    sa = str(sig_obj.get("signed_at") or "").strip()
+    if sa:
+        return time_utils.format_pst(sa, "%b %d, %Y %I:%M %p PST")
+    return "_____________"
+
+
+def discover_eval_pdf_fonts(
+    win_fonts_dir: str = "C:/Windows/Fonts",
+    linux_font_dirs: Optional[List[str]] = None,
+    base_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Discovers TrueType/OpenType fonts across Windows (Arial / Arial Narrow)
+    and Linux Cloud Run containers (Liberation Sans / Liberation Sans Narrow / DejaVu),
+    plus bundled fonts/Cinzel-Bold.otf.
+    """
+    if base_dir is None:
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+    if linux_font_dirs is None:
+        linux_font_dirs = [
+            "/usr/share/fonts/truetype/liberation",
+            "/usr/share/fonts/truetype/liberation2",
+            "/usr/share/fonts/truetype/dejavu",
+            "/usr/share/fonts/truetype",
+        ]
+
+    def _find_first(candidates: List[str]) -> Optional[str]:
+        for path in candidates:
+            if path and os.path.exists(path):
+                return path
+        return None
+
+    def _find_in_dirs(dirs: List[str], filename: str) -> Optional[str]:
+        return _find_first([os.path.join(d, filename) for d in dirs])
+
+    main_info: Dict[str, Any] = {"family": "Helvetica", "is_ttf": False}
+    win_ar = os.path.join(win_fonts_dir, "arial.ttf")
+    win_ar_b = os.path.join(win_fonts_dir, "arialbd.ttf")
+    lib_r = _find_in_dirs(linux_font_dirs, "LiberationSans-Regular.ttf")
+    lib_b = _find_in_dirs(linux_font_dirs, "LiberationSans-Bold.ttf")
+    dj_r = _find_in_dirs(linux_font_dirs, "DejaVuSans.ttf")
+    dj_b = _find_in_dirs(linux_font_dirs, "DejaVuSans-Bold.ttf")
+
+    if os.path.exists(win_ar) and os.path.exists(win_ar_b):
+        main_info = {
+            "family": "Arial",
+            "is_ttf": True,
+            "regular": win_ar,
+            "bold": win_ar_b,
+            "italic": _find_first([os.path.join(win_fonts_dir, "ariali.ttf")]),
+            "bold_italic": _find_first([os.path.join(win_fonts_dir, "arialbi.ttf")]),
+        }
+    elif lib_r and lib_b:
+        main_info = {
+            "family": "LiberationSans",
+            "is_ttf": True,
+            "regular": lib_r,
+            "bold": lib_b,
+            "italic": _find_in_dirs(linux_font_dirs, "LiberationSans-Italic.ttf"),
+            "bold_italic": _find_in_dirs(linux_font_dirs, "LiberationSans-BoldItalic.ttf"),
+        }
+    elif dj_r and dj_b:
+        main_info = {
+            "family": "DejaVuSans",
+            "is_ttf": True,
+            "regular": dj_r,
+            "bold": dj_b,
+            "italic": _find_in_dirs(linux_font_dirs, "DejaVuSans-Oblique.ttf"),
+            "bold_italic": _find_in_dirs(linux_font_dirs, "DejaVuSans-BoldOblique.ttf"),
+        }
+
+    narrow_info: Optional[Dict[str, Any]] = None
+    win_an = os.path.join(win_fonts_dir, "ARIALN.TTF")
+    win_an_b = os.path.join(win_fonts_dir, "ARIALNB.TTF")
+    lib_nr = _find_in_dirs(linux_font_dirs, "LiberationSansNarrow-Regular.ttf")
+    lib_nb = _find_in_dirs(linux_font_dirs, "LiberationSansNarrow-Bold.ttf")
+    if os.path.exists(win_an) and os.path.exists(win_an_b):
+        narrow_info = {
+            "family": "ArialNarrow",
+            "regular": win_an,
+            "bold": win_an_b,
+            "italic": _find_first([os.path.join(win_fonts_dir, "ARIALNI.TTF")]),
+            "bold_italic": _find_first([os.path.join(win_fonts_dir, "ARIALNBI.TTF")]),
+        }
+    elif lib_nr and lib_nb:
+        narrow_info = {
+            "family": "LiberationSansNarrow",
+            "regular": lib_nr,
+            "bold": lib_nb,
+            "italic": _find_in_dirs(linux_font_dirs, "LiberationSansNarrow-Italic.ttf"),
+            "bold_italic": _find_in_dirs(linux_font_dirs, "LiberationSansNarrow-BoldItalic.ttf"),
+        }
+
+    cinzel_path = _find_first(
+        [
+            os.path.join(base_dir, "fonts", "Cinzel-Bold.otf"),
+            os.path.join(win_fonts_dir, "Cinzel-Bold.otf"),
+        ]
+        + [os.path.join(d, "Cinzel-Bold.otf") for d in linux_font_dirs]
+    )
+
+    return {
+        "main": main_info,
+        "narrow": narrow_info,
+        "cinzel": cinzel_path,
+        "has_ttf": bool(main_info.get("is_ttf")),
+    }
+
+
 class OfficialEvalPDF(FPDF):
     """
     Official USeP Folio Legal (8.5 x 13.0 inches = 215.9 x 330.2 mm) Evaluation PDF.
-    Strictly follows the 5-page template of FM-USeP-MID-02.
+    Strictly conforms to FM-USeP-MID-02 Issue Status 01 Revision 00.
     """
+
     def __init__(self, course_meta: Dict[str, Any]):
         super().__init__(orientation="P", unit="mm", format=(215.9, 330.2))
         self.set_auto_page_break(auto=False)
-        self.set_margins(11.0, 12.0, 11.0)
+        # Top margin 12.7 mm, bottom margin 19.05 mm matching samples/Syllabus-Evaluation-Form_EE 211.docx
+        self.set_margins(10.8, 12.7, 10.8)
         self.course_meta = course_meta
 
-        # Detect Windows / Local TrueType & OpenType fonts for exact match with Controlled Document
-        base_dir = os.path.dirname(os.path.abspath(__file__))
-        win_fonts = "C:/Windows/Fonts"
+        fonts = discover_eval_pdf_fonts()
         self.has_ttf = False
-        arial_path = os.path.join(win_fonts, "arial.ttf")
-        arialbd_path = os.path.join(win_fonts, "arialbd.ttf")
-        if os.path.exists(arial_path) and os.path.exists(arialbd_path):
+        self.font_main = "Helvetica"
+        main_info = fonts["main"]
+        if main_info.get("is_ttf") and main_info.get("regular"):
             try:
-                self.add_font("Arial", "", arial_path)
-                self.add_font("Arial", "B", arialbd_path)
-                if os.path.exists(os.path.join(win_fonts, "ariali.ttf")):
-                    self.add_font("Arial", "I", os.path.join(win_fonts, "ariali.ttf"))
-                self.font_main = "Arial"
+                fam = main_info["family"]
+                self.add_font(fam, "", main_info["regular"])
+                if main_info.get("bold"):
+                    self.add_font(fam, "B", main_info["bold"])
+                if main_info.get("italic"):
+                    self.add_font(fam, "I", main_info["italic"])
+                if main_info.get("bold_italic"):
+                    self.add_font(fam, "BI", main_info["bold_italic"])
+                self.font_main = fam
                 self.has_ttf = True
             except Exception:
                 self.font_main = "Helvetica"
-        else:
-            self.font_main = "Helvetica"
 
-        # Cinzel Bold font for official University header
-        cinzel_local = os.path.join(base_dir, "fonts", "Cinzel-Bold.otf")
-        cinzel_win = os.path.join(win_fonts, "Cinzel-Bold.otf")
-        cinzel_path = cinzel_local if os.path.exists(cinzel_local) else cinzel_win
-        if os.path.exists(cinzel_path):
+        self.font_narrow = self.font_main
+        narrow_info = fonts.get("narrow")
+        if narrow_info and narrow_info.get("regular"):
+            try:
+                nfam = narrow_info["family"]
+                self.add_font(nfam, "", narrow_info["regular"])
+                if narrow_info.get("bold"):
+                    self.add_font(nfam, "B", narrow_info["bold"])
+                if narrow_info.get("italic"):
+                    self.add_font(nfam, "I", narrow_info["italic"])
+                if narrow_info.get("bold_italic"):
+                    self.add_font(nfam, "BI", narrow_info["bold_italic"])
+                self.font_narrow = nfam
+            except Exception:
+                self.font_narrow = self.font_main
+
+        cinzel_path = fonts.get("cinzel")
+        if cinzel_path and os.path.exists(cinzel_path):
             try:
                 self.add_font("Cinzel", "B", cinzel_path)
                 self.font_cinzel = "Cinzel"
@@ -294,61 +455,89 @@ class OfficialEvalPDF(FPDF):
         else:
             self.font_cinzel = self.font_main
 
-    def draw_footer_bar(self, page_num: int):
-        self.set_xy(11.0, 310.0)
-        self.set_font(getattr(self, "font_main", "Helvetica"), "I", 8.5)
-        acad_unit = self.course_meta.get("academic_unit") or "College of Engineering"
-        self.cell(145.0, 6.0, acad_unit, border=0, align="L")
-        self.cell(49.0, 6.0, f"Page {page_num} of 5", border=0, align="R")
+    def footer(self):
+        # Match samples/Syllabus-Evaluation-Form_EE 211.docx word/footer1.xml: [162.24, 31.75] = 193.99 mm
+        footer_left_w = 162.24
+        footer_right_w = 31.75
+        footer_x = (215.9 - (footer_left_w + footer_right_w)) / 2.0
+        self.set_xy(footer_x, 314.0)
+        self.set_draw_color(0, 0, 0)
+        self.set_line_width(0.25)
+        self.set_text_color(0, 0, 0)
+        self.set_font(self.font_main, "", 9.0)
+        raw_college = str(self.course_meta.get("college") or "").strip()
+        raw_unit = str(self.course_meta.get("academic_unit") or "").strip()
+        if raw_college:
+            footer_unit = raw_college.title() if raw_college.isupper() else raw_college
+            footer_unit = footer_unit.replace(" Of ", " of ")
+        elif raw_unit.lower() == "engineering" or not raw_unit:
+            footer_unit = "College of Engineering"
+        else:
+            footer_unit = raw_unit
+        acad_unit = _clean_text(footer_unit, self.has_ttf)
+        self.cell(footer_left_w, 6.0, acad_unit, border=1, align="C")
+        self.cell(footer_right_w, 6.0, f"Page {self.page_no()} of {{nb}}", border=1, align="C")
 
     def draw_checkbox(self, x: float, y: float, checked: bool = False, size: float = 3.4):
         self.set_draw_color(0, 0, 0)
         self.set_line_width(0.25)
         self.rect(x, y, size, size, style="D")
         if checked:
-            self.set_line_width(0.4)
-            self.line(x + 0.7, y + 1.8, x + 1.4, y + 2.7)
-            self.line(x + 1.4, y + 2.7, x + 2.8, y + 0.8)
-            self.set_line_width(0.2)
+            self.set_line_width(0.45)
+            self.line(x + 0.65, y + 1.75, x + 1.35, y + 2.65)
+            self.line(x + 1.35, y + 2.65, x + 2.75, y + 0.75)
+            self.set_line_width(0.25)
 
 
 def generate_syllabus_evaluation_pdf(doc: Dict[str, Any], user_info: Optional[Dict[str, Any]] = None) -> bytes:
     """
-    Renders official FM-USeP-MID-02 Syllabus Evaluation Form strictly matching
-    Syllabus-Evaluation-Form_AEE 321.pdf and FM-USeP-MID-02 Rev 01:
-      - 5 Pages Folio Legal (8.5 x 13.0 inches)
-      - Institutional Header with USeP logo & document control table
-      - Exact 25 Core Statements split across Page 1 (1-19) and Page 2 (20-25)
-      - Integration Areas & Recommendations
+    Renders official FM-USeP-MID-02 Syllabus Evaluation Form strictly conforming to
+    samples/Syllabus-Evaluation-Form_EE 211.docx:
+      - Folio Legal Portrait (215.9 x 330.2 mm), top margin 12.7 mm, bottom margin 19.05 mm
+      - Institutional Header [30.82, 99.80, 26.81, 36.88] with USeP seal, Cinzel Bold typography & Document Control Table
+      - Exact Black/White & Annex A Color-Coded Headers from official DOCX
+      - Dynamic row heights (measuring both statement & observed gap/remarks) and zero mid-row splits
+      - Automatic continuation page breaks with repeated table headers and dynamic Page X of Y footer
       - Official Signatories (Review Committee, Faculty Conforme, Program Head, Dean) with e-signatures
-      - Annex A Frameworks Checklist (CDIO, FIRe, Cultural Sensitivity, SDGs, GAD 4 Domains, PQF Bloom's)
-      - Page 5 Other Comments & Ruled Lines
     """
     bp = doc.get("blueprint") or {}
     meta = bp.get("metadata") or {}
     wf = doc.get("workflow") or {}
     cl = wf.get("checklist") or {}
 
-    course_meta = {
-        "course_code": _clean_text(meta.get("course_code") or doc.get("course_code") or "EE 211"),
-        "course_title": _clean_text(meta.get("course_title") or doc.get("course_title") or ""),
-        "faculty_name": _clean_text(meta.get("faculty_name") or "FACULTY"),
-        "program": _clean_text(meta.get("program_name") or "ELECTRICAL ENGINEERING"),
-        "academic_unit": _clean_text(meta.get("academic_unit") or meta.get("department") or "ENGINEERING"),
-        "course_description": _clean_text(bp.get("course_description") or meta.get("course_description") or "The course includes history, principles, theories, and concepts of electric circuits, analysis methods, and applications."),
-        "semester": _clean_text(meta.get("semester") or "1ST SEMESTER"),
-        "academic_year": _clean_text(meta.get("academic_year") or "2026-2027"),
-        "revision_type": cl.get("revision_type") or meta.get("revision_type") or "New",
-        "program_head": _clean_text(meta.get("program_head") or "CHARITO O. CLARO"),
-        "dean_name": _clean_text(meta.get("dean_name") or "JOIE D. CATAYTAY"),
+    sem_val, ay_val = _parse_sem_ay(meta, doc)
+
+    raw_meta = {
+        "course_code": meta.get("course_code") or doc.get("course_code") or "EE 211",
+        "course_title": meta.get("course_title") or doc.get("course_title") or "",
+        "faculty_name": meta.get("faculty_name") or doc.get("owner_name") or "FACULTY",
+        "program": meta.get("program_name") or meta.get("department") or "Bachelor of Science in Electrical Engineering",
+        "college": meta.get("college") or "College of Engineering",
+        "academic_unit": meta.get("academic_unit") or meta.get("college") or "College of Engineering",
+        "course_description": bp.get("course_description") or meta.get("course_description") or "Course description as approved in the curriculum.",
+        "semester": sem_val,
+        "academic_year": ay_val,
+        "revision_type": cl.get("revision_type") or meta.get("version_note") or meta.get("revision_type") or "New",
+        "program_head": meta.get("program_head") or "Charito O. Claro",
+        "dean_name": meta.get("dean_name") or "Joie D. Cataytay",
     }
+
+    pdf = OfficialEvalPDF(raw_meta)
+    pdf.alias_nb_pages()
+    fn = pdf.font_main
+    has_ttf = pdf.has_ttf
+
+    course_meta = {k: _clean_text(v, has_ttf) for k, v in raw_meta.items()}
+    pdf.course_meta = course_meta
 
     resp_map = cl.get("responses") or cl.get("core_responses") or {}
     gaps_map = cl.get("comments") or cl.get("core_gaps") or {}
+    int_resp_map = cl.get("int_responses") or resp_map
+    int_gaps_map = cl.get("int_gaps") or gaps_map
     annex_resp = cl.get("annex_responses") or {}
     annex_rem = cl.get("annex_remarks") or {}
 
-    # Support legacy response keys for statements
+    # Support legacy response keys for statements 16-20
     if "core_16" in resp_map and "core_17" not in resp_map:
         val16 = resp_map.get("core_16")
         resp_map.setdefault("core_17", val16)
@@ -356,10 +545,9 @@ def generate_syllabus_evaluation_pdf(doc: Dict[str, Any], user_info: Optional[Di
         resp_map.setdefault("core_19", val16)
         resp_map.setdefault("core_20", val16)
 
-    # Collect signatures & temporary files
-    sigs_by_role = {}
-    sigs_by_user = {}
-    sig_temp_files = []
+    sigs_by_role: Dict[str, Any] = {}
+    sigs_by_user: Dict[str, Any] = {}
+    sig_temp_files: List[str] = []
     for s in wf.get("signatures", []):
         r = s.get("role")
         u = s.get("username")
@@ -368,608 +556,618 @@ def generate_syllabus_evaluation_pdf(doc: Dict[str, Any], user_info: Optional[Di
         if u:
             sigs_by_user[u] = s
 
-    pdf = OfficialEvalPDF(course_meta)
-    table_w = 194.0
-    x0 = 11.0
+    table_w = 194.31
+    x0 = (215.9 - table_w) / 2.0  # Centered cleanly on 215.9 mm portrait page (~10.80 mm)
+    y_max = 308.0                 # Respects 19.05 mm bottom margin (330.2 - 19.05 = 311.15 mm)
+    col_w3 = [78.84, 15.40, 23.10, 22.56, 54.41]  # sum = 194.31 (matches DOCX [78.58, 15.35, 23.02, 22.49, 54.24])
+    col_annex = [84.35, 15.10, 14.01, 80.85]      # sum = 194.31 (matches DOCX [82.81, 14.82, 13.76, 79.38])
 
-    # =========================================================================
-    # PAGE 1: Institutional Header, Course Details, Instructions, Statements 1-19
-    # =========================================================================
-    pdf.add_page()
-    pdf.draw_footer_bar(1)
+    def draw_eval_header(y_cur: float, first_col_title: str) -> float:
+        pdf.set_xy(x0, y_cur)
+        pdf.set_fill_color(0, 0, 0)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_draw_color(0, 0, 0)
+        pdf.set_line_width(0.25)
+        pdf.set_font(fn, "B", 7.4)
+        pdf.cell(col_w3[0], 6.4, f" {first_col_title}", border=1, align="L", fill=True)
+        pdf.cell(col_w3[1], 6.4, "FULLY", border=1, align="C", fill=True)
+        pdf.cell(col_w3[2], 6.4, "PARTIALLY", border=1, align="C", fill=True)
+        pdf.cell(col_w3[3], 6.4, "NOT FULFILLING", border=1, align="C", fill=True)
+        pdf.cell(col_w3[4], 6.4, " OBSERVED GAP", border=1, align="L", fill=True)
+        pdf.set_text_color(0, 0, 0)
+        return y_cur + 6.4
 
-    # 1. Institutional Header Table
-    y = 16.0
-    pdf.set_draw_color(0, 0, 0)
-    pdf.set_line_width(0.25)
-    pdf.rect(x0, y, table_w, 32.5)
+    def draw_eval_row(y_cur: float, item: Dict[str, str], r_map: Dict[str, Any], g_map: Dict[str, Any], header_label: str) -> float:
+        stmt = _clean_text(item["text"], has_ttf)
+        gap = _clean_text(g_map.get(item["id"]) or "", has_ttf)
+        pdf.set_font(fn, "", 7.0)
+        stmt_lines = pdf.multi_cell(col_w3[0] - 2.6, 3.2, stmt, dry_run=True, output="LINES")
+        gap_lines = pdf.multi_cell(col_w3[4] - 2.6, 3.2, gap, dry_run=True, output="LINES") if gap else []
+        n_lines = max(len(stmt_lines), len(gap_lines), 1)
+        row_h = max(6.8, n_lines * 3.2 + 2.0)
 
-    # Logo
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    logo_path = os.path.join(base_dir, "static", "logo_1_Image39.jpg")
-    if os.path.exists(logo_path):
-        try:
-            pdf.image(logo_path, x=x0 + 2.8, y=y + 3.5, w=25.0, h=25.0)
-        except Exception:
-            pass
+        if y_cur + row_h > y_max:
+            pdf.add_page()
+            y_cur = draw_eval_header(13.5, header_label)
 
-    # University text
-    pdf.set_xy(x0 + 30.6, y + 2.5)
-    pdf.set_font(pdf.font_main, "", 8.0)
-    pdf.cell(99.8, 4.0, "Republic of the Philippines", align="C")
-    pdf.set_xy(x0 + 30.6, y + 6.8)
-    pdf.set_font(pdf.font_cinzel, "B", 10.5)
-    pdf.cell(99.8, 4.5, "University of Southeastern Philippines", align="C")
-    pdf.set_xy(x0 + 30.6, y + 11.5)
-    pdf.set_font(pdf.font_main, "", 7.5)
-    pdf.cell(99.8, 3.8, "Iñigo St., Bo. Obrero, Davao City 8000", align="C")
-    pdf.set_xy(x0 + 30.6, y + 15.3)
-    pdf.cell(99.8, 3.8, "Telephone: (082) 227-8192", align="C")
-    pdf.set_xy(x0 + 30.6, y + 19.1)
-    pdf.cell(99.8, 3.8, "Website: www.usep.edu.ph", align="C")
-    pdf.set_xy(x0 + 30.6, y + 22.9)
-    pdf.cell(99.8, 3.8, "Email: president@usep.edu.ph", align="C")
-
-    # Document Control right box (5 rows)
-    ctrl_rows = [
-        ("Form No.", "FM-USeP-MID-02"),
-        ("Issue Status", "02"),
-        ("Revision No.", "01"),
-        ("Date Effective", "24 September 2026"),
-        ("Approved by", "President"),
-    ]
-    cx = x0 + 30.6 + 99.8
-    for r_i, (k, v) in enumerate(ctrl_rows):
-        ry = y + r_i * 6.5
-        pdf.set_xy(cx, ry)
-        pdf.set_font("Helvetica", "", 7.5)
-        pdf.cell(26.8, 6.5, k, border=1, align="L")
-        pdf.set_font("Helvetica", "B" if r_i == 0 else "", 7.5)
-        pdf.cell(36.8, 6.5, v, border=1, align="L")
-
-    # Title Row (Row 5)
-    pdf.set_xy(x0, y + 32.5)
-    pdf.set_font("Helvetica", "B", 11.0)
-    pdf.cell(table_w, 6.8, "SYLLABUS EVALUATION FORM", border=1, align="C")
-
-    # 2. Course Metadata Table
-    y_meta = y + 39.3 + 2.0
-    pdf.set_xy(x0, y_meta)
-
-    # Row 0: Choose One: [x] New   [ ] Major Revision
-    is_new = "NEW" in str(course_meta["revision_type"]).upper()
-    pdf.set_font("Helvetica", "", 8.0)
-    pdf.rect(x0, y_meta, table_w, 6.5)
-    pdf.set_xy(x0 + 4.0, y_meta + 1.2)
-    pdf.write(4.2, "Choose One:  ")
-    cb_y = y_meta + 1.5
-    pdf.draw_checkbox(pdf.get_x(), cb_y, checked=is_new, size=3.4)
-    pdf.set_x(pdf.get_x() + 5.0)
-    pdf.write(4.2, "New    ")
-    pdf.draw_checkbox(pdf.get_x(), cb_y, checked=(not is_new), size=3.4)
-    pdf.set_x(pdf.get_x() + 5.0)
-    pdf.write(4.2, "Major Revision")
-
-    # Row 1: Faculty Name
-    y_meta += 6.5
-    pdf.set_xy(x0, y_meta)
-    pdf.set_font("Helvetica", "B", 8.0)
-    pdf.cell(35.0, 6.2, "Faculty Name", border=1, align="L")
-    pdf.set_font("Helvetica", "", 8.0)
-    pdf.cell(159.0, 6.2, course_meta["faculty_name"].upper(), border=1, align="L")
-
-    # Row 2: Program | Academic Unit
-    y_meta += 6.2
-    pdf.set_xy(x0, y_meta)
-    pdf.set_font("Helvetica", "B", 8.0)
-    pdf.cell(35.0, 6.2, "Program", border=1, align="L")
-    pdf.set_font("Helvetica", "", 8.0)
-    pdf.cell(82.0, 6.2, course_meta["program"].upper(), border=1, align="L")
-    pdf.set_font("Helvetica", "B", 8.0)
-    pdf.cell(27.0, 6.2, "Academic Unit", border=1, align="L")
-    pdf.set_font("Helvetica", "", 8.0)
-    pdf.cell(50.0, 6.2, course_meta["academic_unit"].upper(), border=1, align="L")
-
-    # Row 3: Course Title
-    y_meta += 6.2
-    pdf.set_xy(x0, y_meta)
-    pdf.set_font("Helvetica", "B", 8.0)
-    pdf.cell(35.0, 6.2, "Course Title", border=1, align="L")
-    pdf.set_font("Helvetica", "", 8.0)
-    pdf.cell(159.0, 6.2, f"{course_meta['course_code']} - {course_meta['course_title']}".upper(), border=1, align="L")
-
-    # Row 4: Course Description
-    y_meta += 6.2
-    desc_text = course_meta["course_description"]
-    desc_lines = pdf.multi_cell(157.0, 3.4, desc_text, dry_run=True, output="LINES")
-    desc_h = max(16.5, len(desc_lines) * 3.4 + 2.5)
-    pdf.set_xy(x0, y_meta)
-    pdf.set_font("Helvetica", "B", 8.0)
-    pdf.cell(35.0, desc_h, "Course Description", border=1, align="L")
-    pdf.rect(x0 + 35.0, y_meta, 159.0, desc_h)
-    pdf.set_xy(x0 + 36.0, y_meta + 1.2)
-    pdf.set_font("Helvetica", "", 7.5)
-    pdf.multi_cell(157.0, 3.4, desc_text, border=0, align="L")
-
-    # Row 5: Semester | Academic Year
-    y_meta += desc_h
-    pdf.set_xy(x0, y_meta)
-    pdf.set_font("Helvetica", "B", 8.0)
-    pdf.cell(35.0, 6.2, "Semester", border=1, align="L")
-    pdf.set_font("Helvetica", "", 8.0)
-    pdf.cell(82.0, 6.2, course_meta["semester"].upper(), border=1, align="L")
-    pdf.set_font("Helvetica", "B", 8.0)
-    pdf.cell(27.0, 6.2, "Academic Year", border=1, align="L")
-    pdf.set_font("Helvetica", "", 8.0)
-    pdf.cell(50.0, 6.2, course_meta["academic_year"].upper(), border=1, align="L")
-
-    # 3. Instructions block
-    y_inst = y_meta + 6.2 + 2.0
-    pdf.set_xy(x0, y_inst)
-    pdf.set_font("Helvetica", "", 7.5)
-    inst_text = (
-        "Instructions: Use this form to evaluate course syllabi. For each statement below, place a check (v) "
-        "under the appropriate column if the course FULLY meets the requirement, PARTIALLY complying with, "
-        "or NOT FULFILLING the requirements. For indicators that are not fully met, write down the observed gap and recommended action."
-    )
-    pdf.multi_cell(table_w, 3.5, inst_text, border=0, align="L")
-    y_table3 = pdf.get_y() + 2.0
-
-    # 4. Table 3: Core Evaluation Statements 1 to 19
-    col_w3 = [78.8, 15.4, 22.8, 22.8, 54.2]
-    # Header row
-    pdf.set_xy(x0, y_table3)
-    pdf.set_font("Helvetica", "B", 7.5)
-    pdf.cell(col_w3[0], 6.5, "EVALUATION STATEMENT", border=1, align="L")
-    pdf.cell(col_w3[1], 6.5, "FULLY", border=1, align="C")
-    pdf.cell(col_w3[2], 6.5, "PARTIALLY", border=1, align="C")
-    pdf.cell(col_w3[3], 6.5, "NOT FULFILLING", border=1, align="C")
-    pdf.cell(col_w3[4], 6.5, "OBSERVED GAP", border=1, align="L")
-    y_table3 += 6.5
-
-    for item in CORE_EVALUATION_STATEMENTS[:19]:
-        stmt = _clean_text(item["text"])
-        pdf.set_font("Helvetica", "", 7.0)
-        lines = pdf.multi_cell(col_w3[0] - 2.5, 3.2, stmt, dry_run=True, output="LINES")
-        row_h = max(7.2, len(lines) * 3.2 + 1.8)
-
+        pdf.set_draw_color(0, 0, 0)
+        pdf.set_line_width(0.25)
         cx = x0
         for w in col_w3:
-            pdf.rect(cx, y_table3, w, row_h)
+            pdf.rect(cx, y_cur, w, row_h)
             cx += w
 
-        pdf.set_xy(x0 + 1.2, y_table3 + 1.0)
-        pdf.multi_cell(col_w3[0] - 2.5, 3.2, stmt, border=0, align="L")
+        pdf.set_font(fn, "", 7.0)
+        pdf.set_xy(x0 + 1.3, y_cur + 1.0)
+        pdf.multi_cell(col_w3[0] - 2.6, 3.2, stmt, border=0, align="L")
 
-        ans = str(resp_map.get(item["id"]) or "FULLY").upper()
-        pdf.draw_checkbox(x0 + col_w3[0] + (col_w3[1] - 3.4) / 2, y_table3 + (row_h - 3.4) / 2, checked="FULL" in ans, size=3.4)
-        pdf.draw_checkbox(x0 + col_w3[0] + col_w3[1] + (col_w3[2] - 3.4) / 2, y_table3 + (row_h - 3.4) / 2, checked="PART" in ans, size=3.4)
-        pdf.draw_checkbox(x0 + col_w3[0] + col_w3[1] + col_w3[2] + (col_w3[3] - 3.4) / 2, y_table3 + (row_h - 3.4) / 2, checked="NOT" in ans, size=3.4)
+        ans = str(r_map.get(item["id"]) or "FULLY").upper()
+        cb_y = y_cur + (row_h - 3.4) / 2.0
+        pdf.draw_checkbox(x0 + col_w3[0] + (col_w3[1] - 3.4) / 2.0, cb_y, checked="FULL" in ans, size=3.4)
+        pdf.draw_checkbox(x0 + col_w3[0] + col_w3[1] + (col_w3[2] - 3.4) / 2.0, cb_y, checked="PART" in ans, size=3.4)
+        pdf.draw_checkbox(x0 + col_w3[0] + col_w3[1] + col_w3[2] + (col_w3[3] - 3.4) / 2.0, cb_y, checked="NOT" in ans, size=3.4)
 
-        gap = _clean_text(gaps_map.get(item["id"]) or "")
         if gap:
-            pdf.set_xy(x0 + col_w3[0] + col_w3[1] + col_w3[2] + col_w3[3] + 1.2, y_table3 + 1.0)
-            pdf.multi_cell(col_w3[4] - 2.5, 3.2, gap, border=0, align="L")
+            pdf.set_font(fn, "", 6.9)
+            pdf.set_xy(x0 + col_w3[0] + col_w3[1] + col_w3[2] + col_w3[3] + 1.3, y_cur + 1.0)
+            pdf.multi_cell(col_w3[4] - 2.6, 3.2, gap, border=0, align="L")
 
-        y_table3 += row_h
+        return y_cur + row_h
 
-    # =========================================================================
-    # PAGE 2: Statements 20-25, Framework Integration, Recommendations, Signatories
-    # =========================================================================
-    pdf.add_page()
-    pdf.draw_footer_bar(2)
+    def draw_annex_header(y_cur: float) -> float:
+        pdf.set_xy(x0, y_cur)
+        pdf.set_fill_color(0, 0, 0)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_draw_color(0, 0, 0)
+        pdf.set_line_width(0.25)
+        pdf.set_font(fn, "B", 7.4)
+        pdf.cell(col_annex[0], 6.0, " COMPONENTS", border=1, align="L", fill=True)
+        pdf.cell(col_annex[1], 6.0, "YES", border=1, align="C", fill=True)
+        pdf.cell(col_annex[2], 6.0, "NO", border=1, align="C", fill=True)
+        pdf.cell(col_annex[3], 6.0, " REMARKS", border=1, align="L", fill=True)
+        pdf.set_text_color(0, 0, 0)
+        return y_cur + 6.0
 
-    y_p2 = 14.0
-    # 1. Remaining Core Statements (items 20-25)
-    for item in CORE_EVALUATION_STATEMENTS[19:]:
-        stmt = _clean_text(item["text"])
-        pdf.set_font("Helvetica", "", 7.0)
-        lines = pdf.multi_cell(col_w3[0] - 2.5, 3.2, stmt, dry_run=True, output="LINES")
-        row_h = max(7.2, len(lines) * 3.2 + 1.8)
-
-        cx = x0
-        for w in col_w3:
-            pdf.rect(cx, y_p2, w, row_h)
-            cx += w
-
-        pdf.set_xy(x0 + 1.2, y_p2 + 1.0)
-        pdf.multi_cell(col_w3[0] - 2.5, 3.2, stmt, border=0, align="L")
-
-        ans = str(resp_map.get(item["id"]) or "FULLY").upper()
-        pdf.draw_checkbox(x0 + col_w3[0] + (col_w3[1] - 3.4) / 2, y_p2 + (row_h - 3.4) / 2, checked="FULL" in ans, size=3.4)
-        pdf.draw_checkbox(x0 + col_w3[0] + col_w3[1] + (col_w3[2] - 3.4) / 2, y_p2 + (row_h - 3.4) / 2, checked="PART" in ans, size=3.4)
-        pdf.draw_checkbox(x0 + col_w3[0] + col_w3[1] + col_w3[2] + (col_w3[3] - 3.4) / 2, y_p2 + (row_h - 3.4) / 2, checked="NOT" in ans, size=3.4)
-
-        gap = _clean_text(gaps_map.get(item["id"]) or "")
-        if gap:
-            pdf.set_xy(x0 + col_w3[0] + col_w3[1] + col_w3[2] + col_w3[3] + 1.2, y_p2 + 1.0)
-            pdf.multi_cell(col_w3[4] - 2.5, 3.2, gap, border=0, align="L")
-
-        y_p2 += row_h
-
-    # 2. Section Header: Attached Checklist of Frameworks Integrated into Course Syllabus
-    y_p2 += 3.0
-    pdf.set_xy(x0, y_p2)
-    pdf.set_font("Helvetica", "B", 8.5)
-    pdf.cell(table_w, 5.0, "Attached Checklist of Frameworks Integrated into Course Syllabus", border=0, align="L")
-    y_p2 += 6.0
-
-    # 3. Table 2: Framework Integration Areas
-    pdf.set_xy(x0, y_p2)
-    pdf.set_font("Helvetica", "B", 7.5)
-    pdf.cell(col_w3[0], 6.2, "INTEGRATION AREA", border=1, align="L")
-    pdf.cell(col_w3[1], 6.2, "FULLY", border=1, align="C")
-    pdf.cell(col_w3[2], 6.2, "PARTIALLY", border=1, align="C")
-    pdf.cell(col_w3[3], 6.2, "NOT FULFILLING", border=1, align="C")
-    pdf.cell(col_w3[4], 6.2, "OBSERVED GAP", border=1, align="L")
-    y_p2 += 6.2
-
-    for item in FRAMEWORK_INTEGRATION_AREAS:
-        stmt = _clean_text(item["text"])
-        pdf.set_font("Helvetica", "", 7.0)
-        lines = pdf.multi_cell(col_w3[0] - 2.5, 3.2, stmt, dry_run=True, output="LINES")
-        row_h = max(7.2, len(lines) * 3.2 + 1.8)
-
-        cx = x0
-        for w in col_w3:
-            pdf.rect(cx, y_p2, w, row_h)
-            cx += w
-
-        pdf.set_xy(x0 + 1.2, y_p2 + 1.0)
-        pdf.multi_cell(col_w3[0] - 2.5, 3.2, stmt, border=0, align="L")
-
-        ans = str(resp_map.get(item["id"]) or "FULLY").upper()
-        pdf.draw_checkbox(x0 + col_w3[0] + (col_w3[1] - 3.4) / 2, y_p2 + (row_h - 3.4) / 2, checked="FULL" in ans, size=3.4)
-        pdf.draw_checkbox(x0 + col_w3[0] + col_w3[1] + (col_w3[2] - 3.4) / 2, y_p2 + (row_h - 3.4) / 2, checked="PART" in ans, size=3.4)
-        pdf.draw_checkbox(x0 + col_w3[0] + col_w3[1] + col_w3[2] + (col_w3[3] - 3.4) / 2, y_p2 + (row_h - 3.4) / 2, checked="NOT" in ans, size=3.4)
-
-        gap = _clean_text(gaps_map.get(item["id"]) or "")
-        if gap:
-            pdf.set_xy(x0 + col_w3[0] + col_w3[1] + col_w3[2] + col_w3[3] + 1.2, y_p2 + 1.0)
-            pdf.multi_cell(col_w3[4] - 2.5, 3.2, gap, border=0, align="L")
-
-        y_p2 += row_h
-
-    # 4. Recommendations for Course Syllabus Improvement
-    y_p2 += 3.0
-    pdf.set_xy(x0, y_p2)
-    pdf.set_font("Helvetica", "B", 8.0)
-    pdf.cell(table_w, 4.5, "Recommendations for Course Syllabus Improvement", border=0, align="L")
-    y_p2 += 5.2
-
-    rec_text = _clean_text(cl.get("recommendations") or cl.get("general_remarks") or "")
-    rec_lines = pdf.multi_cell(table_w - 3.0, 3.2, rec_text, dry_run=True, output="LINES")
-    rec_h = max(16.0, len(rec_lines) * 3.2 + 2.0)
-    pdf.rect(x0, y_p2, table_w, rec_h)
-    if rec_text:
-        pdf.set_xy(x0 + 1.5, y_p2 + 1.2)
-        pdf.set_font("Helvetica", "", 7.5)
-        pdf.multi_cell(table_w - 3.0, 3.2, rec_text, border=0, align="L")
-    y_p2 += rec_h + 3.0
-
-    # 5. Signatory Block 1: REVIEWED BY (Course Committee) and CONFORME (Faculty)
-    half_w = table_w / 2.0
-    pdf.set_xy(x0, y_p2)
-    pdf.set_font("Helvetica", "B", 7.8)
-    pdf.cell(half_w, 4.0, "REVIEWED BY:", border=0, align="L")
-    pdf.set_xy(x0 + half_w, y_p2)
-    pdf.cell(half_w, 4.0, "CONFORME:", border=0, align="L")
-    y_p2 += 4.5
-
-    comm_members = cl.get("committee_members") or wf.get("committee_members") or []
-    mem_y = y_p2
-    for m_idx in range(3):
-        m = comm_members[m_idx] if m_idx < len(comm_members) else {}
-        m_uname = m.get("username")
-        m_name = (m.get("name") or "").upper()
-        m_sig = sigs_by_user.get(m_uname) if m_uname else None
-        if not m_sig and m_name:
-            for s in wf.get("signatures", []):
-                if s.get("full_name") and m_name in s["full_name"].upper():
-                    m_sig = s
-                    break
-        if m_sig and m_sig.get("signature_data"):
-            tmp_img = _save_data_url_image(m_sig["signature_data"])
-            if tmp_img:
-                sig_temp_files.append(tmp_img)
-                try:
-                    pdf.image(tmp_img, x=x0 + 12.0, y=mem_y - 1.0, w=28.0, h=7.5)
-                except Exception:
-                    pass
-
-        pdf.set_xy(x0, mem_y + 4.5)
-        pdf.set_font("Helvetica", "B" if m_name else "", 7.5)
-        pdf.cell(half_w - 10.0, 3.8, m_name if m_name else "___________________________", border=0, align="L")
-        mem_y += 7.5
-
-    pdf.set_xy(x0, mem_y)
-    pdf.set_font("Helvetica", "", 7.2)
-    pdf.cell(half_w, 3.8, "(Course Committee)", border=0, align="L")
-    mem_y += 4.2
-    chair_sig = sigs_by_role.get("review_committee_chair") or sigs_by_role.get("review_committee")
-    c_date = chair_sig.get("date_signed") if chair_sig else "_____________"
-    pdf.set_xy(x0, mem_y)
-    pdf.cell(half_w, 3.8, f"Date: {c_date}", border=0, align="L")
-
-    # Right column: Faculty Conforme
-    fac_sig = sigs_by_role.get("faculty")
-    if not fac_sig:
-        for s in wf.get("signatures", []):
-            if s.get("step") == "submission":
-                fac_sig = s
-                break
-    fac_y = y_p2
-    if fac_sig and fac_sig.get("signature_data"):
-        tmp_img = _save_data_url_image(fac_sig["signature_data"])
-        if tmp_img:
-            sig_temp_files.append(tmp_img)
-            try:
-                pdf.image(tmp_img, x=x0 + half_w + 12.0, y=fac_y + 4.0, w=28.0, h=7.5)
-            except Exception:
-                pass
-    pdf.set_xy(x0 + half_w, fac_y + 11.5)
-    pdf.set_font("Helvetica", "B", 7.5)
-    pdf.cell(half_w - 10.0, 3.8, course_meta["faculty_name"].upper(), border=0, align="L")
-    pdf.set_xy(x0 + half_w, fac_y + 15.5)
-    pdf.set_font("Helvetica", "", 7.2)
-    pdf.cell(half_w, 3.8, "Faculty", border=0, align="L")
-    f_date = fac_sig.get("date_signed") if fac_sig else "_____________"
-    pdf.set_xy(x0 + half_w, fac_y + 19.5)
-    pdf.cell(half_w, 3.8, f"Date: {f_date}", border=0, align="L")
-
-    y_p2 = max(mem_y + 6.0, fac_y + 25.0)
-
-    # 6. Table: - TO BE FILLED UP BY THE FACULTY SYLLABUS WRITER -
-    pdf.set_xy(x0, y_p2)
-    pdf.set_font("Helvetica", "B", 7.5)
-    pdf.cell(table_w, 5.0, "- TO BE FILLED UP BY THE FACULTY SYLLABUS WRITER -", border=1, align="C")
-    y_p2 += 5.0
-    gap_col_w = 72.0
-    act_col_w = table_w - gap_col_w
-    pdf.set_xy(x0, y_p2)
-    pdf.cell(gap_col_w, 5.0, "OBSERVED GAP", border=1, align="L")
-    pdf.cell(act_col_w, 5.0, "ACTION TAKEN", border=1, align="L")
-    y_p2 += 5.0
-
-    action_taken = _clean_text(cl.get("faculty_action_taken") or "")
-    if action_taken:
-        lines = pdf.multi_cell(act_col_w - 2.5, 3.2, action_taken, dry_run=True, output="LINES")
-        act_h = max(12.0, len(lines) * 3.2 + 2.0)
-        pdf.rect(x0, y_p2, gap_col_w, act_h)
-        pdf.rect(x0 + gap_col_w, y_p2, act_col_w, act_h)
-        pdf.set_xy(x0 + gap_col_w + 1.2, y_p2 + 1.0)
-        pdf.set_font("Helvetica", "", 7.2)
-        pdf.multi_cell(act_col_w - 2.5, 3.2, action_taken, border=0, align="L")
-        y_p2 += act_h + 3.0
-    else:
-        for _ in range(2):
-            pdf.rect(x0, y_p2, gap_col_w, 6.0)
-            pdf.rect(x0 + gap_col_w, y_p2, act_col_w, 6.0)
-            y_p2 += 6.0
-        y_p2 += 3.0
-
-    # 7. Signatory Block 2: ENDORSED BY (Program Head) and APPROVED BY (Dean)
-    pdf.set_xy(x0, y_p2)
-    pdf.set_font("Helvetica", "B", 7.8)
-    pdf.cell(half_w, 4.0, "ENDORSED BY:", border=0, align="L")
-    pdf.set_xy(x0 + half_w, y_p2)
-    pdf.cell(half_w, 4.0, "APPROVED BY:", border=0, align="L")
-    y_p2 += 4.5
-
-    # Program Head
-    ph_sig = sigs_by_role.get("program_head")
-    ph_y = y_p2
-    if ph_sig and ph_sig.get("signature_data"):
-        tmp_img = _save_data_url_image(ph_sig["signature_data"])
-        if tmp_img:
-            sig_temp_files.append(tmp_img)
-            try:
-                pdf.image(tmp_img, x=x0 + 12.0, y=ph_y + 2.0, w=28.0, h=7.5)
-            except Exception:
-                pass
-    pdf.set_xy(x0, ph_y + 10.0)
-    pdf.set_font("Helvetica", "B", 7.5)
-    pdf.cell(half_w - 10.0, 3.8, course_meta["program_head"].upper(), border=0, align="L")
-    pdf.set_xy(x0, ph_y + 14.0)
-    pdf.set_font("Helvetica", "", 7.2)
-    pdf.cell(half_w, 3.8, f"Program Head - {course_meta['program'].title()}", border=0, align="L")
-    ph_date = ph_sig.get("date_signed") if ph_sig else "_____________"
-    pdf.set_xy(x0, ph_y + 18.0)
-    pdf.cell(half_w, 3.8, f"Date: {ph_date}", border=0, align="L")
-
-    # Dean
-    dean_sig = sigs_by_role.get("dean")
-    dean_y = y_p2
-    if dean_sig and dean_sig.get("signature_data"):
-        tmp_img = _save_data_url_image(dean_sig["signature_data"])
-        if tmp_img:
-            sig_temp_files.append(tmp_img)
-            try:
-                pdf.image(tmp_img, x=x0 + half_w + 12.0, y=dean_y + 2.0, w=28.0, h=7.5)
-            except Exception:
-                pass
-    pdf.set_xy(x0 + half_w, dean_y + 10.0)
-    pdf.set_font("Helvetica", "B", 7.5)
-    pdf.cell(half_w - 10.0, 3.8, course_meta["dean_name"].upper(), border=0, align="L")
-    pdf.set_xy(x0 + half_w, dean_y + 14.0)
-    pdf.set_font("Helvetica", "", 7.2)
-    pdf.cell(half_w, 3.8, "Dean", border=0, align="L")
-    dean_date = dean_sig.get("date_signed") if dean_sig else "_____________"
-    pdf.set_xy(x0 + half_w, dean_y + 18.0)
-    pdf.cell(half_w, 3.8, f"Date: {dean_date}", border=0, align="L")
-
-    # =========================================================================
-    # PAGE 3: Annex A Header, Direction, Table Part 1 (CDIO, FIRe, Cultural, SDGs, GAD 1.1)
-    # =========================================================================
-    pdf.add_page()
-    pdf.draw_footer_bar(3)
-
-    y_p3 = 14.0
-    pdf.set_xy(x0, y_p3)
-    pdf.set_font("Helvetica", "B", 11.0)
-    pdf.cell(table_w, 5.0, "Annex A", border=0, align="L")
-    y_p3 += 6.5
-
-    pdf.set_xy(x0, y_p3)
-    pdf.set_font("Helvetica", "B", 8.8)
-    title_annex = (
-        "Checklist on Conceive, Design, Implement, Operate (Cdio) Framework, Fourth Industrial Revolution (Fire) "
-        "Framework, Cultural And Conflict Sensitivity, Sustainable Development Goals (SDG) \n"
-        "and Gender and Development (GAD) Framework"
-    )
-    pdf.multi_cell(table_w, 4.0, title_annex, border=0, align="C")
-    y_p3 = pdf.get_y() + 2.0
-
-    pdf.set_xy(x0, y_p3)
-    pdf.set_font("Helvetica", "", 7.5)
-    dir_text = "Direction: Tick the appropriate box to indicate the presence or absence of the following indicators in the course syllabus reviewed."
-    pdf.cell(table_w, 4.0, dir_text, border=0, align="L")
-    y_p3 += 5.5
-
-    # Table Annex A (Part 1 on Page 3)
-    col_annex = [84.0, 15.0, 15.0, 80.0]
-    pdf.set_xy(x0, y_p3)
-    pdf.set_font("Helvetica", "B", 7.5)
-    pdf.cell(col_annex[0], 6.0, "COMPONENTS", border=1, align="L")
-    pdf.cell(col_annex[1], 6.0, "YES", border=1, align="C")
-    pdf.cell(col_annex[2], 6.0, "NO", border=1, align="C")
-    pdf.cell(col_annex[3], 6.0, "REMARKS", border=1, align="L")
-    y_p3 += 6.0
+    def render_category_row(y_cur: float, title: str, fill_rgb=(220, 220, 220), text_rgb=(0, 0, 0), min_next_h: float = 12.0) -> float:
+        if y_cur + 5.2 + min_next_h > y_max:
+            pdf.add_page()
+            y_cur = draw_annex_header(13.5)
+        pdf.set_xy(x0, y_cur)
+        pdf.set_fill_color(*fill_rgb)
+        pdf.set_text_color(*text_rgb)
+        pdf.set_font(fn, "B", 7.5)
+        pdf.cell(table_w, 5.2, f" {_clean_text(title, has_ttf)}", border=1, align="L", fill=True)
+        pdf.set_text_color(0, 0, 0)
+        return y_cur + 5.2
 
     def render_annex_item(y_cur: float, item_id: str, text: str) -> float:
-        pdf.set_font("Helvetica", "", 7.0)
-        lines = pdf.multi_cell(col_annex[0] - 2.5, 3.2, text, dry_run=True, output="LINES")
-        h = max(6.8, len(lines) * 3.2 + 1.8)
+        clean_txt = _clean_text(text, has_ttf)
+        rem = _clean_text(annex_rem.get(item_id) or "", has_ttf)
+        pdf.set_font(fn, "", 7.0)
+        t_lines = pdf.multi_cell(col_annex[0] - 2.6, 3.2, clean_txt, dry_run=True, output="LINES")
+        r_lines = pdf.multi_cell(col_annex[3] - 2.6, 3.2, rem, dry_run=True, output="LINES") if rem else []
+        h = max(6.6, max(len(t_lines), len(r_lines), 1) * 3.2 + 2.0)
+
+        if y_cur + h > y_max:
+            pdf.add_page()
+            y_cur = draw_annex_header(13.5)
+
+        pdf.set_draw_color(0, 0, 0)
+        pdf.set_line_width(0.25)
         cx = x0
         for w in col_annex:
             pdf.rect(cx, y_cur, w, h)
             cx += w
-        pdf.set_xy(x0 + 1.2, y_cur + 1.0)
-        pdf.multi_cell(col_annex[0] - 2.5, 3.2, text, border=0, align="L")
+
+        pdf.set_font(fn, "", 7.0)
+        pdf.set_xy(x0 + 1.3, y_cur + 1.0)
+        pdf.multi_cell(col_annex[0] - 2.6, 3.2, clean_txt, border=0, align="L")
 
         ans = str(annex_resp.get(item_id) or "YES").upper()
-        pdf.draw_checkbox(x0 + col_annex[0] + (col_annex[1] - 3.4) / 2, y_cur + (h - 3.4) / 2, checked=ans in ("YES", "Y", "TRUE", "FULLY"), size=3.4)
-        pdf.draw_checkbox(x0 + col_annex[0] + col_annex[1] + (col_annex[2] - 3.4) / 2, y_cur + (h - 3.4) / 2, checked=ans in ("NO", "N", "FALSE", "NOT"), size=3.4)
+        cb_y = y_cur + (h - 3.4) / 2.0
+        pdf.draw_checkbox(x0 + col_annex[0] + (col_annex[1] - 3.4) / 2.0, cb_y, checked=ans in ("YES", "Y", "TRUE", "FULLY"), size=3.4)
+        pdf.draw_checkbox(x0 + col_annex[0] + col_annex[1] + (col_annex[2] - 3.4) / 2.0, cb_y, checked=ans in ("NO", "N", "FALSE", "NOT"), size=3.4)
 
-        rem = _clean_text(annex_rem.get(item_id) or "")
         if rem:
-            pdf.set_xy(x0 + col_annex[0] + col_annex[1] + col_annex[2] + 1.2, y_cur + 1.0)
-            pdf.multi_cell(col_annex[3] - 2.5, 3.2, rem, border=0, align="L")
+            pdf.set_font(fn, "", 6.9)
+            pdf.set_xy(x0 + col_annex[0] + col_annex[1] + col_annex[2] + 1.3, y_cur + 1.0)
+            pdf.multi_cell(col_annex[3] - 2.6, 3.2, rem, border=0, align="L")
         return y_cur + h
 
-    def render_category_row(y_cur: float, title: str) -> float:
-        pdf.set_xy(x0, y_cur)
-        pdf.set_font("Helvetica", "B", 7.5)
-        pdf.cell(table_w, 5.0, title, border=1, align="L")
-        return y_cur + 5.0
+    try:
+        # =====================================================================
+        # PAGE 1: Institutional Header, Course Details, Instructions, Core Statements
+        # =====================================================================
+        pdf.add_page()
 
-    # CDIO
-    y_p3 = render_category_row(y_p3, "Conceive, Design, Implement, Operate (CDIO) Framework Checklist")
-    for it in ANNEX_A_SECTIONS[0]["items"]:
-        y_p3 = render_annex_item(y_p3, it["id"], _clean_text(it["text"]))
+        # 1. Institutional Header Table (Exact DOCX Grid: [30.82, 99.80, 26.81, 36.88] = 194.31 mm)
+        y = 12.7
+        logo_w = 30.82
+        center_w = 99.80
+        ctrl_lbl_w = 26.81
+        ctrl_val_w = 36.88
+        hdr_h = 32.5
 
-    # FIRe
-    y_p3 = render_category_row(y_p3, "Fourth Industrial Revolution (FIRe) Checklist")
-    for it in ANNEX_A_SECTIONS[1]["items"]:
-        y_p3 = render_annex_item(y_p3, it["id"], _clean_text(it["text"]))
+        pdf.set_draw_color(0, 0, 0)
+        pdf.set_line_width(0.25)
+        pdf.rect(x0, y, logo_w, hdr_h)
+        pdf.rect(x0 + logo_w, y, center_w, hdr_h)
 
-    # Cultural Sensitivity
-    y_p3 = render_category_row(y_p3, "Cultural Sensitivity and Conflict Sensitivity Checklist")
-    for it in ANNEX_A_SECTIONS[2]["items"]:
-        y_p3 = render_annex_item(y_p3, it["id"], _clean_text(it["text"]))
-
-    # SDGs
-    y_p3 = render_category_row(y_p3, "Sustainable Development Goals Framework Alignment")
-    for it in ANNEX_A_SECTIONS[3]["items"]:
-        y_p3 = render_annex_item(y_p3, it["id"], _clean_text(it["text"]))
-
-    # GAD Intro & Domain 1 (1.1) on Page 3
-    y_p3 = render_category_row(y_p3, "Gender and Development Framework Checklist")
-    pdf.set_xy(x0, y_p3)
-    pdf.set_font("Helvetica", "I", 7.0)
-    pdf.cell(table_w, 4.2, "Note: At least one indicator must be marked yes to indicate minimum compliance with each domain.", border=1, align="L")
-    y_p3 += 4.2
-
-    pdf.set_xy(x0, y_p3)
-    pdf.set_font("Helvetica", "B", 7.2)
-    pdf.cell(table_w, 4.2, "Domain 1: Intended Learning Outcomes", border=1, align="L")
-    y_p3 += 4.2
-    d1_intro = _clean_text("The syllabus contains Intended Learning Outcome/s (ILO) that expect students to demonstrate understanding of one or more domains that can be applied within the context of the course.")
-    d1_lines = pdf.multi_cell(table_w - 2.5, 3.2, d1_intro, dry_run=True, output="LINES")
-    d1_h = max(5.5, len(d1_lines) * 3.2 + 1.5)
-    pdf.rect(x0, y_p3, table_w, d1_h)
-    pdf.set_xy(x0 + 1.2, y_p3 + 0.8)
-    pdf.set_font("Helvetica", "", 7.0)
-    pdf.multi_cell(table_w - 2.5, 3.2, d1_intro, border=0, align="L")
-    y_p3 += d1_h
-
-    it_1_1 = ANNEX_A_SECTIONS[4]["domains"][0]["items"][0]
-    y_p3 = render_annex_item(y_p3, it_1_1["id"], _clean_text(it_1_1["text"]))
-
-    # =========================================================================
-    # PAGE 4: Table Part 2 (GAD 1.2 to 4.3, Curriculum Mapping Alignment)
-    # =========================================================================
-    pdf.add_page()
-    pdf.draw_footer_bar(4)
-
-    y_p4 = 14.0
-
-    d1_items = ANNEX_A_SECTIONS[4]["domains"][0]["items"]
-    for it in d1_items[1:]:
-        y_p4 = render_annex_item(y_p4, it["id"], _clean_text(it["text"]))
-
-    for d in ANNEX_A_SECTIONS[4]["domains"][1:]:
-        pdf.set_xy(x0, y_p4)
-        pdf.set_font("Helvetica", "B", 7.2)
-        pdf.cell(table_w, 4.2, _clean_text(d["domain"]), border=1, align="L")
-        y_p4 += 4.2
-        desc = _clean_text(d["desc"])
-        d_lines = pdf.multi_cell(table_w - 2.5, 3.2, desc, dry_run=True, output="LINES")
-        dh = max(5.2, len(d_lines) * 3.2 + 1.5)
-        pdf.rect(x0, y_p4, table_w, dh)
-        pdf.set_xy(x0 + 1.2, y_p4 + 0.8)
-        pdf.set_font("Helvetica", "", 7.0)
-        pdf.multi_cell(table_w - 2.5, 3.2, desc, border=0, align="L")
-        y_p4 += dh
-
-        for it in d["items"]:
-            y_p4 = render_annex_item(y_p4, it["id"], _clean_text(it["text"]))
-
-    y_p4 = render_category_row(y_p4, "Curriculum Mapping Alignment")
-    for it in ANNEX_A_SECTIONS[5]["items"]:
-        y_p4 = render_annex_item(y_p4, it["id"], _clean_text(it["text"]))
-
-    # =========================================================================
-    # PAGE 5: Other Comments & Ruled Lines
-    # =========================================================================
-    pdf.add_page()
-    pdf.draw_footer_bar(5)
-
-    y_p5 = 14.0
-    pdf.set_xy(x0, y_p5)
-    pdf.set_font("Helvetica", "B", 10.5)
-    pdf.cell(table_w, 6.0, "Other Comments:", border=0, align="L")
-    y_p5 += 8.0
-
-    other_comm = _clean_text(cl.get("other_comments") or "")
-    if other_comm:
-        pdf.set_xy(x0, y_p5)
-        pdf.set_font("Helvetica", "", 8.5)
-        pdf.multi_cell(table_w, 4.5, other_comm, border=0, align="L")
-        y_p5 = pdf.get_y() + 6.0
-
-    pdf.set_draw_color(0, 0, 0)
-    pdf.set_line_width(0.2)
-    for _ in range(5):
-        pdf.line(x0, y_p5, x0 + table_w, y_p5)
-        y_p5 += 7.5
-
-    # Clean up temp sig files
-    for f in sig_temp_files:
-        if os.path.exists(f):
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        logo_path = os.path.join(base_dir, "static", "logo_1_Image39.jpg")
+        if not os.path.exists(logo_path):
+            logo_path = os.path.join(base_dir, "static", "image1.jpg")
+        if os.path.exists(logo_path):
             try:
-                os.remove(f)
+                pdf.image(logo_path, x=x0 + (logo_w - 25.0) / 2.0, y=y + 3.7, w=25.0, h=25.0)
             except Exception:
                 pass
 
-    return bytes(pdf.output())
+        # University text (Cinzel Bold + Arial)
+        pdf.set_xy(x0 + logo_w, y + 2.4)
+        pdf.set_font(fn, "", 8.2)
+        pdf.cell(center_w, 4.0, "Republic of the Philippines", align="C")
+        pdf.set_xy(x0 + logo_w, y + 6.7)
+        pdf.set_font(pdf.font_cinzel, "B", 10.5)
+        pdf.cell(center_w, 4.6, "University of Southeastern Philippines", align="C")
+        pdf.set_xy(x0 + logo_w, y + 11.6)
+        pdf.set_font(fn, "", 7.8)
+        pdf.cell(center_w, 3.8, _clean_text("Iñigo St., Bo. Obrero, Davao City 8000", has_ttf), align="C")
+        pdf.set_xy(x0 + logo_w, y + 15.4)
+        pdf.cell(center_w, 3.8, "Telephone: (082) 227-8192", align="C")
+        pdf.set_xy(x0 + logo_w, y + 19.2)
+        pdf.cell(center_w, 3.8, "Website: www.usep.edu.ph", align="C")
+        pdf.set_xy(x0 + logo_w, y + 23.0)
+        pdf.cell(center_w, 3.8, "Email: president@usep.edu.ph", align="C")
+
+        # Document Control right box (5 rows)
+        ctrl_rows = [
+            ("Form No.", FORM_INFO["form_no"]),
+            ("Issue Status", FORM_INFO["issue_status"]),
+            ("Revision No.", FORM_INFO["revision_no"]),
+            ("Date Effective", FORM_INFO["date_effective"]),
+            ("Approved by", FORM_INFO["approved_by"]),
+        ]
+        cx = x0 + logo_w + center_w
+        for r_i, (k, v) in enumerate(ctrl_rows):
+            ry = y + r_i * 6.5
+            pdf.set_xy(cx, ry)
+            pdf.set_font(fn, "", 7.6)
+            pdf.cell(ctrl_lbl_w, 6.5, f" {k}", border=1, align="L")
+            pdf.set_font(fn, "B" if r_i == 0 else "", 7.6)
+            pdf.cell(ctrl_val_w, 6.5, f" {v}", border=1, align="L")
+
+        # Title Row
+        pdf.set_xy(x0, y + hdr_h)
+        pdf.set_font(fn, "B", 11.2)
+        pdf.cell(table_w, 7.0, FORM_INFO["title"], border=1, align="C")
+
+        # 2. Course Metadata Table (Exact DOCX Grid: [35.19, 80.96, 28.05, 50.11] = 194.31 mm)
+        y_meta = y + hdr_h + 7.0 + 2.0
+        mc0, mc1, mc2, mc3 = 35.19, 80.96, 28.05, table_w - (35.19 + 80.96 + 28.05)
+
+        is_major = "MAJOR" in str(course_meta["revision_type"]).upper()
+        is_new = not is_major
+        pdf.set_font(fn, "", 8.0)
+        pdf.rect(x0, y_meta, table_w, 6.4)
+        pdf.set_xy(x0 + 3.0, y_meta + 1.2)
+        pdf.write(4.2, "Choose One:   ")
+        cb_y = y_meta + 1.5
+        pdf.draw_checkbox(pdf.get_x(), cb_y, checked=is_new, size=3.4)
+        pdf.set_x(pdf.get_x() + 5.0)
+        pdf.write(4.2, "New      ")
+        pdf.draw_checkbox(pdf.get_x(), cb_y, checked=is_major, size=3.4)
+        pdf.set_x(pdf.get_x() + 5.0)
+        pdf.write(4.2, "Major Revision")
+
+        # Row 1: Faculty Name
+        y_meta += 6.4
+        pdf.set_xy(x0, y_meta)
+        pdf.set_font(fn, "B", 8.0)
+        pdf.cell(mc0, 6.0, " Faculty Name", border=1, align="L")
+        pdf.set_font(fn, "", 8.0)
+        pdf.cell(table_w - mc0, 6.0, f" {course_meta['faculty_name'].upper()}", border=1, align="L")
+
+        # Row 2: Program | Academic Unit
+        y_meta += 6.0
+        pdf.set_xy(x0, y_meta)
+        pdf.set_font(fn, "B", 8.0)
+        pdf.cell(mc0, 6.0, " Program", border=1, align="L")
+        pdf.set_font(fn, "", 7.6)
+        pdf.cell(mc1, 6.0, f" {course_meta['program'].upper()}", border=1, align="L")
+        pdf.set_font(fn, "B", 8.0)
+        pdf.cell(mc2, 6.0, " Academic Unit", border=1, align="L")
+        pdf.set_font(fn, "", 7.6)
+        pdf.cell(mc3, 6.0, f" {course_meta['academic_unit'].upper()}", border=1, align="L")
+
+        # Row 3: Course Title
+        y_meta += 6.0
+        pdf.set_xy(x0, y_meta)
+        pdf.set_font(fn, "B", 8.0)
+        pdf.cell(mc0, 6.0, " Course Title", border=1, align="L")
+        pdf.set_font(fn, "", 8.0)
+        dash = "–" if has_ttf else "-"
+        title_line = f"{course_meta['course_code']} {dash} {course_meta['course_title']}".strip(" -–").upper()
+        pdf.cell(table_w - mc0, 6.0, f" {title_line}", border=1, align="L")
+
+        # Row 4: Course Description (auto-measured, zero clipping)
+        y_meta += 6.0
+        desc_text = course_meta["course_description"]
+        pdf.set_font(fn, "", 7.4)
+        desc_lines = pdf.multi_cell(table_w - mc0 - 2.6, 3.4, desc_text, dry_run=True, output="LINES")
+        desc_h = max(14.0, len(desc_lines) * 3.4 + 2.4)
+        pdf.set_xy(x0, y_meta)
+        pdf.set_font(fn, "B", 8.0)
+        pdf.cell(mc0, desc_h, " Course Description", border=1, align="L")
+        pdf.rect(x0 + mc0, y_meta, table_w - mc0, desc_h)
+        pdf.set_xy(x0 + mc0 + 1.3, y_meta + 1.2)
+        pdf.set_font(fn, "", 7.4)
+        pdf.multi_cell(table_w - mc0 - 2.6, 3.4, desc_text, border=0, align="L")
+
+        # Row 5: Semester | Academic Year
+        y_meta += desc_h
+        pdf.set_xy(x0, y_meta)
+        pdf.set_font(fn, "B", 8.0)
+        pdf.cell(mc0, 6.0, " Semester", border=1, align="L")
+        pdf.set_font(fn, "", 8.0)
+        pdf.cell(mc1, 6.0, f" {course_meta['semester'].upper()}", border=1, align="L")
+        pdf.set_font(fn, "B", 8.0)
+        pdf.cell(mc2, 6.0, " Academic Year", border=1, align="L")
+        pdf.set_font(fn, "", 8.0)
+        pdf.cell(mc3, 6.0, f" {course_meta['academic_year'].upper()}", border=1, align="L")
+
+        # 3. Instructions block
+        y_inst = y_meta + 6.0 + 2.0
+        pdf.set_xy(x0, y_inst)
+        pdf.set_font(fn, "", 7.4)
+        inst_text = (
+            "Instructions: Use this form to evaluate course syllabi. For each statement below, place a check (/) "
+            "under the appropriate column if the course FULLY meets the requirement, PARTIALLY complying with, "
+            "or NOT FULFILLING the requirements. For indicators that are not fully met, write down the observed gap and recommended action."
+        )
+        pdf.multi_cell(table_w, 3.5, inst_text, border=0, align="L")
+        y_curr = pdf.get_y() + 1.8
+
+        # 4. Core Evaluation Statements (all 25 with automatic overflow page breaks & repeated headers)
+        y_curr = draw_eval_header(y_curr, "EVALUATION STATEMENT")
+        for item in CORE_EVALUATION_STATEMENTS:
+            y_curr = draw_eval_row(y_curr, item, resp_map, gaps_map, "EVALUATION STATEMENT")
+
+        # 5. Framework Integration Areas (ensure header + first row don't orphan)
+        y_curr += 3.0
+        if y_curr + 20.0 > y_max:
+            pdf.add_page()
+            y_curr = 13.5
+        pdf.set_xy(x0, y_curr)
+        pdf.set_font(fn, "B", 8.5)
+        pdf.cell(table_w, 5.0, "Attached Checklist of Frameworks Integrated into Course Syllabus", border=0, align="L")
+        y_curr += 5.5
+
+        y_curr = draw_eval_header(y_curr, "INTEGRATION AREA")
+        for item in FRAMEWORK_INTEGRATION_AREAS:
+            y_curr = draw_eval_row(y_curr, item, int_resp_map, int_gaps_map, "INTEGRATION AREA")
+
+        # 6. Recommendations for Course Syllabus Improvement
+        y_curr += 3.0
+        rec_text = _clean_text(cl.get("recommendations") or cl.get("general_remarks") or "", has_ttf)
+        pdf.set_font(fn, "", 7.5)
+        rec_lines = pdf.multi_cell(table_w - 3.0, 3.4, rec_text, dry_run=True, output="LINES") if rec_text else []
+        rec_h = max(14.0, len(rec_lines) * 3.4 + 2.6)
+        if y_curr + 5.2 + rec_h > y_max:
+            pdf.add_page()
+            y_curr = 13.5
+
+        pdf.set_xy(x0, y_curr)
+        pdf.set_font(fn, "B", 8.0)
+        pdf.cell(table_w, 4.8, "Recommendations for Course Syllabus Improvement", border=0, align="L")
+        y_curr += 5.0
+        pdf.rect(x0, y_curr, table_w, rec_h)
+        if rec_text:
+            pdf.set_xy(x0 + 1.5, y_curr + 1.2)
+            pdf.set_font(fn, "", 7.5)
+            pdf.multi_cell(table_w - 3.0, 3.4, rec_text, border=0, align="L")
+        y_curr += rec_h + 3.0
+
+        # 7. TBL[5] Signatory Block 1: REVIEWED BY: (Course Committee) | CONFORME: (Faculty)
+        if y_curr + 38.0 > y_max:
+            pdf.add_page()
+            y_curr = 12.7
+        sig_left_w = 105.57  # proportional to DOCX [104.51, 87.84] across 194.31 mm
+        sig_right_w = table_w - sig_left_w
+        pdf.set_draw_color(0, 0, 0)
+        pdf.set_line_width(0.25)
+
+        pdf.set_xy(x0, y_curr)
+        pdf.set_font(fn, "B", 7.8)
+        pdf.cell(sig_left_w, 5.2, " REVIEWED BY:", border=1, align="L")
+        pdf.cell(sig_right_w, 5.2, " CONFORME:", border=1, align="L")
+        y_curr += 5.2
+
+        sig_box_h1 = 31.0
+        pdf.rect(x0, y_curr, sig_left_w, sig_box_h1)
+        pdf.rect(x0 + sig_left_w, y_curr, sig_right_w, sig_box_h1)
+
+        comm_members = cl.get("committee_members") or wf.get("committee_members") or []
+        mem_y = y_curr + 1.4
+        for m_idx in range(3):
+            m = comm_members[m_idx] if m_idx < len(comm_members) else {}
+            m_uname = m.get("username")
+            m_name = _clean_text((m.get("name") or "").upper(), has_ttf)
+            m_sig = sigs_by_user.get(m_uname) if m_uname else None
+            if not m_sig and m_name:
+                for s in wf.get("signatures", []):
+                    if s.get("full_name") and m_name in s["full_name"].upper():
+                        m_sig = s
+                        break
+            if m_sig and m_sig.get("signature_data"):
+                tmp_img = _save_data_url_image(m_sig["signature_data"])
+                if tmp_img:
+                    if str(m_sig["signature_data"]).startswith("data:image"):
+                        sig_temp_files.append(tmp_img)
+                    try:
+                        pdf.image(tmp_img, x=x0 + 12.0, y=mem_y - 0.8, w=26.0, h=6.2)
+                    except Exception:
+                        pass
+
+            pdf.line(x0 + 2.5, mem_y + 3.8, x0 + 70.5, mem_y + 3.8)
+            pdf.set_xy(x0 + 2.5, mem_y + 4.1)
+            pdf.set_font(fn, "B" if m_name else "", 7.3)
+            pdf.cell(sig_left_w - 5.0, 3.4, m_name, border=0, align="L")
+            mem_y += 7.2
+
+        pdf.set_xy(x0 + 2.5, mem_y)
+        pdf.set_font(fn, "", 7.2)
+        pdf.cell(sig_left_w - 5.0, 3.6, "(Course Committee)", border=0, align="L")
+        mem_y += 3.8
+        chair_sig = sigs_by_role.get("review_committee_chair") or sigs_by_role.get("review_committee")
+        c_date = _format_sig_date(chair_sig)
+        pdf.set_xy(x0 + 2.5, mem_y)
+        pdf.cell(sig_left_w - 5.0, 3.6, f"Date: {c_date}", border=0, align="L")
+
+        # Right column: Faculty Conforme
+        fac_sig = sigs_by_role.get("faculty")
+        if not fac_sig:
+            for s in wf.get("signatures", []):
+                if s.get("step") == "submission":
+                    fac_sig = s
+                    break
+        fac_y = y_curr + 1.4
+        if fac_sig and fac_sig.get("signature_data"):
+            tmp_img = _save_data_url_image(fac_sig["signature_data"])
+            if tmp_img:
+                if str(fac_sig["signature_data"]).startswith("data:image"):
+                    sig_temp_files.append(tmp_img)
+                try:
+                    pdf.image(tmp_img, x=x0 + sig_left_w + 12.0, y=fac_y + 3.5, w=28.0, h=7.5)
+                except Exception:
+                    pass
+        pdf.line(x0 + sig_left_w + 2.5, fac_y + 11.2, x0 + sig_left_w + 70.5, fac_y + 11.2)
+        pdf.set_xy(x0 + sig_left_w + 2.5, fac_y + 11.6)
+        pdf.set_font(fn, "B", 7.5)
+        pdf.cell(sig_right_w - 5.0, 3.8, course_meta["faculty_name"].upper(), border=0, align="L")
+        pdf.set_xy(x0 + sig_left_w + 2.5, fac_y + 15.5)
+        pdf.set_font(fn, "", 7.2)
+        pdf.cell(sig_right_w - 5.0, 3.8, "Faculty", border=0, align="L")
+        f_date = _format_sig_date(fac_sig)
+        pdf.set_xy(x0 + sig_left_w + 2.5, fac_y + 19.4)
+        pdf.cell(sig_right_w - 5.0, 3.8, f"Date: {f_date}", border=0, align="L")
+
+        y_curr = y_curr + sig_box_h1 + 3.0
+
+        # 8. TBL[6]: - TO BE FILLED UP BY THE FACULTY SYLLABUS WRITER - (Exact DOCX Black + #B7B7B7 Gray headers)
+        action_taken = _clean_text(cl.get("faculty_action_taken") or "", has_ttf)
+        gap_col_w = 74.16
+        act_col_w = table_w - gap_col_w
+        if action_taken:
+            pdf.set_font(fn, "", 7.2)
+            a_lines = pdf.multi_cell(act_col_w - 2.6, 3.2, action_taken, dry_run=True, output="LINES")
+            act_h = max(12.0, len(a_lines) * 3.2 + 2.2)
+        else:
+            act_h = 12.0
+
+        if y_curr + 10.5 + act_h > y_max:
+            pdf.add_page()
+            y_curr = 12.7
+
+        pdf.set_xy(x0, y_curr)
+        pdf.set_fill_color(0, 0, 0)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font(fn, "B", 7.5)
+        pdf.cell(table_w, 5.2, _clean_text("– TO BE FILLED UP BY THE FACULTY SYLLABUS WRITER –", has_ttf), border=1, align="C", fill=True)
+        y_curr += 5.2
+
+        pdf.set_xy(x0, y_curr)
+        pdf.set_fill_color(183, 183, 183)  # #B7B7B7 exact DOCX gray
+        pdf.set_text_color(0, 0, 0)
+        pdf.set_font(pdf.font_narrow, "B", 7.5)
+        pdf.cell(gap_col_w, 5.0, " OBSERVED GAP", border=1, align="L", fill=True)
+        pdf.cell(act_col_w, 5.0, " ACTION TAKEN", border=1, align="L", fill=True)
+        y_curr += 5.0
+
+        if action_taken:
+            pdf.rect(x0, y_curr, gap_col_w, act_h)
+            pdf.rect(x0 + gap_col_w, y_curr, act_col_w, act_h)
+            pdf.set_xy(x0 + gap_col_w + 1.3, y_curr + 1.0)
+            pdf.set_font(fn, "", 7.2)
+            pdf.multi_cell(act_col_w - 2.6, 3.2, action_taken, border=0, align="L")
+            y_curr += act_h + 3.0
+        else:
+            for _ in range(2):
+                pdf.rect(x0, y_curr, gap_col_w, 6.0)
+                pdf.rect(x0 + gap_col_w, y_curr, act_col_w, 6.0)
+                y_curr += 6.0
+            y_curr += 3.0
+
+        # 9. TBL[7] Signatory Block 2: ENDORSED BY: (Program Head) | APPROVED BY: (Dean)
+        if y_curr + 28.0 > y_max:
+            pdf.add_page()
+            y_curr = 12.7
+
+        pdf.set_xy(x0, y_curr)
+        pdf.set_font(fn, "B", 7.8)
+        pdf.cell(sig_left_w, 5.2, " ENDORSED BY:", border=1, align="L")
+        pdf.cell(sig_right_w, 5.2, " APPROVED BY:", border=1, align="L")
+        y_curr += 5.2
+
+        sig_box_h2 = 22.8
+        pdf.rect(x0, y_curr, sig_left_w, sig_box_h2)
+        pdf.rect(x0 + sig_left_w, y_curr, sig_right_w, sig_box_h2)
+
+        ph_sig = sigs_by_role.get("program_head")
+        ph_y = y_curr + 1.2
+        if ph_sig and ph_sig.get("signature_data"):
+            tmp_img = _save_data_url_image(ph_sig["signature_data"])
+            if tmp_img:
+                if str(ph_sig["signature_data"]).startswith("data:image"):
+                    sig_temp_files.append(tmp_img)
+                try:
+                    pdf.image(tmp_img, x=x0 + 12.0, y=ph_y + 1.0, w=28.0, h=7.5)
+                except Exception:
+                    pass
+        pdf.line(x0 + 2.5, ph_y + 9.0, x0 + 70.5, ph_y + 9.0)
+        pdf.set_xy(x0 + 2.5, ph_y + 9.4)
+        pdf.set_font(fn, "B", 7.5)
+        pdf.cell(sig_left_w - 5.0, 3.8, course_meta["program_head"].upper(), border=0, align="L")
+        pdf.set_xy(x0 + 2.5, ph_y + 13.4)
+        pdf.set_font(fn, "", 7.2)
+        prog_short = re.sub(r"^Bachelor\s+of\s+Science\s+in\s+", "", course_meta["program"], flags=re.I).strip()
+        pdf.cell(sig_left_w - 5.0, 3.8, _clean_text(f"Program Head – {prog_short.title()}", has_ttf), border=0, align="L")
+        pdf.set_xy(x0 + 2.5, ph_y + 17.4)
+        pdf.cell(sig_left_w - 5.0, 3.8, f"Date: {_format_sig_date(ph_sig)}", border=0, align="L")
+
+        dean_sig = sigs_by_role.get("dean")
+        dean_y = y_curr + 1.2
+        if dean_sig and dean_sig.get("signature_data"):
+            tmp_img = _save_data_url_image(dean_sig["signature_data"])
+            if tmp_img:
+                if str(dean_sig["signature_data"]).startswith("data:image"):
+                    sig_temp_files.append(tmp_img)
+                try:
+                    pdf.image(tmp_img, x=x0 + sig_left_w + 12.0, y=dean_y + 1.0, w=28.0, h=7.5)
+                except Exception:
+                    pass
+        pdf.line(x0 + sig_left_w + 2.5, dean_y + 9.0, x0 + sig_left_w + 70.5, dean_y + 9.0)
+        pdf.set_xy(x0 + sig_left_w + 2.5, dean_y + 9.4)
+        pdf.set_font(fn, "B", 7.5)
+        pdf.cell(sig_right_w - 5.0, 3.8, course_meta["dean_name"].upper(), border=0, align="L")
+        pdf.set_xy(x0 + sig_left_w + 2.5, dean_y + 13.4)
+        pdf.set_font(fn, "", 7.2)
+        pdf.cell(sig_right_w - 5.0, 3.8, "Dean", border=0, align="L")
+        pdf.set_xy(x0 + sig_left_w + 2.5, dean_y + 17.4)
+        pdf.cell(sig_right_w - 5.0, 3.8, f"Date: {_format_sig_date(dean_sig)}", border=0, align="L")
+
+        # =====================================================================
+        # ANNEX A (Starts cleanly on a new page, flows dynamically without clipping)
+        # =====================================================================
+        pdf.add_page()
+        y_ax = 13.5
+        pdf.set_xy(x0, y_ax)
+        pdf.set_font(fn, "B", 11.0)
+        pdf.cell(table_w, 5.2, "Annex A", border=0, align="L")
+        y_ax += 6.2
+
+        pdf.set_xy(x0, y_ax)
+        pdf.set_font(fn, "B", 8.8)
+        title_annex = (
+            "Checklist on Conceive, Design, Implement, Operate (CDIO) Framework, Fourth Industrial Revolution (FIRe) "
+            "Framework, Cultural and Conflict Sensitivity, Sustainable Development Goals (SDG)\n"
+            "and Gender and Development (GAD) Framework"
+        )
+        pdf.multi_cell(table_w, 4.0, title_annex, border=0, align="C")
+        y_ax = pdf.get_y() + 2.0
+
+        pdf.set_xy(x0, y_ax)
+        pdf.set_font(fn, "", 7.5)
+        pdf.cell(
+            table_w,
+            4.0,
+            "Direction: Tick the appropriate box to indicate the presence or absence of the following indicators in the course syllabus reviewed.",
+            border=0,
+            align="L",
+        )
+        y_ax += 5.2
+
+        y_ax = draw_annex_header(y_ax)
+
+        # Sections 0..3 (CDIO, FIRe, Cultural Sensitivity, SDGs)
+        for sec in ANNEX_A_SECTIONS[:4]:
+            y_ax = render_category_row(y_ax, sec["category"], fill_rgb=sec["fill_rgb"], text_rgb=sec["text_rgb"])
+            for it in sec["items"]:
+                y_ax = render_annex_item(y_ax, it["id"], it["text"])
+
+        # Section 4: GAD (with exact green banner + 4 Domains)
+        gad_sec = ANNEX_A_SECTIONS[4]
+        y_ax = render_category_row(y_ax, gad_sec["category"], fill_rgb=gad_sec["fill_rgb"], text_rgb=gad_sec["text_rgb"], min_next_h=16.0)
+
+        note_txt = _clean_text(gad_sec["note"], has_ttf)
+        pdf.set_xy(x0, y_ax)
+        pdf.set_fill_color(*gad_sec["fill_rgb"])
+        pdf.set_font(fn, "I", 7.0)
+        pdf.cell(table_w, 4.4, f" {note_txt}", border=1, align="L", fill=True)
+        y_ax += 4.4
+
+        for d in gad_sec["domains"]:
+            dom_title = _clean_text(d["domain"], has_ttf)
+            dom_desc = _clean_text(d["desc"], has_ttf)
+            pdf.set_font(fn, "", 7.0)
+            d_lines = pdf.multi_cell(table_w - 2.6, 3.2, dom_desc, dry_run=True, output="LINES")
+            dh = max(5.2, len(d_lines) * 3.2 + 1.6)
+            # Keep domain title + desc + at least first item together
+            if y_ax + 4.4 + dh + 10.0 > y_max:
+                pdf.add_page()
+                y_ax = draw_annex_header(13.5)
+
+            pdf.set_xy(x0, y_ax)
+            pdf.set_fill_color(226, 239, 218)  # subtle soft green tint for GAD domain header
+            pdf.set_font(fn, "B", 7.2)
+            pdf.cell(table_w, 4.4, f" {dom_title}", border=1, align="L", fill=True)
+            y_ax += 4.4
+
+            pdf.rect(x0, y_ax, table_w, dh)
+            pdf.set_xy(x0 + 1.3, y_ax + 0.8)
+            pdf.set_font(fn, "", 7.0)
+            pdf.multi_cell(table_w - 2.6, 3.2, dom_desc, border=0, align="L")
+            y_ax += dh
+
+            for it in d["items"]:
+                y_ax = render_annex_item(y_ax, it["id"], it["text"])
+
+        # Section 5: Curriculum Mapping Alignment
+        map_sec = ANNEX_A_SECTIONS[5]
+        y_ax = render_category_row(y_ax, map_sec["category"], fill_rgb=map_sec["fill_rgb"], text_rgb=map_sec["text_rgb"])
+        for it in map_sec["items"]:
+            y_ax = render_annex_item(y_ax, it["id"], it["text"])
+
+        # =====================================================================
+        # FINAL PAGE: Other Comments & Ruled Lines (matching official 5-page form)
+        # =====================================================================
+        pdf.add_page()
+        y_last = 14.0
+        pdf.set_xy(x0, y_last)
+        pdf.set_font(fn, "B", 10.5)
+        pdf.cell(table_w, 6.0, "Other Comments:", border=0, align="L")
+        y_last += 8.0
+
+        other_comm = _clean_text(cl.get("other_comments") or "", has_ttf)
+        if other_comm:
+            pdf.set_xy(x0, y_last)
+            pdf.set_font(fn, "", 8.5)
+            pdf.multi_cell(table_w, 4.5, other_comm, border=0, align="L")
+            y_last = pdf.get_y() + 6.0
+
+        pdf.set_draw_color(0, 0, 0)
+        pdf.set_line_width(0.22)
+        for _ in range(6):
+            if y_last > y_max - 4.0:
+                break
+            pdf.line(x0, y_last, x0 + table_w, y_last)
+            y_last += 8.0
+
+        return bytes(pdf.output())
+    finally:
+        for f in sig_temp_files:
+            if os.path.exists(f):
+                try:
+                    os.remove(f)
+                except Exception:
+                    pass

@@ -3,27 +3,47 @@
 # ======================================================================
 FROM python:3.11-slim
 
-# Prevent Python from writing bytecode files, enable unbuffered logs, set Cloud Run port
+# Prevent Python from writing bytecode files, enable unbuffered logs, set Cloud Run port & PaddleOCR runtime env
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8080 \
+    TZ=Asia/Manila \
     DATA_DIR=/app/data \
     USE_FIREBASE=true \
-    FLASK_ENV=production
+    FLASK_ENV=production \
+    HOME=/app \
+    PADDLEOCR_MODEL_DIR=/app/models/paddleocr \
+    PADDLE_HOME=/app/models/paddleocr \
+    OMP_NUM_THREADS=2 \
+    FLAGS_use_mkldnn=0
 
 WORKDIR /app
 
-# Install system fonts, Tesseract OCR engine for built-in Syllabus OCR, and curl for health checks
+# Install system timezone data, fonts, PaddleOCR shared libs, Tesseract OCR fallback, Poppler for PDF OCR, and curl
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    tzdata \
     fonts-liberation \
     fonts-dejavu-core \
     tesseract-ocr \
+    poppler-utils \
+    libgomp1 \
+    libgl1 \
+    libglib2.0-0 \
+    libsm6 \
+    libxext6 \
+    libxrender1 \
     curl \
+    && ln -snf /usr/share/zoneinfo/Asia/Manila /etc/localtime \
+    && echo "Asia/Manila" > /etc/timezone \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python dependencies cleanly from requirements.txt
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
+
+# Pre-bake PaddleOCR det/rec/cls model weights before copying app source so layer caching survives code deploys
+COPY paddle_ocr_engine.py ./
+RUN mkdir -p /app/models/paddleocr && python paddle_ocr_engine.py --download-models /app/models/paddleocr
 
 # Copy application source, templates, bundled controlled-form fonts (Cinzel-Bold.otf), and curriculum bundles
 COPY . .

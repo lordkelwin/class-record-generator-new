@@ -3,81 +3,459 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script>(function(){try{var t=localStorage.getItem('usep_theme');if(t==='dark')document.documentElement.setAttribute('data-theme','dark');}catch(e){}})();</script>
   <title>{% block title %}USeP OBE Faculty Studio{% endblock %}</title>
+  <link rel="manifest" href="/manifest.json" />
+  <meta name="theme-color" content="#7f1d1d" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="USeP OBE Studio" />
+  <link rel="icon" type="image/png" sizes="192x192" href="{{ url_for('static', filename='coe_favicon.png') }}" />
+  <link rel="shortcut icon" href="{{ url_for('static', filename='favicon.ico') }}" />
+  <link rel="apple-touch-icon" sizes="192x192" href="{{ url_for('static', filename='icons/icon-192.png') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='usep-design-tokens.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css') }}" />
   <style>
-    * { box-sizing: border-box; }
+    *, *::before, *::after { box-sizing: border-box; }
+    html {
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
     body {
       margin: 0;
       min-height: 100vh;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      color: #0f172a;
-      background:
-        radial-gradient(circle at 15% 20%, rgba(234, 179, 8, 0.18), transparent 40%),
-        linear-gradient(135deg, #7f1d1d 0%, #1e3a8a 100%);
+      font-family: var(--usep-font-sans);
+      color: var(--usep-text);
+      background: var(--usep-auth-gradient);
       display: flex;
       flex-direction: column;
+      position: relative;
+      overflow-x: hidden;
     }
-    .auth-wrap { flex: 1; display: flex; align-items: center; justify-content: center; padding: 32px 16px; }
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(600px circle at 82% 14%, rgba(245, 158, 11, 0.14), transparent 55%),
+        radial-gradient(520px circle at 10% 88%, rgba(127, 29, 29, 0.35), transparent 60%);
+      z-index: 0;
+    }
+    .auth-wrap {
+      position: relative;
+      z-index: 1;
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: var(--usep-space-8) var(--usep-space-4);
+    }
     .auth-card {
+      position: relative;
       width: 100%;
-      max-width: {% block card_width %}420px{% endblock %};
+      max-width: {% block card_width %}440px{% endblock %};
+      background: var(--usep-surface, rgba(255, 255, 255, 0.98));
+      border: 1px solid var(--usep-border, rgba(255, 255, 255, 0.45));
+      border-radius: var(--usep-radius-xl);
+      box-shadow: var(--usep-shadow-modal);
+      padding: var(--usep-space-8) var(--usep-space-8) var(--usep-space-6);
+      overflow: hidden;
+      animation: authCardIn 280ms var(--usep-ease-standard);
+    }
+    .auth-card::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 5px;
+      background: linear-gradient(90deg, var(--usep-maroon) 0%, var(--usep-gold-bright) 50%, var(--usep-navy-royal) 100%);
+    }
+    @keyframes authCardIn {
+      from { opacity: 0; transform: translateY(10px) scale(0.99); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .auth-brand-head {
+      text-align: center;
+      margin-bottom: var(--usep-space-5);
+    }
+    .auth-seal-ring {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 10px 14px;
+      border-radius: var(--usep-radius-xl);
+      background: radial-gradient(circle at center, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.92) 72%, rgba(245, 158, 11, 0.18) 100%);
+      border: 1px solid var(--usep-gold-200);
+      margin-bottom: var(--usep-space-3);
+      box-shadow: var(--usep-shadow-sm);
+    }
+    .auth-seal-ring--circle {
+      padding: 8px;
+      border-radius: 50%;
       background: #ffffff;
-      border-radius: 16px;
-      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.35);
-      padding: 30px 32px;
     }
-    .seal { display: block; width: 92px; height: 92px; margin: 0 auto 12px; border-radius: 50%; box-shadow: 0 4px 14px rgba(0,0,0,0.18); }
-    .auth-title { text-align: center; margin: 0; font-size: 1.22rem; color: #7f1d1d; letter-spacing: 0.01em; }
-    .auth-sub { text-align: center; margin: 4px 0 22px; font-size: 0.85rem; color: #475569; }
-    label { display: block; font-size: 0.76rem; font-weight: 700; color: #475569; text-transform: uppercase; margin: 14px 0 5px; }
-    input[type=text], input[type=password], select {
-      width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 0.93rem; font-family: inherit;
+    .auth-seal-ring .seal,
+    .seal {
+      display: block;
+      width: auto;
+      height: auto;
+      max-width: 96px;
+      max-height: 82px;
+      margin: 0;
+      object-fit: contain;
+      background: transparent;
     }
-    input:focus, select:focus { outline: 2px solid #93c5fd; border-color: #2563eb; }
+    .auth-seal-ring .seal--usep {
+      width: 84px;
+      height: 84px;
+      max-width: 84px;
+      max-height: 84px;
+      border-radius: 50%;
+      object-fit: contain;
+      background: #ffffff;
+    }
+    .auth-eyebrow {
+      font-size: 0.7rem;
+      font-weight: 800;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--usep-gold-dark);
+      margin-bottom: 4px;
+    }
+    .auth-title {
+      font-family: var(--usep-font-display);
+      text-align: center;
+      margin: 0;
+      font-size: 1.32rem;
+      font-weight: 700;
+      line-height: 1.25;
+      color: var(--usep-maroon);
+      letter-spacing: 0.02em;
+    }
+    .auth-subtitle-strong {
+      text-align: center;
+      margin: 6px 0 4px;
+      font-size: 0.96rem;
+      font-weight: 700;
+      color: var(--usep-navy-800);
+    }
+    .auth-sub {
+      text-align: center;
+      margin: 6px 0 0;
+      font-size: var(--usep-text-sm);
+      color: var(--usep-muted);
+      line-height: 1.5;
+    }
+    .auth-field {
+      margin-top: var(--usep-space-4);
+    }
+    label {
+      display: block;
+      font-size: var(--usep-text-xs);
+      font-weight: 700;
+      color: var(--usep-slate-700);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin: 0 0 6px;
+    }
+    input[type="text"],
+    input[type="password"],
+    input[type="email"],
+    select {
+      width: 100%;
+      padding: 11px 14px;
+      border: 1.5px solid var(--usep-border);
+      border-radius: var(--usep-radius-md);
+      background: var(--usep-surface, #ffffff);
+      color: var(--usep-text);
+      font-size: var(--usep-text-base);
+      font-family: inherit;
+      transition: border-color var(--usep-transition-fast), box-shadow var(--usep-transition-fast), background var(--usep-transition-fast);
+    }
+    input[type="text"]:hover,
+    input[type="password"]:hover,
+    input[type="email"]:hover,
+    select:hover {
+      border-color: var(--usep-border-strong);
+    }
+    input:focus,
+    select:focus {
+      outline: none;
+      border-color: var(--usep-primary);
+      box-shadow: var(--usep-shadow-focus);
+    }
+    .pw-wrap {
+      position: relative;
+    }
+    .pw-wrap input {
+      padding-right: 68px;
+    }
+    .pw-toggle {
+      position: absolute;
+      right: 8px;
+      top: 50%;
+      transform: translateY(-50%);
+      background: var(--usep-slate-100);
+      border: 1px solid var(--usep-border-subtle);
+      border-radius: var(--usep-radius-sm);
+      padding: 4px 9px;
+      color: var(--usep-slate-700);
+      font-size: 0.69rem;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      cursor: pointer;
+      transition: background var(--usep-transition-fast), color var(--usep-transition-fast), border-color var(--usep-transition-fast);
+    }
+    .pw-toggle:hover {
+      background: var(--usep-slate-200);
+      color: var(--usep-navy);
+      border-color: var(--usep-border);
+    }
     .btn {
-      border: 1px solid transparent; border-radius: 8px; padding: 10px 16px; font-size: 0.9rem; font-weight: 700;
-      cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      border: 1px solid transparent;
+      border-radius: var(--usep-radius-md);
+      padding: 11px 16px;
+      font-size: var(--usep-text-base);
+      font-weight: 700;
+      font-family: inherit;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: transform var(--usep-transition-fast), box-shadow var(--usep-transition-fast), background var(--usep-transition-fast), border-color var(--usep-transition-fast);
     }
-    .btn-block { width: 100%; margin-top: 22px; }
-    .btn-primary { background: #7f1d1d; color: #fff; }
-    .btn-primary:hover { background: #991b1b; }
-    .btn-light { background: #f1f5f9; color: #1e293b; border-color: #cbd5e1; }
-    .btn-light:hover { background: #e2e8f0; }
-    .btn-danger { background: #fee2e2; color: #991b1b; border-color: #fecaca; }
-    .btn-sm { padding: 6px 10px; font-size: 0.78rem; }
-    .alert { border-radius: 8px; padding: 10px 12px; font-size: 0.86rem; margin-bottom: 12px; }
-    .alert-error { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; }
-    .alert-success { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
-    .alert-info { background: #eff6ff; color: #1e3a8a; border: 1px solid #bfdbfe; }
-    .hint { font-size: 0.78rem; color: #64748b; margin-top: 6px; }
-    .footer { text-align: center; color: #e2e8f0; font-size: 0.76rem; padding: 0 0 18px; }
-    .pw-wrap { position: relative; }
-    .pw-toggle { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: none; border: none; color: #475569; font-size: 0.75rem; font-weight: 700; cursor: pointer; }
+    .btn:active { transform: scale(0.985); }
+    .btn-block {
+      width: 100%;
+      margin-top: var(--usep-space-5);
+      box-shadow: var(--usep-shadow-sm);
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--usep-maroon) 0%, var(--usep-maroon-light) 100%);
+      color: var(--usep-white);
+      border-color: var(--usep-maroon-dark);
+    }
+    .btn-primary:hover {
+      background: linear-gradient(135deg, var(--usep-maroon-light) 0%, var(--usep-maroon) 100%);
+      box-shadow: var(--usep-shadow-md);
+      transform: translateY(-1px);
+    }
+    .btn-light {
+      background: var(--usep-slate-100);
+      color: var(--usep-slate-800);
+      border-color: var(--usep-border);
+    }
+    .btn-light:hover { background: var(--usep-slate-200); }
+    .btn-danger {
+      background: var(--usep-danger-bg);
+      color: var(--usep-danger-dark);
+      border-color: var(--usep-danger-border);
+    }
+    .btn-sm { padding: 7px 13px; font-size: var(--usep-text-xs); }
+    .alert {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      border-radius: var(--usep-radius-md);
+      padding: 11px 14px;
+      font-size: var(--usep-text-sm);
+      line-height: 1.45;
+      margin-bottom: var(--usep-space-4);
+      border: 1px solid transparent;
+      border-left-width: 4px;
+      font-weight: 500;
+    }
+    .alert-error {
+      background: var(--usep-danger-bg);
+      color: var(--usep-danger-dark);
+      border-color: var(--usep-danger-border);
+      border-left-color: var(--usep-danger-bright);
+    }
+    .alert-success {
+      background: var(--usep-success-bg);
+      color: var(--usep-success-dark);
+      border-color: var(--usep-success-border);
+      border-left-color: var(--usep-success-bright);
+    }
+    .alert-info {
+      background: var(--usep-info-bg);
+      color: var(--usep-info-dark);
+      border-color: var(--usep-info-border);
+      border-left-color: var(--usep-info-bright);
+    }
+    .hint, .auth-helper {
+      font-size: var(--usep-text-xs);
+      color: var(--usep-slate-500);
+      margin-top: 6px;
+      line-height: 1.45;
+    }
+    .auth-callout {
+      margin-top: var(--usep-space-5);
+      padding: var(--usep-space-4);
+      border-radius: var(--usep-radius-md);
+      border: 1px solid var(--usep-border-subtle);
+      background: var(--usep-surface-subtle);
+      font-size: var(--usep-text-xs);
+      color: var(--usep-text-secondary);
+      line-height: 1.5;
+    }
+    .auth-callout--student {
+      background: var(--usep-success-bg, #f0fdf4);
+      border-color: var(--usep-success-border);
+      text-align: center;
+    }
+    .auth-callout--faculty {
+      background: var(--usep-gold-50);
+      border-color: var(--usep-gold-200);
+      text-align: center;
+    }
+    .auth-callout-title {
+      font-weight: 800;
+      font-size: 0.85rem;
+      margin-bottom: 4px;
+      color: var(--usep-text);
+    }
+    .auth-footer-actions {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: var(--usep-space-3);
+      margin-top: var(--usep-space-4);
+      padding-top: var(--usep-space-4);
+      border-top: 1px solid var(--usep-border-subtle);
+      flex-wrap: wrap;
+    }
+    .footer {
+      position: relative;
+      z-index: 1;
+      text-align: center;
+      color: rgba(241, 245, 249, 0.88);
+      font-size: var(--usep-text-xs);
+      letter-spacing: 0.02em;
+      padding: 0 var(--usep-space-4) var(--usep-space-5);
+    }
+    @media (max-width: 520px) {
+      .auth-wrap { padding: var(--usep-space-4) var(--usep-space-3); }
+      .auth-card {
+        padding: var(--usep-space-6) var(--usep-space-5) var(--usep-space-5);
+        border-radius: var(--usep-radius-lg);
+      }
+      .auth-seal-ring .seal,
+      .seal { max-width: 84px; max-height: 72px; }
+      .auth-seal-ring .seal--usep {
+        width: 72px;
+        height: 72px;
+        max-width: 72px;
+        max-height: 72px;
+      }
+      .auth-title { font-size: 1.15rem; }
+    }
+    @media (max-width: 480px) {
+      .auth-seal-ring {
+        padding: 8px 12px;
+      }
+      .auth-seal-ring--circle {
+        padding: 6px;
+      }
+      .auth-seal-ring .seal,
+      .seal {
+        max-width: 80px;
+        max-height: 68px;
+      }
+      .auth-seal-ring .seal--usep {
+        width: 68px;
+        height: 68px;
+        max-width: 68px;
+        max-height: 68px;
+      }
+    }
+    .usep-auth-theme-toggle {
+      position: absolute;
+      top: 16px;
+      right: 16px;
+      z-index: 5;
+    }
+    .usep-auth-divider {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin: 16px 0 12px;
+      color: var(--usep-muted, #64748b);
+      font-size: var(--usep-text-xs, 0.75rem);
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    .usep-auth-divider::before,
+    .usep-auth-divider::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: var(--usep-border-subtle, #e2e8f0);
+    }
+    .usep-google-btn {
+      width: 100%;
+      background: var(--usep-surface, #ffffff);
+      color: var(--usep-text, #0f172a);
+      border: 1.5px solid var(--usep-border, #cbd5e1);
+      box-shadow: var(--usep-shadow-xs);
+      font-weight: 700;
+    }
+    .usep-google-btn:hover:not(:disabled) {
+      background: var(--usep-surface-subtle, #f8fafc);
+      border-color: var(--usep-border-strong, #94a3b8);
+      transform: translateY(-1px);
+      box-shadow: var(--usep-shadow-sm);
+    }
+    .usep-google-btn:disabled {
+      opacity: 0.65;
+      cursor: wait;
+    }
+    .usep-google-btn-icon {
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
+    }
     {% block extra_style %}{% endblock %}
   </style>
 </head>
 <body>
-  <div class="auth-wrap">
+  <main class="auth-wrap">
+    <button type="button" id="btnThemeToggle" class="usep-shell-icon-btn usep-auth-theme-toggle" data-theme-toggle aria-pressed="false" title="Toggle Night Mode / Light Mode">🌙 Night Mode</button>
     <div class="auth-card">
       {% with messages = get_flashed_messages(with_categories=true) %}
         {% for cat, msg in messages %}
-          <div class="alert alert-{{ 'error' if cat == 'error' else ('success' if cat == 'success' else 'info') }}">{{ msg }}</div>
+          <div class="alert alert-{{ 'error' if cat == 'error' else ('success' if cat == 'success' else 'info') }}" role="alert">{{ msg }}</div>
         {% endfor %}
       {% endwith %}
       {% block content %}{% endblock %}
     </div>
-  </div>
-  <div class="footer">University of Southeastern Philippines &middot; College of Engineering &middot; OBE Faculty Studio</div>
+  </main>
+  <footer class="footer">University of Southeastern Philippines &middot; College of Engineering &middot; OBE Faculty &amp; Student Studio</footer>
   <script>
     document.querySelectorAll(".pw-toggle").forEach(btn => {
+      btn.setAttribute("aria-label", "Show password");
+      btn.setAttribute("aria-pressed", "false");
       btn.addEventListener("click", () => {
         const inp = btn.parentElement.querySelector("input");
+        if (!inp) return;
         const show = inp.type === "password";
         inp.type = show ? "text" : "password";
         btn.textContent = show ? "HIDE" : "SHOW";
+        btn.setAttribute("aria-label", show ? "Hide password" : "Show password");
+        btn.setAttribute("aria-pressed", show ? "true" : "false");
       });
     });
   </script>
   {% include "_firebase_web_sdk.html" %}
+  <script>window.FIREBASE_WEB_CONFIG = {{ (firebase_web_config or {})|tojson }};</script>
+  <script src="{{ url_for('static', filename='google_auth.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='theme_toggle.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='pwa-register.js') }}" defer></script>
 </body>
 </html>

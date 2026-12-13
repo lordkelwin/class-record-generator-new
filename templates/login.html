@@ -1,32 +1,57 @@
 {% extends "auth_base.html" %}
 {% block title %}Sign In | USeP OBE Faculty Studio{% endblock %}
 {% block content %}
-  <img class="seal" src="{{ url_for('static', filename='logo_1_Image39.jpg') }}" alt="USeP Seal" />
-  <h1 class="auth-title">USeP OBE Faculty Studio</h1>
-  <p class="auth-sub">Syllabus Creator &amp; Class Record Generator<br />Sign in with your faculty account</p>
+  <div class="auth-brand-head">
+    <div class="auth-seal-ring auth-seal-ring--circle">
+      <img class="seal seal--usep" src="{{ url_for('static', filename='image1.jpg') }}" alt="University of Southeastern Philippines Official Logo" />
+    </div>
+    <div class="auth-eyebrow">University of Southeastern Philippines</div>
+    <h1 class="auth-title">USeP OBE Faculty Studio</h1>
+    <p class="auth-sub">Syllabus Creator &amp; Class Record Generator<br />Sign in with your faculty account</p>
+  </div>
 
-  {% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
-  {% if info %}<div class="alert alert-info">{{ info }}</div>{% endif %}
-  {% if success %}<div class="alert alert-success">{{ success }}</div>{% endif %}
+  {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+  {% if info %}<div class="alert alert-info" role="status">{{ info }}</div>{% endif %}
+  {% if success %}<div class="alert alert-success" role="status">{{ success }}</div>{% endif %}
 
   <form method="post" action="{{ url_for('auth.login') }}" autocomplete="on">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}" />
-    <label for="username">Username</label>
-    <input type="text" id="username" name="username" value="{{ username }}" required autofocus autocomplete="username" />
 
-    <label for="password">Password</label>
-    <div class="pw-wrap">
-      <input type="password" id="password" name="password" required autocomplete="current-password" />
-      <button type="button" class="pw-toggle">SHOW</button>
+    <div class="auth-field">
+      <label for="username">Username</label>
+      <input type="text" id="username" name="username" value="{{ username }}" required autofocus autocomplete="username" placeholder="Enter your faculty username" />
     </div>
 
-    <button type="submit" class="btn btn-primary btn-block">Sign In</button>
-  </form>
-  <p class="hint" style="text-align:center; margin-top:16px;">No account yet? Ask your administrator to create one for you.</p>
+    <div class="auth-field">
+      <label for="password">Password</label>
+      <div class="pw-wrap">
+        <input type="password" id="password" name="password" required autocomplete="current-password" placeholder="Enter your password" />
+        <button type="button" class="pw-toggle">SHOW</button>
+      </div>
+    </div>
 
-  <div style="margin-top:20px; padding:12px; background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; text-align:center;">
-    <div style="font-weight:700; color:#166534; font-size:0.88rem; margin-bottom:2px;">🎓 Are you an enrolled Student?</div>
-    <div style="font-size:0.78rem; color:#15803d; margin-bottom:8px;">Sign in with your Student ID to view and electronically sign your approved Course Syllabus Acknowledgment forms.</div>
-    <a href="/student/login" style="display:inline-block; padding:6px 14px; background:#16a34a; color:#ffffff; font-weight:700; font-size:0.82rem; border-radius:5px; text-decoration:none;">Go to Student Portal &rarr;</a>
+    <button type="submit" class="btn btn-primary btn-block">Sign In to Faculty Studio</button>
+  </form>
+
+  <div class="usep-auth-divider"><span>or</span></div>
+  <button type="button" id="btnGoogleSignIn" class="btn usep-google-btn" data-google-signin data-endpoint="/auth/google-login">
+    <svg class="usep-google-btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"/>
+      <path fill="#34A853" d="M12 24c3.3 0 6.08-1.09 8.11-2.96l-3.88-3.05c-1.09.73-2.48 1.16-4.23 1.16-3.25 0-6-2.19-6.98-5.14H1.01v3.14C3.03 21.17 7.19 24 12 24Z"/>
+      <path fill="#FBBC05" d="M5.02 14.01A7.19 7.19 0 0 1 4.64 12c0-.7.13-1.38.38-2.01V6.85H1.01A11.98 11.98 0 0 0 0 12c0 1.94.46 3.77 1.01 5.15l4.01-3.14Z"/>
+      <path fill="#EA4335" d="M12 4.75c1.8 0 3.41.62 4.68 1.84l3.51-3.51C18.07 1.19 15.3 0 12 0 7.19 0 3.03 2.83 1.01 6.85l4.01 3.14c.98-2.95 3.73-5.24 6.98-5.24Z"/>
+    </svg>
+    <span>Continue with USeP Google Account (@usep.edu.ph)</span>
+  </button>
+  <div id="googleAuthError" class="alert alert-error" role="alert" style="display:none; margin-top:12px;"></div>
+
+  <p class="hint" style="text-align:center; margin-top:14px;">No account yet? Contact your College administrator to provision access.</p>
+
+  <div class="auth-callout auth-callout--student">
+    <div class="auth-callout-title" style="color:var(--usep-success-dark);">🎓 Are you an enrolled Student?</div>
+    <div style="color:var(--usep-success); margin-bottom:10px;">
+      Sign in with your Student ID to review approved syllabi, electronically sign Form FM-USeP-MID-07, and monitor your academic performance.
+    </div>
+    <a href="/student/login" class="usep-btn-elevated usep-btn-elevated--success btn-sm">Go to Student Portal &rarr;</a>
   </div>
 {% endblock %}

@@ -12,9 +12,11 @@ import re
 import datetime
 from typing import Dict, List, Any, Optional, Tuple
 
+import time_utils
+
 
 def _now_iso() -> str:
-    return datetime.datetime.now().isoformat()
+    return time_utils.now_iso()
 
 
 # ---------------------------------------------------------------------------
@@ -516,7 +518,7 @@ def get_default_semester_start_date(semester_ay: str = "") -> str:
     - 2nd Semester: 3rd Monday of January
     - Summer / Mid-Year: 2nd Monday of June
     """
-    curr_year = datetime.date.today().year
+    curr_year = time_utils.now_manila().date().year
     sem_str = (semester_ay or "").lower()
 
     target_year = curr_year
@@ -894,7 +896,7 @@ def initialize_course_gantt(doc: Dict[str, Any]) -> Dict[str, Any]:
     try:
         sem_year = int(start_date_str.split("-")[0])
     except Exception:
-        sem_year = datetime.date.today().year
+        sem_year = time_utils.now_manila().date().year
 
     # Pre-populate Philippine holidays for the semester year (and next year if 2nd sem)
     holidays = get_philippine_holidays(sem_year)

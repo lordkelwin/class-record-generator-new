@@ -1,0 +1,739 @@
+/* ==========================================================================
+   USeP College of Engineering — OBE Studio Design System Tokens & Utilities
+   Aligned with figma-design-tokens.json (W3C DTCG / Figma Variables)
+   ========================================================================== */
+
+@font-face {
+  font-family: "Cinzel";
+  src: url("/fonts/Cinzel-Regular.otf") format("opentype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Cinzel";
+  src: url("/fonts/Cinzel-Bold.otf") format("opentype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  /* ---- Brand Palette: USeP Maroon, Deep Navy & Academic Gold ---- */
+  --usep-maroon: #7f1d1d;
+  --usep-maroon-official: #800000;
+  --usep-maroon-light: #991b1b;
+  --usep-maroon-dark: #5f1212;
+  --usep-maroon-surface: #7f1d1d;
+  --usep-maroon-50: #fef2f2;
+  --usep-maroon-100: #fee2e2;
+  --usep-maroon-200: #fecaca;
+
+  --usep-navy: #0f172a;
+  --usep-navy-800: #1e293b;
+  --usep-navy-royal: #1e3a8a;
+  --usep-primary: #1d4ed8;
+  --usep-primary-hover: #1e40af;
+  --usep-primary-50: #eff6ff;
+  --usep-primary-100: #dbeafe;
+  --usep-primary-200: #bfdbfe;
+
+  --usep-gold: #d97706;
+  --usep-gold-bright: #f59e0b;
+  --usep-gold-dark: #b45309;
+  --usep-gold-50: #fffbeb;
+  --usep-gold-100: #fef3c7;
+  --usep-gold-200: #fde68a;
+
+  /* ---- Neutral Slate Scale ---- */
+  --usep-white: #ffffff;
+  --usep-slate-50: #f8fafc;
+  --usep-slate-100: #f1f5f9;
+  --usep-slate-200: #e2e8f0;
+  --usep-slate-300: #cbd5e1;
+  --usep-slate-400: #94a3b8;
+  --usep-slate-500: #64748b;
+  --usep-slate-600: #475569;
+  --usep-slate-700: #334155;
+  --usep-slate-800: #1e293b;
+  --usep-slate-900: #0f172a;
+  --usep-slate-950: #020617;
+
+  /* ---- Surface, Border & Typography Surfaces ---- */
+  --usep-bg: var(--usep-slate-100);
+  --usep-surface: var(--usep-white);
+  --usep-surface-subtle: var(--usep-slate-50);
+  --usep-surface-elevated: var(--usep-white);
+  --usep-border: var(--usep-slate-300);
+  --usep-border-subtle: var(--usep-slate-200);
+  --usep-border-strong: var(--usep-slate-400);
+  --usep-text: var(--usep-slate-900);
+  --usep-text-secondary: var(--usep-slate-700);
+  --usep-muted: var(--usep-slate-600);
+
+  /* ---- Semantic Status Colors ---- */
+  --usep-success: #15803d;
+  --usep-success-bright: #16a34a;
+  --usep-success-dark: #166534;
+  --usep-success-bg: #dcfce7;
+  --usep-success-border: #bbf7d0;
+
+  --usep-warning: #d97706;
+  --usep-warning-bright: #f59e0b;
+  --usep-warning-dark: #92400e;
+  --usep-warning-bg: #fef3c7;
+  --usep-warning-border: #fde68a;
+
+  --usep-danger: #b91c1c;
+  --usep-danger-bright: #dc2626;
+  --usep-danger-dark: #991b1b;
+  --usep-danger-bg: #fee2e2;
+  --usep-danger-border: #fecaca;
+
+  --usep-info: #1d4ed8;
+  --usep-info-bright: #2563eb;
+  --usep-info-dark: #1e3a8a;
+  --usep-info-bg: #eff6ff;
+  --usep-info-border: #bfdbfe;
+
+  --usep-teal: #0f766e;
+  --usep-teal-bg: #ccfbf1;
+  --usep-teal-border: #99f6e4;
+
+  /* ---- Gradients ---- */
+  --usep-header-gradient: linear-gradient(135deg, #7f1d1d 0%, #4c1d3d 48%, #1e3a8a 100%);
+  --usep-auth-gradient:
+    radial-gradient(circle at 14% 18%, rgba(245, 158, 11, 0.20), transparent 42%),
+    radial-gradient(circle at 86% 82%, rgba(29, 78, 216, 0.24), transparent 46%),
+    linear-gradient(135deg, #641313 0%, #7f1d1d 42%, #1e3a8a 100%);
+
+  /* ---- Typography ---- */
+  --usep-font-display: "Cinzel", Georgia, "Times New Roman", serif;
+  --usep-font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --usep-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+  --usep-text-xs: 0.75rem;
+  --usep-text-sm: 0.8125rem;
+  --usep-text-base: 0.9375rem;
+  --usep-text-md: 1rem;
+  --usep-text-lg: 1.125rem;
+  --usep-text-xl: 1.3125rem;
+  --usep-text-2xl: 1.625rem;
+  --usep-text-3xl: 2rem;
+
+  /* ---- 4px / 8px Spacing Grid ---- */
+  --usep-space-1: 4px;
+  --usep-space-2: 8px;
+  --usep-space-3: 12px;
+  --usep-space-4: 16px;
+  --usep-space-5: 20px;
+  --usep-space-6: 24px;
+  --usep-space-8: 32px;
+  --usep-space-10: 40px;
+  --usep-space-12: 48px;
+  --usep-space-16: 64px;
+
+  /* ---- Border Radii ---- */
+  --usep-radius-xs: 4px;
+  --usep-radius-sm: 6px;
+  --usep-radius-md: 10px;
+  --usep-radius-lg: 14px;
+  --usep-radius-xl: 18px;
+  --usep-radius-2xl: 24px;
+  --usep-radius-pill: 9999px;
+
+  /* ---- Elevation Shadows ---- */
+  --usep-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --usep-shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --usep-shadow-md: 0 4px 12px -2px rgba(15, 23, 42, 0.08), 0 2px 4px -1px rgba(15, 23, 42, 0.04);
+  --usep-shadow-lg: 0 12px 28px -6px rgba(15, 23, 42, 0.14), 0 4px 10px -2px rgba(15, 23, 42, 0.06);
+  --usep-shadow-modal: 0 24px 56px -12px rgba(15, 23, 42, 0.32), 0 8px 20px -4px rgba(15, 23, 42, 0.12);
+  --usep-shadow-focus: 0 0 0 3px rgba(29, 78, 216, 0.26);
+
+  /* ---- Motion & Transitions ---- */
+  --usep-ease-standard: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --usep-transition-fast: 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --usep-transition: 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --usep-transition-slow: 320ms cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* ---- Z-index Layers ---- */
+  --usep-z-sticky: 200;
+  --usep-z-drawer: 400;
+  --usep-z-modal: 1000;
+  --usep-z-toast: 1200;
+
+  /* ---- Backward-Compatible Legacy Aliases (Faculty, Student, Auth) ---- */
+  --bg: var(--usep-bg);
+  --card: var(--usep-surface);
+  --navy: var(--usep-navy);
+  --maroon: var(--usep-maroon);
+  --primary: var(--usep-primary);
+  --primary-hover: var(--usep-primary-hover);
+  --teal: var(--usep-teal);
+  --amber: var(--usep-gold-dark);
+  --amber-bg: var(--usep-warning-bg);
+  --green: var(--usep-success);
+  --green-bg: var(--usep-success-bg);
+  --red: var(--usep-danger);
+  --red-bg: var(--usep-danger-bg);
+  --border: var(--usep-border);
+  --muted: var(--usep-muted);
+  --radius: var(--usep-radius-md);
+
+  --radius-xs: var(--usep-radius-xs);
+  --radius-sm: var(--usep-radius-sm);
+  --radius-md: var(--usep-radius-md);
+  --radius-lg: var(--usep-radius-lg);
+  --radius-xl: var(--usep-radius-xl);
+  --radius-pill: var(--usep-radius-pill);
+
+  --shadow-sm: var(--usep-shadow-sm);
+  --shadow-md: var(--usep-shadow-md);
+  --shadow-lg: var(--usep-shadow-lg);
+  --shadow-modal: var(--usep-shadow-modal);
+
+  --primary-maroon: var(--usep-maroon);
+  --secondary-maroon: var(--usep-maroon-light);
+  --accent-gold: var(--usep-gold-bright);
+  --text-dark: var(--usep-text);
+  --bg-slate: var(--usep-surface-subtle);
+  --border-color: var(--usep-border-subtle);
+  --success-green: var(--usep-success-bright);
+}
+
+/* ==========================================================================
+   Night / Dark Theme Semantic Tokens (@media screen only so print stays white)
+   ========================================================================== */
+@media screen {
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+
+    /* ---- Brand Palette Tuned for Dark Contrast (WCAG AA/AAA) ---- */
+    --usep-maroon: #fb7185;
+    --usep-maroon-official: #fb7185;
+    --usep-maroon-light: #fda4af;
+    --usep-maroon-dark: #f43f5e;
+    --usep-maroon-surface: #9f1239;
+    --usep-maroon-50: rgba(244, 63, 94, 0.14);
+    --usep-maroon-100: rgba(244, 63, 94, 0.22);
+    --usep-maroon-200: rgba(251, 113, 133, 0.35);
+
+    --usep-navy: #e2e8f0;
+    --usep-navy-800: #cbd5e1;
+    --usep-navy-royal: #60a5fa;
+    --usep-primary: #60a5fa;
+    --usep-primary-hover: #3b82f6;
+    --usep-primary-50: rgba(56, 189, 248, 0.14);
+    --usep-primary-100: rgba(59, 130, 246, 0.24);
+    --usep-primary-200: rgba(96, 165, 250, 0.38);
+
+    --usep-gold: #fbbf24;
+    --usep-gold-bright: #fcd34d;
+    --usep-gold-dark: #fde68a;
+    --usep-gold-50: rgba(245, 158, 11, 0.14);
+    --usep-gold-100: rgba(245, 158, 11, 0.22);
+    --usep-gold-200: rgba(251, 191, 36, 0.35);
+
+    /* ---- Inverted Neutral Slate Scale for Dark Surfaces ---- */
+    --usep-slate-50: #162032;
+    --usep-slate-100: #1e293b;
+    --usep-slate-200: #273549;
+    --usep-slate-300: #334155;
+    --usep-slate-400: #64748b;
+    --usep-slate-500: #94a3b8;
+    --usep-slate-600: #cbd5e1;
+    --usep-slate-700: #e2e8f0;
+    --usep-slate-800: #f1f5f9;
+    --usep-slate-900: #f8fafc;
+    --usep-slate-950: #ffffff;
+
+    /* ---- Layered Dark Surfaces, Borders & High-Contrast Typography ---- */
+    --usep-bg: #0b1120;
+    --usep-bg-secondary: #0f172a;
+    --usep-surface: #1e293b;
+    --usep-surface-subtle: #162032;
+    --usep-surface-elevated: #273549;
+    --usep-border: #334155;
+    --usep-border-subtle: #283548;
+    --usep-border-strong: #475569;
+    --usep-text: #f8fafc;
+    --usep-text-secondary: #cbd5e1;
+    --usep-muted: #94a3b8;
+    --usep-white: #ffffff;
+
+    /* ---- Desaturated Semantic Status Colors (WCAG >= 4.5:1 on #1e293b) ---- */
+    --usep-success: #34d399;
+    --usep-success-bright: #6ee7b7;
+    --usep-success-dark: #6ee7b7;
+    --usep-success-bg: rgba(16, 185, 129, 0.16);
+    --usep-success-border: rgba(52, 211, 153, 0.36);
+
+    --usep-warning: #fbbf24;
+    --usep-warning-bright: #fcd34d;
+    --usep-warning-dark: #fde68a;
+    --usep-warning-bg: rgba(245, 158, 11, 0.16);
+    --usep-warning-border: rgba(251, 191, 36, 0.35);
+
+    --usep-danger: #fb7185;
+    --usep-danger-bright: #fda4af;
+    --usep-danger-dark: #fda4af;
+    --usep-danger-bg: rgba(244, 63, 94, 0.16);
+    --usep-danger-border: rgba(251, 113, 133, 0.36);
+
+    --usep-info: #7dd3fc;
+    --usep-info-bright: #bae6fd;
+    --usep-info-dark: #bae6fd;
+    --usep-info-bg: rgba(56, 189, 248, 0.14);
+    --usep-info-border: rgba(56, 189, 248, 0.32);
+
+    --usep-teal: #5eead4;
+    --usep-teal-bg: rgba(20, 184, 166, 0.16);
+    --usep-teal-border: rgba(94, 234, 212, 0.34);
+
+    --usep-header-gradient: linear-gradient(135deg, #3b0a18 0%, #2a1230 50%, #111f44 100%);
+    --usep-auth-gradient:
+      radial-gradient(circle at 14% 18%, rgba(245, 158, 11, 0.14), transparent 44%),
+      radial-gradient(circle at 86% 82%, rgba(59, 130, 246, 0.18), transparent 48%),
+      linear-gradient(135deg, #0b1120 0%, #2a0d1b 50%, #0f172a 100%);
+
+    /* ---- Dark Elevation Shadows ---- */
+    --usep-shadow-xs: 0 1px 2px rgba(2, 6, 23, 0.36);
+    --usep-shadow-sm: 0 1px 3px rgba(2, 6, 23, 0.45), 0 1px 2px rgba(2, 6, 23, 0.34);
+    --usep-shadow-md: 0 6px 16px -2px rgba(2, 6, 23, 0.55), 0 2px 6px -1px rgba(2, 6, 23, 0.38);
+    --usep-shadow-lg: 0 14px 32px -6px rgba(2, 6, 23, 0.65), 0 4px 12px -2px rgba(2, 6, 23, 0.45);
+    --usep-shadow-modal: 0 24px 60px -12px rgba(2, 6, 23, 0.80), 0 8px 24px -4px rgba(2, 6, 23, 0.55);
+    --usep-shadow-focus: 0 0 0 3px rgba(96, 165, 250, 0.35);
+
+    /* ---- Backward-Compatible Legacy Aliases ---- */
+    --bg: var(--usep-bg);
+    --card: var(--usep-surface);
+    --navy: var(--usep-navy);
+    --maroon: var(--usep-maroon);
+    --primary: var(--usep-primary);
+    --primary-hover: var(--usep-primary-hover);
+    --teal: var(--usep-teal);
+    --amber: var(--usep-gold-dark);
+    --amber-bg: var(--usep-warning-bg);
+    --green: var(--usep-success);
+    --green-bg: var(--usep-success-bg);
+    --red: var(--usep-danger);
+    --red-bg: var(--usep-danger-bg);
+    --border: var(--usep-border);
+    --muted: var(--usep-muted);
+    --text-dark: var(--usep-text);
+    --bg-slate: var(--usep-surface-subtle);
+    --border-color: var(--usep-border-subtle);
+    --success-green: var(--usep-success-bright);
+  }
+}
+
+/* ---- Accessible Focus Ring ---- */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--usep-primary);
+  outline-offset: 2px;
+  box-shadow: var(--usep-shadow-focus);
+}
+
+/* ---- Typography Utility Classes ---- */
+.usep-font-display {
+  font-family: var(--usep-font-display);
+  letter-spacing: 0.02em;
+}
+
+.usep-font-sans {
+  font-family: var(--usep-font-sans);
+}
+
+.usep-font-mono {
+  font-family: var(--usep-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.usep-tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Figma Component Utility: Cards ---- */
+.usep-card {
+  background: var(--usep-surface);
+  border: 1px solid var(--usep-border-subtle);
+  border-radius: var(--usep-radius-lg);
+  box-shadow: var(--usep-shadow-sm);
+  transition: box-shadow var(--usep-transition), border-color var(--usep-transition), transform var(--usep-transition);
+}
+
+.usep-card--elevated {
+  box-shadow: var(--usep-shadow-md);
+}
+
+.usep-card--interactive:hover {
+  box-shadow: var(--usep-shadow-md);
+  border-color: var(--usep-border-strong);
+  transform: translateY(-1px);
+}
+
+.usep-card-header {
+  padding: var(--usep-space-4) var(--usep-space-5);
+  background: var(--usep-surface-subtle);
+  border-bottom: 1px solid var(--usep-border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--usep-space-3);
+  border-top-left-radius: inherit;
+  border-top-right-radius: inherit;
+}
+
+.usep-card-body {
+  padding: var(--usep-space-5);
+}
+
+/* ---- Figma Component Utility: KPI Metric Cards ---- */
+.usep-kpi-card {
+  background: var(--usep-surface);
+  border: 1px solid var(--usep-border-subtle);
+  border-left: 4px solid var(--usep-maroon);
+  border-radius: var(--usep-radius-md);
+  padding: var(--usep-space-4) var(--usep-space-5);
+  box-shadow: var(--usep-shadow-sm);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--usep-space-3);
+  transition: box-shadow var(--usep-transition), border-color var(--usep-transition), transform var(--usep-transition);
+}
+
+.usep-kpi-card:hover {
+  box-shadow: var(--usep-shadow-md);
+  transform: translateY(-1px);
+}
+
+.usep-kpi-card--maroon { border-left-color: var(--usep-maroon); }
+.usep-kpi-card--navy { border-left-color: var(--usep-navy-royal); }
+.usep-kpi-card--gold { border-left-color: var(--usep-gold-bright); }
+.usep-kpi-card--success { border-left-color: var(--usep-success-bright); }
+.usep-kpi-card--warning { border-left-color: var(--usep-warning-bright); }
+.usep-kpi-card--danger { border-left-color: var(--usep-danger-bright); }
+
+.usep-kpi-label {
+  font-size: var(--usep-text-xs);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--usep-muted);
+}
+
+.usep-kpi-value {
+  font-size: var(--usep-text-2xl);
+  font-weight: 800;
+  line-height: 1.15;
+  color: var(--usep-text);
+  font-variant-numeric: tabular-nums;
+  margin-top: var(--usep-space-1);
+}
+
+.usep-kpi-meta {
+  font-size: var(--usep-text-xs);
+  color: var(--usep-slate-500);
+  margin-top: 2px;
+}
+
+/* ---- Figma Component Utility: Pills & Status Badges ---- */
+.usep-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--usep-radius-pill);
+  font-size: var(--usep-text-xs);
+  font-weight: 700;
+  line-height: 1.25;
+  border: 1px solid transparent;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.usep-pill--maroon {
+  background: var(--usep-maroon-50);
+  color: var(--usep-maroon);
+  border-color: var(--usep-maroon-200);
+}
+
+.usep-pill--navy {
+  background: var(--usep-primary-50);
+  color: var(--usep-navy-royal);
+  border-color: var(--usep-primary-200);
+}
+
+.usep-pill--gold,
+.usep-pill--warning {
+  background: var(--usep-warning-bg);
+  color: var(--usep-warning-dark);
+  border-color: var(--usep-warning-border);
+}
+
+.usep-pill--success {
+  background: var(--usep-success-bg);
+  color: var(--usep-success-dark);
+  border-color: var(--usep-success-border);
+}
+
+.usep-pill--danger {
+  background: var(--usep-danger-bg);
+  color: var(--usep-danger-dark);
+  border-color: var(--usep-danger-border);
+}
+
+.usep-pill--info {
+  background: var(--usep-info-bg);
+  color: var(--usep-info-dark);
+  border-color: var(--usep-info-border);
+}
+
+.usep-pill--neutral {
+  background: var(--usep-slate-100);
+  color: var(--usep-slate-700);
+  border-color: var(--usep-slate-300);
+}
+
+/* ---- Figma Component Utility: Interactive Chips (Curriculum / Filters) ---- */
+.usep-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: var(--usep-radius-pill);
+  font-size: var(--usep-text-xs);
+  font-weight: 600;
+  border: 1px solid var(--usep-border);
+  background: var(--usep-surface);
+  color: var(--usep-text-secondary);
+  cursor: pointer;
+  transition: background var(--usep-transition-fast), border-color var(--usep-transition-fast), color var(--usep-transition-fast), box-shadow var(--usep-transition-fast);
+}
+
+.usep-chip:hover {
+  background: var(--usep-slate-50);
+  border-color: var(--usep-border-strong);
+}
+
+.usep-chip--active {
+  background: var(--usep-primary-50);
+  color: var(--usep-primary-hover);
+  border-color: var(--usep-primary);
+  box-shadow: 0 0 0 2px rgba(29, 78, 216, 0.14);
+}
+
+.usep-chip--eligible {
+  background: var(--usep-success-bg);
+  color: var(--usep-success-dark);
+  border-color: var(--usep-success-border);
+}
+
+.usep-chip--blocked {
+  background: var(--usep-danger-bg);
+  color: var(--usep-danger-dark);
+  border-color: var(--usep-danger-border);
+}
+
+.usep-chip--neutral {
+  background: var(--usep-slate-100);
+  color: var(--usep-slate-600);
+  border-color: var(--usep-slate-200);
+}
+
+/* ---- Figma Component Utility: Elevated Buttons ---- */
+.usep-btn-elevated {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--usep-space-2);
+  padding: 9px 16px;
+  border-radius: var(--usep-radius-md);
+  border: 1px solid transparent;
+  font-family: var(--usep-font-sans);
+  font-size: var(--usep-text-sm);
+  font-weight: 700;
+  line-height: 1.2;
+  cursor: pointer;
+  text-decoration: none;
+  box-shadow: var(--usep-shadow-sm);
+  transition: transform var(--usep-transition-fast), box-shadow var(--usep-transition-fast), background var(--usep-transition-fast), border-color var(--usep-transition-fast);
+}
+
+.usep-btn-elevated:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--usep-shadow-md);
+}
+
+.usep-btn-elevated:active {
+  transform: translateY(0) scale(0.985);
+  box-shadow: var(--usep-shadow-xs);
+}
+
+.usep-btn-elevated--maroon {
+  background: var(--usep-maroon-surface, var(--usep-maroon));
+  color: var(--usep-white);
+  border-color: var(--usep-maroon-dark);
+}
+
+.usep-btn-elevated--maroon:hover {
+  background: var(--usep-maroon-light);
+}
+
+@media screen {
+  :root[data-theme="dark"] .usep-btn-elevated--maroon {
+    background: var(--usep-maroon-surface, #9f1239);
+    color: var(--usep-white);
+    border-color: var(--usep-maroon-200);
+  }
+  :root[data-theme="dark"] .usep-btn-elevated--maroon:hover {
+    background: #be123c;
+  }
+  :root[data-theme="dark"] .usep-btn-elevated--primary {
+    background: #2563eb;
+    color: var(--usep-white);
+    border-color: #3b82f6;
+  }
+  :root[data-theme="dark"] .usep-btn-elevated--primary:hover {
+    background: #1d4ed8;
+  }
+  :root[data-theme="dark"] .usep-btn-elevated--success {
+    background: #047857;
+    color: var(--usep-white);
+    border-color: #10b981;
+  }
+  :root[data-theme="dark"] .usep-btn-elevated--success:hover {
+    background: #065f46;
+  }
+  :root[data-theme="dark"] .usep-btn-elevated--gold {
+    background: #d97706;
+    color: var(--usep-white);
+    border-color: #f59e0b;
+  }
+  :root[data-theme="dark"] .usep-btn-elevated--gold:hover {
+    background: #b45309;
+  }
+  :root[data-theme="dark"] .usep-chip--active {
+    color: var(--usep-info-dark);
+    box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.24);
+  }
+}
+
+.usep-btn-elevated--primary {
+  background: var(--usep-primary);
+  color: var(--usep-white);
+  border-color: var(--usep-primary-hover);
+}
+
+.usep-btn-elevated--primary:hover {
+  background: var(--usep-primary-hover);
+}
+
+.usep-btn-elevated--success {
+  background: var(--usep-success);
+  color: var(--usep-white);
+  border-color: var(--usep-success-dark);
+}
+
+.usep-btn-elevated--success:hover {
+  background: var(--usep-success-dark);
+}
+
+.usep-btn-elevated--gold {
+  background: var(--usep-gold);
+  color: var(--usep-white);
+  border-color: var(--usep-gold-dark);
+}
+
+.usep-btn-elevated--gold:hover {
+  background: var(--usep-gold-dark);
+}
+
+/* ---- Figma Component Utility: File / Signature Dropzone ---- */
+.usep-dropzone {
+  position: relative;
+  border: 2px dashed var(--usep-border-strong);
+  border-radius: var(--usep-radius-lg);
+  background: var(--usep-surface-subtle);
+  padding: var(--usep-space-5);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color var(--usep-transition), background var(--usep-transition), box-shadow var(--usep-transition);
+}
+
+.usep-dropzone:hover,
+.usep-dropzone.is-dragover {
+  border-color: var(--usep-primary);
+  background: var(--usep-primary-50);
+  box-shadow: var(--usep-shadow-focus);
+}
+
+.usep-dropzone.has-file {
+  border-style: solid;
+  border-color: var(--usep-success-bright);
+  background: var(--usep-success-bg);
+}
+
+/* ---- Figma Component Utility: Modern Data Table ---- */
+.usep-table-modern {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--usep-text-sm);
+  color: var(--usep-text);
+  background: var(--usep-surface);
+  border: 1px solid var(--usep-border-subtle);
+  border-radius: var(--usep-radius-md);
+  overflow: hidden;
+}
+
+.usep-table-modern thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--usep-slate-100);
+  color: var(--usep-slate-700);
+  font-size: var(--usep-text-xs);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--usep-border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.usep-table-modern tbody td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--usep-border-subtle);
+  vertical-align: middle;
+}
+
+.usep-table-modern tbody tr:nth-child(even) {
+  background: var(--usep-slate-50);
+}
+
+.usep-table-modern tbody tr:hover {
+  background: var(--usep-primary-50);
+}
+
+.usep-table-modern tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.usep-table-modern .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-family: var(--usep-font-mono);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

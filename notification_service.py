@@ -9,10 +9,11 @@ import re
 import json
 import smtplib
 import threading
-from datetime import datetime
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import List, Dict, Any, Optional, Tuple
+
+import time_utils
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -132,9 +133,10 @@ def send_email(
     if not recipients:
         return {"success": False, "error": "No recipients provided."}
 
-    now_iso = datetime.now().isoformat(timespec="seconds")
+    now_manila = time_utils.now_manila()
+    now_iso = now_manila.isoformat(timespec="seconds")
     entry = {
-        "id": f"notif_{int(datetime.now().timestamp()*1000)}",
+        "id": f"notif_{int(now_manila.timestamp()*1000)}",
         "timestamp": now_iso,
         "category": category,
         "course_id": course_id,
@@ -614,6 +616,27 @@ Please log in to the OBE Portal at your earliest opportunity to complete your re
     )
 
     send_email(recipients, subject, plain, html, category="bottleneck_reminder", course_id=doc.get("id"), metadata={"days_in_queue": days_in_queue})
+    try:
+        import user_notifications
+        cid = str(doc.get("id") or doc.get("course_id") or "")
+        day_key = time_utils.now_manila().date().isoformat()
+        user_notifications.notify_users(
+            reviewers,
+            event_type="bottleneck_reminder",
+            title=f"Overdue Review (>{days_in_queue}d): {code}",
+            message=f"{code} ({title}) has been pending in {step_label} for {days_in_queue} days.",
+            course_id=cid,
+            course_code=code,
+            course_title=title,
+            target_ribbon="approvals",
+            target_tab="tab-approvals",
+            actor_username="system",
+            actor_name="OBE Bottleneck Monitor",
+            dedupe_key=f"bottleneck_{cid}_{wf.get('status') or 'pending'}_{day_key}",
+            doc=doc,
+        )
+    except Exception:
+        pass
 
 
 def check_and_dispatch_bottleneck_reminders(all_courses: Optional[List[Dict[str, Any]]] = None, force: bool = False) -> Dict[str, Any]:
@@ -630,7 +653,7 @@ def check_and_dispatch_bottleneck_reminders(all_courses: Optional[List[Dict[str,
 
     reminded_count = 0
     reminded_courses = []
-    now = datetime.now()
+    now = time_utils.now_manila()
 
     for item in all_courses:
         doc = item.get("doc_raw")
@@ -658,8 +681,8 @@ def check_and_dispatch_bottleneck_reminders(all_courses: Optional[List[Dict[str,
         last_rem = wf.get("last_reminder_sent_at")
         if last_rem and not force:
             try:
-                last_dt = datetime.fromisoformat(last_rem.replace("Z", "").split("+")[0])
-                if (now - last_dt).total_seconds() < 86400:
+                last_dt = time_utils.parse_manila_dt(last_rem)
+                if last_dt is not None and (now - last_dt).total_seconds() < 86400:
                     continue  # already reminded within 24 hours
             except Exception:
                 pass
