@@ -1,5 +1,7 @@
 from dataclasses import dataclass, field, asdict
-from typing import Any, Dict, List, Optional
+from decimal import Decimal, ROUND_HALF_UP
+import re
+from typing import Any, Dict, List, Optional, Tuple
 
 
 @dataclass
@@ -1001,3 +1003,259 @@ def build_transmutation_table(passing_pct: float = 75.0) -> List[Dict]:
         high = round(passing_pct + (i + 1) * step - 0.01, 2) if i < len(grades) - 1 else 100.00
         table.append({"min_pct": low, "max_pct": high, "grade": g, "remarks": "PASSED"})
     return table
+
+
+def round_afg_half_up(afg: float) -> int:
+    """Rounds an AFG value to an integer using exact half-up rounding."""
+    return int(
+        Decimal(str(round(float(afg or 0.0), 6))).quantize(
+            Decimal("1"), rounding=ROUND_HALF_UP
+        )
+    )
+
+
+def transmute_from_afg(
+    afg: float,
+    ttable: Optional[List[Dict]] = None,
+    passing_pct: float = 75.0,
+) -> Tuple[int, str, bool]:
+    """
+    Computes AFG (Final, Rounded) via half-up rounding and derives the USeP
+    transmuted grade and pass/fail status from the rounded integer AFG.
+    """
+    afg_rounded = round_afg_half_up(afg)
+    table = ttable if ttable is not None else build_transmutation_table(passing_pct)
+    final_gp = "5.00"
+    for r in table:
+        if float(r["min_pct"]) <= afg_rounded <= float(r["max_pct"]):
+            g = r["grade"]
+            final_gp = f"{g:.2f}" if isinstance(g, (int, float)) else str(g)
+            break
+    if afg_rounded >= 98:
+        final_gp = "1.00"
+    elif afg_rounded < 50:
+        final_gp = "UW"
+    passed = (final_gp != "UW") and (afg_rounded >= round_afg_half_up(passing_pct))
+    return afg_rounded, final_gp, passed
+
+
+def compute_afg_from_components(
+    term_scores: Dict[str, Dict[str, float]],
+    cats_data: List[Dict[str, Any]],
+    meta: Dict[str, Any],
+) -> Tuple[float, float, float]:
+    """
+    Computes exact (mg_exact, fg_exact, afg_exact) from per-term weighted score totals
+    and per-category grades respecting the course's grading_system_type and weights.
+    """
+    grading_type = str(meta.get("grading_system_type") or "two_term").lower()
+    mid_wt = float(meta.get("midterm_weight") if meta.get("midterm_weight") is not None else 50.0)
+    fin_wt = float(meta.get("finals_weight") if meta.get("finals_weight") is not None else 50.0)
+    prj_wt = float(meta.get("project_weight") if meta.get("project_weight") is not None else 0.0)
+    lec_wt = float(meta.get("lecture_weight") if meta.get("lecture_weight") is not None else 75.0)
+    lab_wt = float(meta.get("lab_weight") if meta.get("lab_weight") is not None else 25.0)
+
+    mid_bucket = term_scores.get("Midterm") or {}
+    fin_bucket = term_scores.get("Finals") or {}
+    mg_ratio = (mid_bucket["earned_wt"] / mid_bucket["total_wt"]) if mid_bucket.get("total_wt", 0.0) > 0 else 0.5
+    fg_ratio = (fin_bucket["earned_wt"] / fin_bucket["total_wt"]) if fin_bucket.get("total_wt", 0.0) > 0 else 0.5
+    mg_exact = mg_ratio * 50.0 + 50.0
+    fg_exact = fg_ratio * 50.0 + 50.0
+
+    def _cat_grade(c: Dict[str, Any]) -> float:
+        if "_exact_grade" in c:
+            return float(c["_exact_grade"])
+        return float(c.get("assessment_grade", 50.0))
+
+    standalone_maj_cats = [
+        c for c in cats_data
+        if c.get("term") == "Major Assessment"
+        or (c.get("is_major_assessment") and c.get("term") not in ("Midterm", "Finals"))
+    ]
+    maj_weighted_sum = sum(_cat_grade(c) * float(c.get("weight_pct", 0.0) or 0.0) for c in standalone_maj_cats)
+    standalone_maj_total_wt = sum(float(c.get("weight_pct", 0.0) or 0.0) for c in standalone_maj_cats)
+    maj_grade_exact = (
+        (maj_weighted_sum / standalone_maj_total_wt)
+        if standalone_maj_total_wt > 0
+        else ((mg_exact + fg_exact) / 2.0)
+    )
+
+    if grading_type == "term_project":
+        effective_prj_wt = standalone_maj_total_wt if standalone_maj_total_wt > 0 else prj_wt
+        maj_contrib = maj_weighted_sum if standalone_maj_total_wt > 0 else (maj_grade_exact * effective_prj_wt)
+        tot_wt = (mid_wt + fin_wt + effective_prj_wt) or 100.0
+        afg_exact = ((mg_exact * mid_wt) + (fg_exact * fin_wt) + maj_contrib) / tot_wt
+    elif grading_type == "lecture_major":
+        lec_cats = [
+            c for c in cats_data
+            if c.get("term") != "Major Assessment"
+            and not (c.get("is_major_assessment") and c.get("term") not in ("Midterm", "Finals"))
+            and c.get("assessment_type") == "SA"
+        ]
+        lec_den = sum((c.get("weight_pct", 1.0) or 1.0) for c in lec_cats)
+        lec_grade_exact = (
+            sum(_cat_grade(c) * (c.get("weight_pct", 1.0) or 1.0) for c in lec_cats) / lec_den
+            if lec_cats and lec_den > 0
+            else ((mg_exact + fg_exact) / 2.0)
+        )
+        effective_prj_wt = standalone_maj_total_wt if standalone_maj_total_wt > 0 else prj_wt
+        maj_contrib = maj_weighted_sum if standalone_maj_total_wt > 0 else (maj_grade_exact * effective_prj_wt)
+        tot_wt = (lec_wt + effective_prj_wt) or 100.0
+        afg_exact = ((lec_grade_exact * lec_wt) + maj_contrib) / tot_wt
+    elif grading_type == "lecture_lab":
+        lec_cats = [
+            c for c in cats_data
+            if (c.get("lec_lab") or "lecture").lower() != "laboratory"
+            and c.get("assessment_type") == "SA"
+            and c.get("term") != "Major Assessment"
+        ]
+        lab_cats = [
+            c for c in cats_data
+            if (c.get("lec_lab") or "").lower() == "laboratory"
+            and c.get("assessment_type") == "SA"
+            and c.get("term") != "Major Assessment"
+        ]
+        lec_den = sum((c.get("weight_pct", 1.0) or 1.0) for c in lec_cats)
+        lab_den = sum((c.get("weight_pct", 1.0) or 1.0) for c in lab_cats)
+        lec_grade_exact = (
+            sum(_cat_grade(c) * (c.get("weight_pct", 1.0) or 1.0) for c in lec_cats) / lec_den
+            if lec_cats and lec_den > 0
+            else ((mg_exact + fg_exact) / 2.0)
+        )
+        lab_grade_exact = (
+            sum(_cat_grade(c) * (c.get("weight_pct", 1.0) or 1.0) for c in lab_cats) / lab_den
+            if lab_cats and lab_den > 0
+            else ((mg_exact + fg_exact) / 2.0)
+        )
+        maj_contrib = maj_weighted_sum if standalone_maj_total_wt > 0 else 0.0
+        tot_wt = (lec_wt + lab_wt + standalone_maj_total_wt) or 100.0
+        afg_exact = ((lec_grade_exact * lec_wt) + (lab_grade_exact * lab_wt) + maj_contrib) / tot_wt
+    else:
+        if standalone_maj_total_wt > 0:
+            term_share = max(0.0, 100.0 - standalone_maj_total_wt)
+            term_avg = ((mg_exact * mid_wt) + (fg_exact * fin_wt)) / ((mid_wt + fin_wt) or 100.0)
+            afg_exact = ((term_avg * term_share) + maj_weighted_sum) / ((term_share + standalone_maj_total_wt) or 100.0)
+        else:
+            tot_wt = (mid_wt + fin_wt) or 100.0
+            afg_exact = ((mg_exact * mid_wt) + (fg_exact * fin_wt)) / tot_wt
+
+    return mg_exact, fg_exact, afg_exact
+
+
+def compute_student_afg_fields(
+    st: Dict[str, Any],
+    categories: List[Dict[str, Any]],
+    meta: Dict[str, Any],
+    ttable: Optional[List[Dict]] = None,
+) -> Dict[str, Any]:
+    """
+    Computes AFG (exact & 2-decimal display), AFG (Final, Rounded), transmuted grade,
+    and passing status directly from a student record, categories, and course metadata.
+    """
+    st_scores = st.get("scores") or {}
+    st_clo_scores = st.get("clo_scores") or st_scores
+    grading_type = str(meta.get("grading_system_type") or "two_term").lower()
+    passing_pct = float(meta.get("passing_percentage") or 75.0)
+    table = ttable if ttable is not None else build_transmutation_table(passing_pct)
+
+    term_scores: Dict[str, Dict[str, float]] = {
+        "Midterm": {"earned_wt": 0.0, "total_wt": 0.0},
+        "Finals": {"earned_wt": 0.0, "total_wt": 0.0},
+        "Major Assessment": {"earned_wt": 0.0, "total_wt": 0.0},
+    }
+    cats_data: List[Dict[str, Any]] = []
+
+    for cat in (categories or []):
+        if not isinstance(cat, dict):
+            continue
+        term = cat.get("term", "Midterm")
+        if term not in term_scores:
+            term_scores[term] = {"earned_wt": 0.0, "total_wt": 0.0}
+        a_type = (cat.get("assessment_type") or "SA").upper()
+        cat_wt = float(cat.get("weight_pct") or 0.0)
+        is_summative = (a_type in ("SA", "SUMMATIVE") or (a_type not in ("FA", "FORMATIVE") and cat_wt > 0))
+        items = cat.get("items") or []
+        n_items = max(1, len(items))
+        def_item_wt = cat_wt / n_items if is_summative else 0.0
+
+        cat_weighted_ratio_sum = 0.0
+        cat_weight_sum = 0.0
+
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            item_id = it.get("item_id", "")
+            pts_map = it.get("clo_points") or {}
+            raw_clos = it.get("co_id") or it.get("aligned_clos") or []
+            if isinstance(raw_clos, str):
+                aligned_clos = [
+                    p.split(":")[0].strip().upper()
+                    for p in re.split(r"[,;/]+", raw_clos)
+                    if p.strip()
+                ]
+            else:
+                aligned_clos = [str(c).strip().upper() for c in raw_clos if str(c).strip()]
+
+            it_wt = float(it.get("weight_pct") or 0.0) if is_summative else 0.0
+            if it_wt <= 0 and is_summative:
+                it_wt = def_item_wt
+
+            tot_max = sum(float(pts_map.get(c, 0.0)) for c in aligned_clos) if pts_map else float(it.get("max_score") or 30.0)
+            if tot_max <= 0:
+                tot_max = float(it.get("max_score") or 30.0)
+
+            st_raw = 0.0
+            has_clo_entry = False
+            for c in aligned_clos:
+                c_key = f"{item_id}__{c}"
+                val = st_clo_scores.get(c_key)
+                if val is None or str(val).strip() == "":
+                    val = st_scores.get(c_key)
+                if val is None or str(val).strip() == "":
+                    m_num = re.search(r"(\d+)$", c)
+                    if m_num:
+                        leg_key = f"{item_id}_{m_num.group(1)}"
+                        val = st_clo_scores.get(leg_key)
+                        if val is None or str(val).strip() == "":
+                            val = st_scores.get(leg_key)
+                if val is not None and str(val).strip() != "":
+                    st_raw += float(val or 0.0)
+                    has_clo_entry = True
+
+            if not has_clo_entry and item_id in st_scores and st_scores[item_id] is not None and str(st_scores[item_id]).strip() != "":
+                st_raw = float(st_scores[item_id] or 0.0)
+
+            if is_summative and tot_max > 0:
+                is_standalone_project = (term == "Major Assessment" or (cat.get("major_scope") == "independent" and cat.get("is_major_assessment")))
+                is_separate_project = (grading_type in ("term_project", "lecture_major") and is_standalone_project)
+                if not is_separate_project:
+                    term_scores[term]["earned_wt"] += (st_raw / tot_max) * it_wt
+                    term_scores[term]["total_wt"] += it_wt
+
+            eff_w = it_wt if it_wt > 0 else 1.0
+            if tot_max > 0:
+                cat_weighted_ratio_sum += (st_raw / tot_max) * eff_w
+                cat_weight_sum += eff_w
+
+        cat_grade_exact = ((cat_weighted_ratio_sum / cat_weight_sum) * 50.0 + 50.0) if cat_weight_sum > 0 else 50.0
+        cats_data.append({
+            "term": term,
+            "assessment_type": "SA" if is_summative else "FA",
+            "lec_lab": cat.get("lec_lab") or "Lecture",
+            "weight_pct": cat_wt,
+            "is_major_assessment": bool(cat.get("is_major_assessment")),
+            "_exact_grade": cat_grade_exact,
+            "assessment_grade": round(cat_grade_exact, 2),
+        })
+
+    mg_exact, fg_exact, afg_exact = compute_afg_from_components(term_scores, cats_data, meta)
+    afg_rounded, transmuted_grade, passed = transmute_from_afg(afg_exact, ttable=table, passing_pct=passing_pct)
+    return {
+        "midterm_grade": round(mg_exact, 2),
+        "finals_grade": round(fg_exact, 2),
+        "afg_exact": afg_exact,
+        "afg": round(afg_exact, 2),
+        "afg_rounded": afg_rounded,
+        "transmuted_grade": transmuted_grade,
+        "passed": passed,
+    }

@@ -37,7 +37,14 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 
 
-from models import SyllabusBlueprint, StudentRecord, build_transmutation_table
+from models import (
+    SyllabusBlueprint,
+    StudentRecord,
+    build_transmutation_table,
+    compute_afg_from_components,
+    round_afg_half_up,
+    transmute_from_afg,
+)
 
 from sample_syllabus import get_default_blueprint, generate_sample_syllabus_pdf
 
@@ -665,8 +672,19 @@ def api_transmutation():
     data = request.get_json(silent=True) or {}
 
     passing_pct = float(data.get("passing_percentage", 75.0))
+    ttable = build_transmutation_table(passing_pct)
+    resp = {"transmutation": ttable}
+    if data.get("afg") is not None:
+        afg_rounded, transmuted_grade, passed = transmute_from_afg(
+            float(data.get("afg") or 0.0),
+            ttable=ttable,
+            passing_pct=passing_pct,
+        )
+        resp["afg_rounded"] = afg_rounded
+        resp["transmuted_grade"] = transmuted_grade
+        resp["passed"] = passed
 
-    return jsonify({"transmutation": build_transmutation_table(passing_pct)})
+    return jsonify(resp)
 
 
 
@@ -6538,74 +6556,28 @@ def _calculate_single_student_performance(st, categories, clos, meta, ttable, pa
                 cat_weighted_ratio_sum += (it_sc / it_max) * it_w
                 cat_weight_sum += it_w
 
-        cat_grade = round(((cat_weighted_ratio_sum / cat_weight_sum) * 50.0 + 50.0), 2) if cat_weight_sum > 0 else 50.0
+        cat_grade_exact = ((cat_weighted_ratio_sum / cat_weight_sum) * 50.0 + 50.0) if cat_weight_sum > 0 else 50.0
+        cat_grade = round(cat_grade_exact, 2)
         cats_data.append({
             "term": term,
             "category_name": cat.get("name") or "Assessment Category",
             "assessment_type": a_type,
             "assessment_code": a_code,
             "lec_lab": cat.get("lec_lab") or "Lecture",
+            "is_major_assessment": bool(cat.get("is_major_assessment")),
+            "_exact_grade": cat_grade_exact,
             "assessment_grade": cat_grade,
             "weight_pct": cat_wt,
             "items": items_breakdown,
         })
 
-    grading_type = str(meta.get("grading_system_type") or "two_term").lower()
-    mid_wt = float(meta.get("midterm_weight") if meta.get("midterm_weight") is not None else 50.0)
-    fin_wt = float(meta.get("finals_weight") if meta.get("finals_weight") is not None else 50.0)
-    prj_wt = float(meta.get("project_weight") if meta.get("project_weight") is not None else 0.0)
-    lec_wt = float(meta.get("lecture_weight") if meta.get("lecture_weight") is not None else 75.0)
-    lab_wt = float(meta.get("lab_weight") if meta.get("lab_weight") is not None else 25.0)
-
-    mg_ratio = (term_scores["Midterm"]["earned_wt"] / term_scores["Midterm"]["total_wt"]) if term_scores["Midterm"]["total_wt"] > 0 else 0.5
-    fg_ratio = (term_scores["Finals"]["earned_wt"] / term_scores["Finals"]["total_wt"]) if term_scores["Finals"]["total_wt"] > 0 else 0.5
-    mg = round(mg_ratio * 50.0 + 50.0, 1)
-    fg = round(fg_ratio * 50.0 + 50.0, 1)
-
-    standalone_maj_cats = [c for c in cats_data if c.get("term") == "Major Assessment" or (c.get("is_major_assessment") and c.get("term") not in ("Midterm", "Finals"))]
-    maj_weighted_sum = sum(c["assessment_grade"] * float(c.get("weight_pct", 0.0) or 0.0) for c in standalone_maj_cats)
-    standalone_maj_total_wt = sum(float(c.get("weight_pct", 0.0) or 0.0) for c in standalone_maj_cats)
-    maj_grade = round(maj_weighted_sum / standalone_maj_total_wt, 1) if standalone_maj_total_wt > 0 else round((mg + fg) / 2.0, 1)
-
-    if grading_type == "term_project":
-        effective_prj_wt = standalone_maj_total_wt if standalone_maj_total_wt > 0 else prj_wt
-        maj_contrib = maj_weighted_sum if standalone_maj_total_wt > 0 else (maj_grade * effective_prj_wt)
-        tot_wt = (mid_wt + fin_wt + effective_prj_wt) or 100.0
-        afg = round(((mg * mid_wt) + (fg * fin_wt) + maj_contrib) / tot_wt, 1)
-    elif grading_type == "lecture_major":
-        lec_cats = [c for c in cats_data if c.get("term") != "Major Assessment" and not (c.get("is_major_assessment") and c.get("term") not in ("Midterm", "Finals")) and c.get("assessment_type") == "SA"]
-        lec_grade = round(sum(c["assessment_grade"] * (c.get("weight_pct", 1.0) or 1.0) for c in lec_cats) / sum((c.get("weight_pct", 1.0) or 1.0) for c in lec_cats), 1) if lec_cats else round((mg + fg) / 2.0, 1)
-        effective_prj_wt = standalone_maj_total_wt if standalone_maj_total_wt > 0 else prj_wt
-        maj_contrib = maj_weighted_sum if standalone_maj_total_wt > 0 else (maj_grade * effective_prj_wt)
-        tot_wt = (lec_wt + effective_prj_wt) or 100.0
-        afg = round(((lec_grade * lec_wt) + maj_contrib) / tot_wt, 1)
-    elif grading_type == "lecture_lab":
-        lec_cats = [c for c in cats_data if (c.get("lec_lab") or "lecture").lower() != "laboratory" and c.get("assessment_type") == "SA" and c.get("term") != "Major Assessment"]
-        lab_cats = [c for c in cats_data if (c.get("lec_lab") or "").lower() == "laboratory" and c.get("assessment_type") == "SA" and c.get("term") != "Major Assessment"]
-        lec_grade = round(sum(c["assessment_grade"] * (c.get("weight_pct", 1.0) or 1.0) for c in lec_cats) / sum((c.get("weight_pct", 1.0) or 1.0) for c in lec_cats), 1) if lec_cats else round((mg + fg) / 2.0, 1)
-        lab_grade = round(sum(c["assessment_grade"] * (c.get("weight_pct", 1.0) or 1.0) for c in lab_cats) / sum((c.get("weight_pct", 1.0) or 1.0) for c in lab_cats), 1) if lab_cats else round((mg + fg) / 2.0, 1)
-        maj_contrib = maj_weighted_sum if standalone_maj_total_wt > 0 else 0.0
-        tot_wt = (lec_wt + lab_wt + standalone_maj_total_wt) or 100.0
-        afg = round(((lec_grade * lec_wt) + (lab_grade * lab_wt) + maj_contrib) / tot_wt, 1)
-    else:
-        if standalone_maj_total_wt > 0:
-            # Term grades share the remaining (100 - majors)% in the midterm:final ratio
-            term_share = max(0.0, 100.0 - standalone_maj_total_wt)
-            term_avg = ((mg * mid_wt) + (fg * fin_wt)) / ((mid_wt + fin_wt) or 100.0)
-            afg = round(((term_avg * term_share) + maj_weighted_sum) / ((term_share + standalone_maj_total_wt) or 100.0), 1)
-        else:
-            tot_wt = (mid_wt + fin_wt) or 100.0
-            afg = round(((mg * mid_wt) + (fg * fin_wt)) / tot_wt, 1)
-    passed = afg >= passing_pct
-
-    final_gp = "5.00"
-    for r in ttable:
-        if r["min_pct"] <= afg <= r["max_pct"]:
-            g = r["grade"]
-            final_gp = f"{g:.2f}" if isinstance(g, float) else str(g)
-            break
-    if afg >= 98.0:
-        final_gp = "1.00"
+    mg_exact, fg_exact, afg_exact = compute_afg_from_components(term_scores, cats_data, meta)
+    for c_entry in cats_data:
+        c_entry.pop("_exact_grade", None)
+    mg = round(mg_exact, 2)
+    fg = round(fg_exact, 2)
+    afg = round(afg_exact, 2)
+    afg_rounded, final_gp, passed = transmute_from_afg(afg_exact, ttable=ttable, passing_pct=passing_pct)
 
     clo_summary = []
     clo_grades_map = {}
@@ -6686,6 +6658,8 @@ def _calculate_single_student_performance(st, categories, clos, meta, ttable, pa
         "midterm_grade": mg,
         "finals_grade": fg,
         "average_final_grade": afg,
+        "average_final_grade_rounded": afg_rounded,
+        "afg_rounded": afg_rounded,
         "transmuted_grade": final_gp,
         "passed": passed,
         "clo_summary": clo_summary,
@@ -6880,22 +6854,18 @@ def api_student_course_performance(course_id):
     all_mg_list = [p["midterm_grade"] for p in all_perf]
     all_fg_list = [p["finals_grade"] for p in all_perf]
 
-    class_avg_afg = round(sum(all_afg_list) / n_st, 1) if n_st else matched_perf["average_final_grade"]
-    class_avg_midterm = round(sum(all_mg_list) / n_st, 1) if n_st else matched_perf["midterm_grade"]
-    class_avg_finals = round(sum(all_fg_list) / n_st, 1) if n_st else matched_perf["finals_grade"]
-    class_highest_afg = round(max(all_afg_list), 1) if all_afg_list else matched_perf["average_final_grade"]
-    class_lowest_afg = round(min(all_afg_list), 1) if all_afg_list else matched_perf["average_final_grade"]
+    raw_class_avg_afg = (sum(all_afg_list) / n_st) if n_st else matched_perf["average_final_grade"]
+    class_avg_afg = round(raw_class_avg_afg, 2) if n_st else matched_perf["average_final_grade"]
+    class_avg_midterm = round(sum(all_mg_list) / n_st, 2) if n_st else matched_perf["midterm_grade"]
+    class_avg_finals = round(sum(all_fg_list) / n_st, 2) if n_st else matched_perf["finals_grade"]
+    class_highest_afg = round(max(all_afg_list), 2) if all_afg_list else matched_perf["average_final_grade"]
+    class_lowest_afg = round(min(all_afg_list), 2) if all_afg_list else matched_perf["average_final_grade"]
     pass_cnt = sum(1 for p in all_perf if p["passed"])
     class_passing_rate = round((pass_cnt / n_st * 100.0), 1) if n_st else 100.0
 
-    class_avg_transmuted = "5.00"
-    for r in ttable:
-        if r["min_pct"] <= class_avg_afg <= r["max_pct"]:
-            g = r["grade"]
-            class_avg_transmuted = f"{g:.2f}" if isinstance(g, float) else str(g)
-            break
-    if class_avg_afg >= 98.0:
-        class_avg_transmuted = "1.00"
+    class_avg_afg_rounded, class_avg_transmuted, _ = transmute_from_afg(
+        raw_class_avg_afg, ttable=ttable, passing_pct=passing_pct
+    )
 
     # CLO class averages
     class_clo_averages = {}
@@ -7022,6 +6992,8 @@ def api_student_course_performance(course_id):
         "midterm_grade": matched_perf["midterm_grade"],
         "finals_grade": matched_perf["finals_grade"],
         "average_final_grade": matched_perf["average_final_grade"] if final_grade_unlocked else None,
+        "average_final_grade_rounded": matched_perf["average_final_grade_rounded"] if final_grade_unlocked else None,
+        "afg_rounded": matched_perf["afg_rounded"] if final_grade_unlocked else None,
         "transmuted_grade": matched_perf["transmuted_grade"] if final_grade_unlocked else None,
         "passed": matched_perf["passed"] if final_grade_unlocked else None,
         "status_label": (
@@ -7070,6 +7042,7 @@ def api_student_course_performance(course_id):
             "class_avg_midterm": class_avg_midterm,
             "class_avg_finals": class_avg_finals,
             "class_avg_afg": class_avg_afg,
+            "class_avg_afg_rounded": class_avg_afg_rounded,
             "transmuted_grade": class_avg_transmuted,
             "class_avg_transmuted": class_avg_transmuted,
             "highest_afg": class_highest_afg,
@@ -7085,6 +7058,7 @@ def api_student_course_performance(course_id):
             "class_avg_midterm": class_avg_midterm,
             "class_avg_finals": class_avg_finals,
             "class_avg_afg": class_avg_afg,
+            "class_avg_afg_rounded": class_avg_afg_rounded,
             "transmuted_grade": class_avg_transmuted,
             "class_avg_transmuted": class_avg_transmuted,
             "highest_afg": class_highest_afg,

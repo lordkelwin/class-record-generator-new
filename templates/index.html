@@ -4720,17 +4720,15 @@
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
           <span id="crDeltaSaveStatus" class="asb-status" style="padding:3px 10px; border-radius:999px; background:#f0fdf4; border:1px solid #bbf7d0; font-size:0.74rem;"><span class="asb-dot"></span> All changes saved</span>
-          <input type="file" id="rosterFileInput" accept=".csv,.xlsx,.xls" style="font-size:0.78rem;" />
-          <button id="btnCrImportRoster" class="btn btn-light btn-sm" onclick="uploadStudentRoster()">Import Roster (.csv/.xlsx)</button>
+          <input type="file" id="rosterFileInput" accept=".csv,.xlsx,.xls" style="display:none;" onchange="uploadStudentRoster()" />
+          <button type="button" id="btnCrImportRoster" class="btn btn-light btn-sm" onclick="triggerRosterImportPicker()">📥 Import Roster (.csv/.xlsx)</button>
           <button id="btnCrAddStudent" class="btn btn-primary btn-sm" onclick="addStudentRow()">+ Add Student</button>
           <div style="display:inline-flex; align-items:center; gap:4px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:2px 6px;">
             <button type="button" id="btnCrDownloadSampleTemplate" class="btn btn-light btn-sm" style="border:none; background:transparent; padding:3px 6px; font-weight:700;" onclick="downloadSampleScoreTemplate('xlsx')" title="Download pre-populated sample score import template (.xlsx)">📥 Download Sample Score Import File (.xlsx)</button>
             <button type="button" id="btnCrDownloadSampleTemplateCsv" class="btn btn-light btn-xs" style="padding:2px 6px; font-size:0.72rem; font-weight:700;" onclick="downloadSampleScoreTemplate('csv')" title="Download sample score import template (.csv)">.csv</button>
           </div>
-          <div style="display:inline-flex; align-items:center; gap:6px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; padding:2px 8px;">
-            <input type="file" id="scoreImportFileInput" accept=".csv,.xlsx,.xls" style="font-size:0.76rem; max-width:190px;" />
-            <button type="button" id="btnCrImportScores" class="btn btn-primary btn-sm" style="background:#0284c7; border-color:#0369a1;" onclick="uploadImportedScores()">📤 Import Scores (.xlsx/.csv)</button>
-          </div>
+          <input type="file" id="scoreImportFileInput" accept=".csv,.xlsx,.xls" style="display:none;" onchange="uploadImportedScores()" />
+          <button type="button" id="btnCrImportScores" class="btn btn-primary btn-sm" style="background:#0284c7; border-color:#0369a1;" onclick="triggerScoreImportPicker()">📤 Import Scores (.xlsx/.csv)</button>
           <button class="btn btn-primary btn-sm" style="background:#0284c7; border-color:#0369a1;" onclick="exportCloReportPdf()">Export CLO Report (.pdf)</button>
           <button class="btn btn-success btn-sm" style="background:#15803d; border-color:#166534;" onclick="exportCloReportExcel()">Export CLO Report (.xlsx)</button>
           <button class="btn btn-success btn-sm" style="background:#15803d; color:#fff; border-color:#166534; font-weight:700;" onclick="exportExcelWorkbook()" title="Download Full Official USeP Class Record Excel">📗 Export Consolidated Class Record (.xlsx)</button>
@@ -9047,7 +9045,7 @@
           <button type="button" class="btn btn-sm btn-light" onclick="downloadSampleScoreTemplate('xlsx')" title="Download Sample Score Import File (.xlsx)">
             📥 Sample Score Template (.xlsx)
           </button>
-          <button type="button" class="btn btn-sm btn-light" onclick="document.getElementById('rosterFileInput').click()" ${isCrLocked ? 'disabled' : ''}>
+          <button type="button" class="btn btn-sm btn-light" onclick="triggerRosterImportPicker()" ${isCrLocked ? 'disabled' : ''}>
             📥 Import Roster
           </button>
           <button type="button" class="btn btn-sm btn-primary" onclick="addStudentRow()" ${isCrLocked ? 'disabled' : ''}>
@@ -13592,17 +13590,24 @@
     }
   }
 
+  function roundAfgHalfUp(afg) {
+    const num = Number(afg);
+    if (!Number.isFinite(num)) return 0;
+    return Math.round(Math.round(num * 1e6) / 1e6);
+  }
+
   function lookupUsepGrade(afg) {
-    if (afg < 50) return "UW";
-    if (afg < 75) return 5.00;
-    if (afg < 77) return 3.00;
-    if (afg < 80) return 2.75;
-    if (afg < 83) return 2.50;
-    if (afg < 86) return 2.25;
-    if (afg < 89) return 2.00;
-    if (afg < 92) return 1.75;
-    if (afg < 95) return 1.50;
-    if (afg < 98) return 1.25;
+    const rounded = roundAfgHalfUp(afg);
+    if (rounded < 50) return "UW";
+    if (rounded < 75) return 5.00;
+    if (rounded < 77) return 3.00;
+    if (rounded < 80) return 2.75;
+    if (rounded < 83) return 2.50;
+    if (rounded < 86) return 2.25;
+    if (rounded < 89) return 2.00;
+    if (rounded < 92) return 1.75;
+    if (rounded < 95) return 1.50;
+    if (rounded < 98) return 1.25;
     return 1.00;
   }
 
@@ -13854,6 +13859,10 @@
         <div>AFG</div>
         <div style="font-size:0.66rem;">(Final)</div>
       </th>
+      <th rowspan="${hdrRowSpan}" class="th-afg-rounded" style="background:#fde68a; text-align:center; vertical-align:middle; min-width:106px; font-weight:900; color:#78350f; border-left:1px solid #f59e0b; border-right:2px solid #d97706;">
+        <div>AFG (Final, Rounded)</div>
+        <div style="font-size:0.64rem; font-weight:700; color:#92400e;">Transmutation Basis</div>
+      </th>
     `;
 
     thRow1 += `
@@ -14035,17 +14044,24 @@
       });
 
       const afg = computeStudentFinalGrade(termGrades, studentCatGradesList, blueprint.metadata);
-      const finGrade = lookupUsepGrade(afg);
+      const afgRounded = roundAfgHalfUp(afg);
+      const finGrade = lookupUsepGrade(afgRounded);
       const passed = finGrade !== "UW" && finGrade <= 3.00;
+      st.afg = Number(afg.toFixed(2));
+      st.afg_rounded = afgRounded;
+      st.transmuted_grade = typeof finGrade === "number" ? finGrade.toFixed(2) : String(finGrade);
 
       rowCells += `
-        <td id="stAfg_${sIdx}" style="text-align:center; font-weight:800; background:#fffbeb; color:#854d0e; border-left:1px solid #fef08a; border-right:1px solid #fef08a;">
+        <td id="stAfg_${sIdx}" tabindex="-1" style="text-align:center; font-weight:800; background:#fffbeb; color:#854d0e; border-left:1px solid #fef08a; border-right:1px solid #fef08a;">
           ${afg.toFixed(2)}
+        </td>
+        <td id="stAfgRnd_${sIdx}" tabindex="-1" style="text-align:center; font-weight:900; background:#fef3c7; color:#78350f; border-left:1px solid #f59e0b; border-right:2px solid #d97706;">
+          ${afgRounded}
         </td>
       `;
 
       rowCells += `
-        <td id="stFin_${sIdx}" style="text-align:center; font-weight:900; background:${passed ? '#dcfce7' : '#fee2e2'}; color:${passed ? '#15803d' : '#b91c1c'};">
+        <td id="stFin_${sIdx}" tabindex="-1" style="text-align:center; font-weight:900; background:${passed ? '#dcfce7' : '#fee2e2'}; color:${passed ? '#15803d' : '#b91c1c'};">
           ${typeof finGrade === 'number' ? finGrade.toFixed(2) : finGrade}
         </td>
         <td style="text-align:center;">
@@ -14104,7 +14120,7 @@
       const fg = termGrades["Finals"] !== undefined ? termGrades["Finals"] : (termGrades["Midterm"] !== undefined ? termGrades["Midterm"] : 50.0);
 
       studentResults.push({
-        sIdx, mg, fg, afg, finGrade, passed,
+        sIdx, mg, fg, afg, afgRounded, afg_rounded: afgRounded, finGrade, transmuted_grade: st.transmuted_grade, passed,
         cloFinal: Object.fromEntries((blueprint.course_outcomes || []).map((co, i) => [co.co_id, studentCloFinalGrades[i]])),
         saClo: Object.fromEntries(saCloPairs.map((p, i) => [`${p.saCode}_${p.coId}`, studentSaCloGrades[i]]))
       });
@@ -14118,7 +14134,7 @@
         </div>
         <div style="display:flex; justify-content:center; gap:10px;">
           <button type="button" class="btn btn-sm btn-primary" onclick="addStudentRow()">+ Add Student Row</button>
-          <button type="button" class="btn btn-sm btn-light" onclick="document.getElementById('rosterFileInput').click()">📥 Import Roster File</button>
+          <button type="button" class="btn btn-sm btn-light" onclick="triggerRosterImportPicker()">📥 Import Roster File</button>
         </div>
       </td></tr>`;
 
@@ -15091,8 +15107,12 @@
     const pg = termGrades["Major Assessment"] !== undefined ? termGrades["Major Assessment"] : null;
 
     const afg = computeStudentFinalGrade(termGrades, studentCatGradesList, blueprint.metadata);
-    const finGrade = lookupUsepGrade(afg);
+    const afgRounded = roundAfgHalfUp(afg);
+    const finGrade = lookupUsepGrade(afgRounded);
     const passed = finGrade !== "UW" && finGrade <= 3.00;
+    st.afg = Number(afg.toFixed(2));
+    st.afg_rounded = afgRounded;
+    st.transmuted_grade = typeof finGrade === "number" ? finGrade.toFixed(2) : String(finGrade);
 
     // Directly update row DOM elements in-place without rebuilding entire table or stealing focus
     const elMg = document.getElementById(`stMg_${sIdx}`);
@@ -15103,6 +15123,8 @@
     if (elPg && pg !== null) elPg.textContent = pg.toFixed(2);
     const elAfg = document.getElementById(`stAfg_${sIdx}`);
     if (elAfg) elAfg.textContent = afg.toFixed(2);
+    const elAfgRnd = document.getElementById(`stAfgRnd_${sIdx}`);
+    if (elAfgRnd) elAfgRnd.textContent = String(afgRounded);
     const elFin = document.getElementById(`stFin_${sIdx}`);
     if (elFin) {
       elFin.textContent = typeof finGrade === 'number' ? finGrade.toFixed(2) : finGrade;
@@ -15150,7 +15172,7 @@
 
     if (gradebookCache && Array.isArray(gradebookCache.studentResults) && gradebookCache.studentResults[sIdx]) {
       gradebookCache.studentResults[sIdx] = {
-        sIdx, mg, fg, afg, finGrade, passed,
+        sIdx, mg, fg, afg, afgRounded, afg_rounded: afgRounded, finGrade, transmuted_grade: st.transmuted_grade, passed,
         cloFinal: cloFinalResult,
         saClo: saCloResult
       };
@@ -15234,6 +15256,18 @@
     queueAutoSave();
   }
 
+  function triggerRosterImportPicker() {
+    if (currentClassRecordWorkflow && currentClassRecordWorkflow.is_locked) {
+      if (typeof showLiveToast === "function") showLiveToast("Class record is locked during official sign-off.", "warning");
+      else alert("Class record is locked during official sign-off.");
+      return;
+    }
+    const inp = document.getElementById("rosterFileInput");
+    if (!inp) return;
+    inp.value = "";
+    inp.click();
+  }
+
   async function uploadStudentRoster() {
     if (currentClassRecordWorkflow && currentClassRecordWorkflow.is_locked) {
       alert("Class record is locked during official sign-off.");
@@ -15246,6 +15280,7 @@
     }
     if (!isSupportedRosterFile(inp.files[0])) {
       alert("Unsupported file format. Please select a .csv, .xlsx, or .xls file.");
+      try { inp.value = ""; } catch (_) {}
       return;
     }
     const fd = new FormData();
@@ -15284,6 +15319,8 @@
       queueAutoSave();
     } catch (err) {
       alert("Failed to upload student roster: " + err);
+    } finally {
+      try { inp.value = ""; } catch (_) {}
     }
   }
 
@@ -15357,6 +15394,23 @@
     `;
   }
 
+  function triggerScoreImportPicker() {
+    if (currentClassRecordWorkflow && currentClassRecordWorkflow.is_locked) {
+      if (typeof showLiveToast === "function") showLiveToast("Class record is locked during official sign-off.", "warning");
+      else alert("Class record is locked during official sign-off.");
+      return;
+    }
+    if (!currentCourseId) {
+      if (typeof showLiveToast === "function") showLiveToast("Please select or save a course first.", "warning");
+      else alert("Please select or save a course first.");
+      return;
+    }
+    const inp = document.getElementById("scoreImportFileInput");
+    if (!inp) return;
+    inp.value = "";
+    inp.click();
+  }
+
   async function uploadImportedScores() {
     if (currentClassRecordWorkflow && currentClassRecordWorkflow.is_locked) {
       if (typeof showLiveToast === "function") showLiveToast("Class record is locked during official sign-off.", "warning");
@@ -15378,6 +15432,7 @@
       const msg = `Unsupported file format for "${file.name}". Please upload a .csv, .xlsx, or .xls file.`;
       _renderScoreImportSummaryBanner("error", "Unsupported Score File Format", escapeHtml(msg));
       if (typeof showLiveToast === "function") showLiveToast(msg, "error");
+      try { inp.value = ""; } catch (_) {}
       return;
     }
 
@@ -15443,6 +15498,7 @@
       _renderScoreImportSummaryBanner("error", "Score Import Error", escapeHtml(errMsg));
       if (typeof showLiveToast === "function") showLiveToast(errMsg, "error");
     } finally {
+      try { inp.value = ""; } catch (_) {}
       if (btn) {
         btn.disabled = Boolean(currentClassRecordWorkflow && currentClassRecordWorkflow.is_locked);
         btn.innerHTML = origBtnText || "📤 Import Scores (.xlsx/.csv)";
@@ -16589,12 +16645,13 @@
         const mg = typeof r.mg === "number" ? r.mg.toFixed(2) : (r.mg || "—");
         const finalsGrade = typeof r.fg === "number" ? r.fg.toFixed(2) : (r.fg || "—");
         const afg = typeof r.afg === "number" ? r.afg.toFixed(2) : (r.afg || "—");
+        const afgRounded = typeof r.afgRounded === "number" ? r.afgRounded : (typeof r.afg === "number" ? roundAfgHalfUp(r.afg) : "—");
         prof.innerHTML = `
           <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; font-size:0.78rem;">
             <span class="badge badge-sa">ID ${escapeHtml(st ? st.student_id : "—")}</span>
             <span class="badge badge-fa">MG ${mg}</span>
             <span class="badge badge-fa">FG ${finalsGrade}</span>
-            <span class="badge badge-co">AFG ${afg} → ${fg}</span>
+            <span class="badge badge-co">AFG ${afg} → AFG (Final, Rounded) ${afgRounded} → ${fg}</span>
             <span class="badge ${r.passed ? "badge-pass" : "badge-fail"}">${r.passed ? "PASSED" : "FAILED"}</span>
           </div>
           ${groups.map((g, gi) => {
@@ -17647,7 +17704,7 @@
             el.style.cursor = "";
           }
         });
-        gradebookContent.querySelectorAll("button, select").forEach(el => {
+        gradebookContent.querySelectorAll("button, select, input[type='file']").forEach(el => {
           el.disabled = isCrLocked;
           if (isCrLocked) {
             el.title = "Locked: Class record is frozen.";
@@ -17656,6 +17713,10 @@
             el.removeAttribute("title");
             el.style.cursor = "";
           }
+        });
+        ["btnCrImportScores", "btnCrImportRoster", "scoreImportFileInput", "rosterFileInput"].forEach(id => {
+          const ctrl = document.getElementById(id);
+          if (ctrl) ctrl.disabled = isCrLocked;
         });
       }
 

@@ -1707,6 +1707,21 @@
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
 
+    function computeRoundedAfg(gradesObj) {
+      if (!gradesObj || typeof gradesObj !== "object") return null;
+      if (gradesObj.average_final_grade_rounded !== null && gradesObj.average_final_grade_rounded !== undefined) {
+        return Number(gradesObj.average_final_grade_rounded);
+      }
+      if (gradesObj.afg_rounded !== null && gradesObj.afg_rounded !== undefined) {
+        return Number(gradesObj.afg_rounded);
+      }
+      if (gradesObj.average_final_grade !== null && gradesObj.average_final_grade !== undefined) {
+        const num = Number(gradesObj.average_final_grade);
+        if (Number.isFinite(num)) return Math.round(Math.round(num * 1e6) / 1e6);
+      }
+      return null;
+    }
+
     function renderPerformanceDashboard(data) {
       const c = data.course || {};
       const g = data.grades || {};
@@ -1720,6 +1735,14 @@
       const clos = data.clo_attainment || [];
       const cats = data.categories || [];
       const allCourses = data.all_enrolled_courses || [];
+      const afgRounded = computeRoundedAfg(g);
+      const exactAfg = (g.average_final_grade !== null && g.average_final_grade !== undefined && Number.isFinite(Number(g.average_final_grade)))
+        ? Number(g.average_final_grade)
+        : null;
+      const classAvgAfgRounded = computeRoundedAfg({
+        average_final_grade_rounded: stats.class_avg_afg_rounded,
+        average_final_grade: stats.class_avg_afg
+      });
 
       document.getElementById("perfModalTitle").textContent = `${c.course_code || 'Course'} - Academic Performance Dashboard`;
       document.getElementById("perfModalSubtitle").textContent = `${c.course_title || ''} • Instructor: ${c.faculty_name || 'Faculty'}`;
@@ -1838,18 +1861,23 @@
             <!-- AFG Comparison Card -->
             <div ${lockActionAttrs} style="background:var(--usep-surface, #ffffff); border:1px solid ${finalUnlocked ? 'var(--usep-teal-border)' : 'var(--usep-warning-bright)'}; border-radius:var(--usep-radius-md); padding:13px; ${!finalUnlocked && !surveyCompleted ? 'cursor:pointer;' : ''}">
               <div style="display:flex; justify-content:space-between; align-items:center;">
-                <div style="font-size:0.71rem; color:var(--usep-muted, #64748b); font-weight:700;">AVERAGE FINAL GRADE (AFG)</div>
+                <div style="font-size:0.71rem; color:var(--usep-muted, #64748b); font-weight:700;">AFG (FINAL, ROUNDED)</div>
                 ${finalUnlocked ? formatVarianceBadge(comp.afg_diff, '%') : '<span style="font-size:0.72rem; color:var(--usep-warning-dark); font-weight:700;">🔒 Locked</span>'}
               </div>
-              <div style="display:flex; align-items:baseline; gap:6px; margin-top:5px;">
-                ${finalUnlocked && g.average_final_grade !== null && g.average_final_grade !== undefined
-                  ? `<span class="usep-tabular-nums" style="font-size:1.45rem; font-weight:800; color:var(--usep-teal);">${Number(g.average_final_grade).toFixed(1)}%</span>
-                     <span class="usep-tabular-nums" style="font-size:0.85rem; font-weight:700; color:var(--usep-muted, #64748b);">(${escapeHtml(g.transmuted_grade || '—')})</span>`
+              <div style="margin-top:5px;">
+                ${finalUnlocked && afgRounded !== null
+                  ? `<div style="display:flex; align-items:baseline; gap:6px;">
+                       <span class="usep-tabular-nums" style="font-size:1.45rem; font-weight:800; color:var(--usep-teal);">${afgRounded}%</span>
+                       <span class="usep-tabular-nums" style="font-size:0.85rem; font-weight:700; color:var(--usep-muted, #64748b);">(${escapeHtml(g.transmuted_grade || '—')})</span>
+                     </div>
+                     <div class="usep-tabular-nums" style="font-size:0.72rem; color:var(--usep-muted, #64748b); margin-top:2px;">
+                       Exact AFG: ${exactAfg !== null ? exactAfg.toFixed(1) : afgRounded.toFixed(1)}%
+                     </div>`
                   : `<span style="font-size:0.86rem; font-weight:800; color:var(--usep-warning-dark); line-height:1.35;">${surveyCompleted ? '🔒 Pending Final Grades' : '🔒 Complete Course Exit Survey to View Final Grade'}</span>`}
               </div>
               <div style="font-size:0.74rem; color:var(--usep-muted, #64748b); margin-top:8px; padding-top:6px; border-top:1px dashed var(--usep-border-subtle); display:flex; justify-content:space-between;">
                 <span>Class Average:</span>
-                <strong class="usep-tabular-nums" style="color:var(--usep-text, #1e293b);">${stats.class_avg_afg !== undefined ? Number(stats.class_avg_afg).toFixed(1) : '—'}% (${escapeHtml(stats.class_avg_transmuted || '—')})</strong>
+                <strong class="usep-tabular-nums" style="color:var(--usep-text, #1e293b);">${classAvgAfgRounded !== null ? classAvgAfgRounded : '—'}% (${escapeHtml(stats.class_avg_transmuted || '—')})</strong>
               </div>
             </div>
 
@@ -1907,9 +1935,10 @@
             <div class="usep-tabular-nums" style="font-size:1.35rem; font-weight:800; color:var(--usep-teal); margin-top:3px;">${g.finals_grade !== null && g.finals_grade !== undefined ? Number(g.finals_grade).toFixed(1) + '%' : '—'}</div>
           </div>
           <div class="usep-card" ${lockActionAttrs} style="padding:12px; text-align:center; border-top:3px solid var(--usep-maroon); ${!finalUnlocked && !surveyCompleted ? 'cursor:pointer;' : ''}">
-            <div style="font-size:0.70rem; color:var(--usep-muted, #64748b); font-weight:700;">AVERAGE FINAL (AFG)</div>
-            ${finalUnlocked && g.average_final_grade !== null && g.average_final_grade !== undefined
-              ? `<div class="usep-tabular-nums" style="font-size:1.35rem; font-weight:800; color:var(--usep-text, #1e293b); margin-top:3px;">${Number(g.average_final_grade).toFixed(1)}%</div>`
+            <div style="font-size:0.70rem; color:var(--usep-muted, #64748b); font-weight:700;">AFG (FINAL, ROUNDED)</div>
+            ${finalUnlocked && afgRounded !== null
+              ? `<div class="usep-tabular-nums" style="font-size:1.35rem; font-weight:800; color:var(--usep-text, #1e293b); margin-top:3px;">${afgRounded}%</div>
+                 <div class="usep-tabular-nums" style="font-size:0.68rem; font-weight:600; color:var(--usep-muted, #64748b); margin-top:2px;">Exact AFG: ${exactAfg !== null ? exactAfg.toFixed(1) : afgRounded.toFixed(1)}%</div>`
               : `<div style="font-size:1.15rem; font-weight:800; color:var(--usep-warning-dark, #92400e); margin-top:3px;">🔒</div><div style="font-size:0.66rem; font-weight:700; color:var(--usep-warning-dark, #92400e); margin-top:2px; line-height:1.25;">${surveyCompleted ? 'Pending Final' : 'Complete Course Exit Survey to View Final Grade'}</div>`}
           </div>
           <div class="usep-card" ${lockActionAttrs} style="padding:12px; text-align:center; border-top:3px solid var(--usep-gold-bright); ${!finalUnlocked && !surveyCompleted ? 'cursor:pointer;' : ''}">

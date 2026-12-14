@@ -23,7 +23,16 @@ import time_utils
 
 logger = logging.getLogger(__name__)
 
-from models import CourseOutcome, CourseMetadata, SyllabusBlueprint, get_default_cqi_indicators
+from models import (
+    CourseOutcome,
+    CourseMetadata,
+    SyllabusBlueprint,
+    build_transmutation_table,
+    compute_student_afg_fields,
+    get_default_cqi_indicators,
+    round_afg_half_up,
+    transmute_from_afg,
+)
 from sample_syllabus import get_default_blueprint, get_blank_blueprint, build_learning_plan_from_topics
 from catalog_data import get_full_catalog
 
@@ -1342,6 +1351,39 @@ def _find_course_raw(course_id: str) -> Optional[Dict[str, Any]]:
     return _hydrate_clo_report_workflow(chosen)
 
 
+def _sync_student_afg_fields(doc: Dict[str, Any]) -> None:
+    """
+    Computes and persists `afg`, `afg_rounded`, and `transmuted_grade` on each student dict
+    in `blueprint["students"]` using exact half-up rounding and USeP transmutation.
+    """
+    if not isinstance(doc, dict):
+        return
+    bp = doc.get("blueprint")
+    if not isinstance(bp, dict):
+        return
+    students = bp.get("students")
+    if not isinstance(students, list) or not students:
+        return
+
+    meta = bp.get("metadata") or {}
+    categories = bp.get("categories") or []
+    passing_pct = float(meta.get("passing_percentage") or 75.0)
+    ttable = build_transmutation_table(passing_pct)
+
+    for st in students:
+        if not isinstance(st, dict):
+            continue
+        computed = compute_student_afg_fields(st, categories, meta, ttable=ttable)
+        afg_exact = computed["afg_exact"]
+        afg_rounded = round_afg_half_up(afg_exact)
+        _, transmuted_grade, _ = transmute_from_afg(
+            afg_exact, ttable=ttable, passing_pct=passing_pct
+        )
+        st["afg"] = computed["afg"]
+        st["afg_rounded"] = afg_rounded
+        st["transmuted_grade"] = transmuted_grade
+
+
 def save_course(username: str, course_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     """
     Saves or updates course blueprint, authors, and summary metadata.
@@ -1411,7 +1453,8 @@ def save_course(username: str, course_id: str, payload: Dict[str, Any]) -> Dict[
 
     # Enforce class record grade locks (freeze student scores when under sign-off or finalized)
     cr_wf = existing.get("class_record_workflow") or payload.get("class_record_workflow") or class_record_workflow.default_class_record_workflow(username)
-    if existing and class_record_workflow.is_class_record_locked({"class_record_workflow": cr_wf}):
+    is_cr_locked = bool(existing and class_record_workflow.is_class_record_locked({"class_record_workflow": cr_wf}))
+    if is_cr_locked:
         old_bp = existing.get("blueprint") or {}
         if "students" in old_bp:
             bp_dict["students"] = old_bp["students"]
@@ -1576,6 +1619,8 @@ def save_course(username: str, course_id: str, payload: Dict[str, Any]) -> Dict[
     # Synchronize activities to categories if categories empty
     sync_blueprint_assessments_from_activities(bp_dict)
     auto_generate_class_record(doc)
+    if bp_dict.get("students") and not is_cr_locked:
+        _sync_student_afg_fields(doc)
     if not clo_report_workflow.is_clo_report_locked(doc):
         try:
             if existing:
@@ -1913,6 +1958,8 @@ def patch_course_delta(
         bp["class_record_initialized"] = True
 
     auto_generate_class_record(doc)
+    if (score_updates or student_patches) and not is_cr_locked:
+        _sync_student_afg_fields(doc)
     if (score_updates or student_patches) and not is_clo_locked:
         try:
             clo_narrative_engine.refresh_clo_narratives_on_score_change(doc)

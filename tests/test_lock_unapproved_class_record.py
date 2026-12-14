@@ -91,7 +91,12 @@ class TestLockUnapprovedClassRecord(unittest.TestCase):
         self.assertEqual(saved["course_title"], "Advanced Power Systems (Updated Title Allowed in Draft)")
         # In Task 1, categories and students are saved and propagated immediately in draft:
         self.assertEqual(saved["blueprint"].get("categories"), draft_categories)
-        self.assertEqual(saved["blueprint"].get("students"), draft_students)
+        saved_students = saved["blueprint"].get("students") or []
+        self.assertEqual(len(saved_students), len(draft_students))
+        for k, v in draft_students[0].items():
+            self.assertEqual(saved_students[0].get(k), v)
+        self.assertIn("afg_rounded", saved_students[0])
+        self.assertIn("transmuted_grade", saved_students[0])
 
         # 3. Attempting to submit class record while syllabus is unapproved must fail
         with self.assertRaises(class_record_workflow.ClassRecordWorkflowError) as cm:
@@ -127,7 +132,12 @@ class TestLockUnapprovedClassRecord(unittest.TestCase):
         }
         saved_after_approval = courses_store.save_course("faculty_tester", cid, payload_approved)
         self.assertEqual(saved_after_approval["blueprint"]["categories"], new_valid_categories)
-        self.assertEqual(saved_after_approval["blueprint"]["students"], new_valid_students)
+        saved_app_students = saved_after_approval["blueprint"].get("students") or []
+        self.assertEqual(len(saved_app_students), len(new_valid_students))
+        for k, v in new_valid_students[0].items():
+            self.assertEqual(saved_app_students[0].get(k), v)
+        self.assertIn("afg_rounded", saved_app_students[0])
+        self.assertIn("transmuted_grade", saved_app_students[0])
 
         # Clean up test course
         courses_store.delete_course("faculty_tester", cid)

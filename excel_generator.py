@@ -546,16 +546,19 @@ def generate_class_record_workbook(blueprint) -> bytes:
 
         curr_col += 1
 
-    # Semestral Consolidation Columns: AVERAGE FINAL GRADE (AFG), GRADES (FINAL), REMARKS
+    # Semestral Consolidation Columns: AVERAGE FINAL GRADE (AFG), AFG (Final, Rounded), GRADES (FINAL), REMARKS
     afg_col = curr_col
-    fin_col = curr_col + 1
-    rem_col = curr_col + 2
+    afg_rnd_col = curr_col + 1
+    fin_col = curr_col + 2
+    rem_col = curr_col + 3
     afg_let = get_column_letter(afg_col)
+    afg_rnd_let = get_column_letter(afg_rnd_col)
     fin_let = get_column_letter(fin_col)
     rem_let = get_column_letter(rem_col)
 
     for col_i, lbl8, lbl13, width in [
         (afg_col, "AVERAGE FINAL GRADE", "AFG", 13.5),
+        (afg_rnd_col, "AFG (Final, Rounded)", "AFG (Rounded)", 14.5),
         (fin_col, "GRADES", "FINAL", 11.0),
         (rem_col, "REMARKS", "", 12.5),
     ]:
@@ -572,7 +575,7 @@ def generate_class_record_workbook(blueprint) -> bytes:
             c13.border = b_grid
         ws.column_dimensions[get_column_letter(col_i)].width = width
 
-    curr_col += 3
+    curr_col += 4
 
     # =========================================================================
     # PORTION 1: DEDICATED CLO GRADE SECTION (Right of REMARKS, matching AE..AI)
@@ -769,11 +772,21 @@ def generate_class_record_workbook(blueprint) -> bytes:
         c_afg.border = b_grid
         c_afg.number_format = "0.00"
 
-        # GRADES = VLOOKUP(AFG, $AK$7:$AL$17, 2, TRUE)
+        c_afg_rnd = ws.cell(
+            row=r_num,
+            column=afg_rnd_col,
+            value=f"=ROUND({afg_let}{r_num},0)",
+        )
+        c_afg_rnd.font = f_bold
+        c_afg_rnd.alignment = al_center
+        c_afg_rnd.border = b_grid
+        c_afg_rnd.number_format = "0"
+
+        # GRADES = VLOOKUP(AFG_Rounded, $AK$7:$AL$17, 2, TRUE)
         c_fin = ws.cell(
             row=r_num,
             column=fin_col,
-            value=f"=VLOOKUP({afg_let}{r_num},${lk_min_let}$7:${lk_grd_let}$17,2,TRUE)",
+            value=f"=VLOOKUP({afg_rnd_let}{r_num},${lk_min_let}$7:${lk_grd_let}$17,2,TRUE)",
         )
         c_fin.font = f_bold
         c_fin.alignment = al_center
