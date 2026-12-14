@@ -42,6 +42,7 @@ from models import (
     StudentRecord,
     build_transmutation_table,
     compute_afg_from_components,
+    normalize_student_special_status,
     round_afg_half_up,
     transmute_from_afg,
 )
@@ -161,6 +162,16 @@ def faculty_tools_required(fn):
             return jsonify({"error": "Staff accounts have oversight access only and cannot create or edit course syllabi."}), 403
         return fn(*args, **kwargs)
     return wrapper
+
+
+@app.before_request
+def _block_student_grade_outcomes_dashboard():
+    if request.path == "/api/dashboard/grade-outcomes":
+        user = current_user()
+        if user and str(user.get("role") or "").strip().lower() == "student":
+            if not auth.is_session_idle_expired():
+                return jsonify({"error": "Forbidden: Grade outcome dashboards are for Faculty and Academic Leadership."}), 403
+    return None
 
 
 # Login screen, faculty accounts (admin-managed) and a global login guard for every page/API
@@ -5965,6 +5976,29 @@ def api_dashboard_iga_cdio():
         return jsonify({"error": f"Unable to load IGA & CDIO dashboard: {exc}"}), 500
 
 
+@app.route("/api/dashboard/grade-outcomes", methods=["GET"])
+def api_dashboard_grade_outcomes():
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+    if str(user.get("role") or "").strip().lower() == "student":
+        return jsonify({"error": "Forbidden: Grade outcome dashboards are for Faculty and Academic Leadership."}), 403
+
+    try:
+        import grade_analytics_engine
+        program_filter = request.args.get("program", "ALL")
+        course_filter = request.args.get("course_id", "ALL")
+        payload = grade_analytics_engine.build_grade_outcomes_dashboard(
+            user=user,
+            program_filter=program_filter,
+            course_filter=course_filter,
+        )
+        return jsonify(payload)
+    except Exception as exc:
+        app.logger.exception("Grade outcomes dashboard failed: %s", exc)
+        return jsonify({"error": f"Unable to load grade outcomes dashboard: {exc}"}), 500
+
+
 # =========================================================================
 # COURSE SYLLABUS CREATOR (STEP 1) - PER-SECTION OCR / IMAGE EXTRACTION API
 # =========================================================================
@@ -6578,6 +6612,17 @@ def _calculate_single_student_performance(st, categories, clos, meta, ttable, pa
     fg = round(fg_exact, 2)
     afg = round(afg_exact, 2)
     afg_rounded, final_gp, passed = transmute_from_afg(afg_exact, ttable=ttable, passing_pct=passing_pct)
+    special_status = normalize_student_special_status(st)
+    if special_status == "INC":
+        final_gp = "INC"
+        passed = False
+        perf_status = "INCOMPLETE"
+    elif special_status == "DRP":
+        final_gp = "DRP"
+        passed = False
+        perf_status = "DROPPED"
+    else:
+        perf_status = "PASSED" if passed else "FAILED"
 
     clo_summary = []
     clo_grades_map = {}
@@ -6661,6 +6706,8 @@ def _calculate_single_student_performance(st, categories, clos, meta, ttable, pa
         "average_final_grade_rounded": afg_rounded,
         "afg_rounded": afg_rounded,
         "transmuted_grade": final_gp,
+        "grade_status": special_status,
+        "status": perf_status,
         "passed": passed,
         "clo_summary": clo_summary,
         "clo_grades": clo_grades_map,
@@ -6997,7 +7044,15 @@ def api_student_course_performance(course_id):
         "transmuted_grade": matched_perf["transmuted_grade"] if final_grade_unlocked else None,
         "passed": matched_perf["passed"] if final_grade_unlocked else None,
         "status_label": (
-            ("PASSED" if matched_perf["passed"] else "IN PROGRESS / DEFICIENT")
+            (
+                "INCOMPLETE"
+                if matched_perf.get("grade_status") == "INC"
+                else (
+                    "DROPPED"
+                    if matched_perf.get("grade_status") == "DRP"
+                    else ("PASSED" if matched_perf["passed"] else "IN PROGRESS / DEFICIENT")
+                )
+            )
             if final_grade_unlocked
             else "LOCKED_SURVEY_REQUIRED"
         ),

@@ -30,22 +30,17 @@
     <div class="auth-field">
       <label for="student_id">Student ID Number</label>
       <input type="text" id="student_id" name="student_id" value="{{ student_id or '' }}"
-             placeholder="e.g. 2024-00101 or 2023-00001" required autofocus autocomplete="username" />
-      <span class="auth-helper" style="display:block;">
-        Format: YYYY-XXXXX (e.g. <em>2025-01881</em>, <em>2023-00011</em>, <em>2022-00613</em>) or registered institutional email.
-      </span>
+             placeholder="YYYY-NNNNN" required autofocus autocomplete="username" />
+      <span class="auth-helper" style="display:block;">Format: <code>YYYY-NNNNN</code> (e.g., 2026-00123)</span>
     </div>
 
     <div class="auth-field">
-      <label for="secret">Last Name or Password</label>
+      <label for="secret">Password</label>
       <div class="pw-wrap">
         <input type="password" id="secret" name="secret"
-               placeholder="Enter your registered Last Name or Password" autocomplete="current-password" />
+               placeholder="Enter password" required autocomplete="current-password" />
         <button type="button" class="pw-toggle">SHOW</button>
       </div>
-      <span class="auth-helper" style="display:block;">
-        Enter your registered Last Name (e.g. <em>Abear</em>), default password, or re-enter your Student ID.
-      </span>
     </div>
 
     <button type="submit" class="btn btn-primary btn-block">Sign In to Student Portal</button>

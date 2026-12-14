@@ -1374,14 +1374,12 @@ def _sync_student_afg_fields(doc: Dict[str, Any]) -> None:
         if not isinstance(st, dict):
             continue
         computed = compute_student_afg_fields(st, categories, meta, ttable=ttable)
-        afg_exact = computed["afg_exact"]
-        afg_rounded = round_afg_half_up(afg_exact)
-        _, transmuted_grade, _ = transmute_from_afg(
-            afg_exact, ttable=ttable, passing_pct=passing_pct
-        )
         st["afg"] = computed["afg"]
-        st["afg_rounded"] = afg_rounded
-        st["transmuted_grade"] = transmuted_grade
+        st["afg_rounded"] = computed["afg_rounded"]
+        st["transmuted_grade"] = computed["transmuted_grade"]
+        special_gs = computed.get("grade_status") or ""
+        if special_gs in ("INC", "DRP"):
+            st["grade_status"] = special_gs
 
 
 def save_course(username: str, course_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -1847,26 +1845,35 @@ def patch_course_delta(
                     return st
         return None
 
+    def _apply_student_patch_dict(target_st: Dict[str, Any], sp: Dict[str, Any]) -> None:
+        for sk, sv in sp.items():
+            if sk in ("student_index",):
+                continue
+            if sk in ("scores", "clo_scores") and isinstance(sv, dict):
+                target_st.setdefault(sk, {}).update(copy.deepcopy(sv))
+            elif sk == "assessment_acknowledgments" and isinstance(sv, dict):
+                cur_acks = target_st.setdefault("assessment_acknowledgments", {})
+                for ak_id, ak_val in sv.items():
+                    if ak_id not in cur_acks or not cur_acks[ak_id].get("acknowledged"):
+                        cur_acks[ak_id] = copy.deepcopy(ak_val)
+            elif sk == "grade_status":
+                raw_gs = str(sv or "").strip()
+                target_st["grade_status"] = raw_gs
+                if not raw_gs:
+                    cur_tg = str(target_st.get("transmuted_grade") or "").strip().upper()
+                    if cur_tg in ("INC", "INCOMPLETE", "DRP", "DROP", "DROPPED"):
+                        target_st.pop("transmuted_grade", None)
+            else:
+                target_st[sk] = copy.deepcopy(sv)
+
     # 3. Apply students_patch / student_patches
     if isinstance(student_patches, list):
         for sp in student_patches:
             if not isinstance(sp, dict):
                 continue
             target_st = _find_student_row(sp.get("student_index"), sp.get("student_id"))
-            if target_st is None:
-                continue
-            for sk, sv in sp.items():
-                if sk in ("student_index",):
-                    continue
-                if sk in ("scores", "clo_scores") and isinstance(sv, dict):
-                    target_st.setdefault(sk, {}).update(copy.deepcopy(sv))
-                elif sk == "assessment_acknowledgments" and isinstance(sv, dict):
-                    cur_acks = target_st.setdefault("assessment_acknowledgments", {})
-                    for ak_id, ak_val in sv.items():
-                        if ak_id not in cur_acks or not cur_acks[ak_id].get("acknowledged"):
-                            cur_acks[ak_id] = copy.deepcopy(ak_val)
-                else:
-                    target_st[sk] = copy.deepcopy(sv)
+            if target_st is not None:
+                _apply_student_patch_dict(target_st, sp)
     elif isinstance(student_patches, dict):
         for s_key, sp in student_patches.items():
             if not isinstance(sp, dict):
@@ -1874,20 +1881,8 @@ def patch_course_delta(
             idx_guess = s_key if str(s_key).isdigit() else sp.get("student_index")
             sid_guess = sp.get("student_id") or (None if str(s_key).isdigit() else s_key)
             target_st = _find_student_row(idx_guess, sid_guess)
-            if target_st is None:
-                continue
-            for sk, sv in sp.items():
-                if sk in ("student_index",):
-                    continue
-                if sk in ("scores", "clo_scores") and isinstance(sv, dict):
-                    target_st.setdefault(sk, {}).update(copy.deepcopy(sv))
-                elif sk == "assessment_acknowledgments" and isinstance(sv, dict):
-                    cur_acks = target_st.setdefault("assessment_acknowledgments", {})
-                    for ak_id, ak_val in sv.items():
-                        if ak_id not in cur_acks or not cur_acks[ak_id].get("acknowledged"):
-                            cur_acks[ak_id] = copy.deepcopy(ak_val)
-                else:
-                    target_st[sk] = copy.deepcopy(sv)
+            if target_st is not None:
+                _apply_student_patch_dict(target_st, sp)
 
     # 4. Apply surgical score_updates
     item_meta_map: Dict[str, Dict[str, Any]] = {}
@@ -1958,7 +1953,10 @@ def patch_course_delta(
         bp["class_record_initialized"] = True
 
     auto_generate_class_record(doc)
-    if (score_updates or student_patches) and not is_cr_locked:
+    bp_updated_grades = isinstance(bp_patch, dict) and any(
+        k in bp_patch for k in ("students", "categories", "metadata")
+    )
+    if (score_updates or student_patches or bp_updated_grades) and not is_cr_locked:
         _sync_student_afg_fields(doc)
     if (score_updates or student_patches) and not is_clo_locked:
         try:

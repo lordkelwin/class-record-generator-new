@@ -1,0 +1,838 @@
+/**
+ * USeP College of Engineering — Grade Outcomes KPI & Transmuted Distribution Charts
+ * Self-contained HTML KPI cards + interactive SVG bar chart (no external CDN).
+ * Adapts automatically to Light Mode and Night Mode ([data-theme="dark"]).
+ */
+(function (root, factory) {
+  const api = factory(root);
+  if (typeof window !== "undefined") {
+    window.GradeOutcomesUI = api;
+  }
+  if (root && typeof root === "object") {
+    root.GradeOutcomesUI = api;
+  }
+  if (typeof module === "object" && module.exports) {
+    module.exports = api;
+  }
+})(typeof window !== "undefined" ? window : globalThis, function (root) {
+  "use strict";
+
+  const BRACKETS = [
+    "1.00", "1.25", "1.50", "1.75", "2.00",
+    "2.25", "2.50", "2.75", "3.00", "5.00",
+    "INC", "DRP"
+  ];
+
+  const PASSED_BRACKETS = new Set([
+    "1.00", "1.25", "1.50", "1.75", "2.00",
+    "2.25", "2.50", "2.75", "3.00"
+  ]);
+
+  const dashboardState = {
+    program: "",
+    courseId: "",
+    inFlightKey: null,
+    lastData: null
+  };
+
+  const renderedTargets = [];
+  let themeObserverAttached = false;
+  let stylesInjected = false;
+  let uidCounter = 0;
+
+  function getDoc() {
+    if (typeof document !== "undefined" && document) return document;
+    if (root && root.document) return root.document;
+    return null;
+  }
+
+  function escHtml(value) {
+    if (value === null || value === undefined) return "";
+    return String(value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function roundAfgHalfUp(afg) {
+    const num = Number(afg);
+    if (!Number.isFinite(num)) return 0;
+    return Math.round(Math.round(num * 1e6) / 1e6);
+  }
+
+  function lookupUsepGrade(afg) {
+    const rounded = roundAfgHalfUp(afg);
+    if (rounded < 50) return "UW";
+    if (rounded < 75) return 5.00;
+    if (rounded < 77) return 3.00;
+    if (rounded < 80) return 2.75;
+    if (rounded < 83) return 2.50;
+    if (rounded < 86) return 2.25;
+    if (rounded < 89) return 2.00;
+    if (rounded < 92) return 1.75;
+    if (rounded < 95) return 1.50;
+    if (rounded < 98) return 1.25;
+    return 1.00;
+  }
+
+  function _matchSpecialToken(raw) {
+    if (raw === null || raw === undefined) return "";
+    const s = String(raw).trim().toUpperCase();
+    if (!s) return "";
+    if (s === "AUTO") return "AUTO";
+    if (s === "INC" || s === "INCOMPLETE") return "INC";
+    if (s === "DRP" || s === "DROPPED" || s === "DROP") return "DRP";
+    return "";
+  }
+
+  function normalizeSpecialStatus(st) {
+    if (!st || typeof st !== "object") return "";
+    const fields = [st.grade_status, st.status, st.remarks, st.remark, st.transmuted_grade];
+    for (let i = 0; i < fields.length; i++) {
+      const matched = _matchSpecialToken(fields[i]);
+      if (matched === "AUTO") return "";
+      if (matched === "INC" || matched === "DRP") return matched;
+    }
+    return "";
+  }
+
+  function bracketGroup(bracket) {
+    if (bracket === "INC") return "incomplete";
+    if (bracket === "DRP") return "dropped";
+    if (bracket === "5.00") return "failed";
+    return "passed";
+  }
+
+  function _normalizeNumericBracket(gradeVal) {
+    if (gradeVal === null || gradeVal === undefined || gradeVal === "") return "5.00";
+    if (typeof gradeVal === "string") {
+      const upper = gradeVal.trim().toUpperCase();
+      if (upper === "INC" || upper === "INCOMPLETE") return "INC";
+      if (upper === "DRP" || upper === "DROPPED" || upper === "DROP") return "DRP";
+      if (upper === "UW") return "5.00";
+    }
+    const n = Number(gradeVal);
+    if (!Number.isFinite(n)) return "5.00";
+    if (n > 3.00) return "5.00";
+    const fmt = n.toFixed(2);
+    if (PASSED_BRACKETS.has(fmt)) return fmt;
+    // Snap to nearest USeP passing bracket if a non-standard decimal was stored
+    const passingNums = [1.00, 1.25, 1.50, 1.75, 2.00, 2.25, 2.50, 2.75, 3.00];
+    let best = "3.00";
+    let bestDiff = Infinity;
+    for (let i = 0; i < passingNums.length; i++) {
+      const diff = Math.abs(n - passingNums[i]);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        best = passingNums[i].toFixed(2);
+      }
+    }
+    return best;
+  }
+
+  function _roundPct(count, total) {
+    if (!total || total <= 0) return 0;
+    return Math.round((count / total) * 1000) / 10;
+  }
+
+  function computeFromClassRecord(blueprint, studentResults) {
+    const students = (blueprint && Array.isArray(blueprint.students)) ? blueprint.students : [];
+    const results = Array.isArray(studentResults) ? studentResults : [];
+    const total = students.length || results.length;
+
+    const counts = {};
+    BRACKETS.forEach(function (b) { counts[b] = 0; });
+
+    let passedCount = 0;
+    let failedCount = 0;
+    let droppedCount = 0;
+    let incompleteCount = 0;
+
+    for (let i = 0; i < total; i++) {
+      const st = students[i] || {};
+      const sr = results[i] || null;
+
+      let special = normalizeSpecialStatus(st);
+      if (!special && sr) {
+        special = normalizeSpecialStatus(sr);
+      }
+
+      if (special === "INC") {
+        incompleteCount++;
+        counts["INC"]++;
+        continue;
+      }
+      if (special === "DRP") {
+        droppedCount++;
+        counts["DRP"]++;
+        continue;
+      }
+
+      let transmuted = null;
+      if (sr && sr.afg !== undefined && sr.afg !== null && Number.isFinite(Number(sr.afg))) {
+        transmuted = lookupUsepGrade(roundAfgHalfUp(sr.afg));
+      } else if (sr && sr.afg_rounded !== undefined && sr.afg_rounded !== null && Number.isFinite(Number(sr.afg_rounded))) {
+        transmuted = lookupUsepGrade(sr.afg_rounded);
+      } else if (sr && sr.afgRounded !== undefined && sr.afgRounded !== null && Number.isFinite(Number(sr.afgRounded))) {
+        transmuted = lookupUsepGrade(sr.afgRounded);
+      } else if (sr && sr.finGrade !== undefined && sr.finGrade !== null && sr.finGrade !== "") {
+        transmuted = sr.finGrade;
+      } else if (sr && sr.transmuted_grade !== undefined && sr.transmuted_grade !== null && sr.transmuted_grade !== "") {
+        transmuted = sr.transmuted_grade;
+      } else if (st.afg !== undefined && st.afg !== null && st.afg !== "" && Number.isFinite(Number(st.afg))) {
+        transmuted = lookupUsepGrade(roundAfgHalfUp(st.afg));
+      } else if (st.afg_rounded !== undefined && st.afg_rounded !== null && st.afg_rounded !== "" && Number.isFinite(Number(st.afg_rounded))) {
+        transmuted = lookupUsepGrade(st.afg_rounded);
+      } else if (st.transmuted_grade !== undefined && st.transmuted_grade !== null && st.transmuted_grade !== "") {
+        transmuted = st.transmuted_grade;
+      } else {
+        transmuted = 5.00;
+      }
+
+      const bracket = _normalizeNumericBracket(transmuted);
+      if (bracket === "INC") {
+        incompleteCount++;
+        counts["INC"]++;
+      } else if (bracket === "DRP") {
+        droppedCount++;
+        counts["DRP"]++;
+      } else if (PASSED_BRACKETS.has(bracket)) {
+        passedCount++;
+        counts[bracket]++;
+      } else {
+        failedCount++;
+        counts["5.00"]++;
+      }
+    }
+
+    const distribution = BRACKETS.map(function (b) {
+      return {
+        bracket: b,
+        count: counts[b],
+        pct: _roundPct(counts[b], total),
+        group: bracketGroup(b)
+      };
+    });
+
+    return {
+      total_students: total,
+      passed: { count: passedCount, pct: _roundPct(passedCount, total) },
+      failed: { count: failedCount, pct: _roundPct(failedCount, total) },
+      dropped: { count: droppedCount, pct: _roundPct(droppedCount, total) },
+      incomplete: { count: incompleteCount, pct: _roundPct(incompleteCount, total) },
+      distribution: distribution
+    };
+  }
+
+  function isDarkTheme(opts) {
+    if (opts && typeof opts.theme === "string") {
+      return opts.theme.trim().toLowerCase() === "dark";
+    }
+    const doc = getDoc();
+    if (!doc || !doc.documentElement) return false;
+    const html = doc.documentElement;
+    const attr = (typeof html.getAttribute === "function" ? html.getAttribute("data-theme") : "") ||
+      (html.dataset && html.dataset.theme) || "";
+    return String(attr).trim().toLowerCase() === "dark";
+  }
+
+  function getThemePalette(dark) {
+    if (dark) {
+      return {
+        mode: "dark",
+        text: "#f8fafc",
+        textSecondary: "#cbd5e1",
+        muted: "#94a3b8",
+        surface: "#1e293b",
+        surfaceSubtle: "#162032",
+        border: "#334155",
+        gridline: "rgba(148, 163, 184, 0.16)",
+        axisLine: "#475569",
+        zeroBar: "rgba(148, 163, 184, 0.14)",
+        hoverBg: "rgba(148, 163, 184, 0.10)",
+        countLabel: "#e2e8f0",
+        countZero: "#64748b",
+        groups: {
+          passed: { top: "#34d399", bottom: "#0d9488", stroke: "#6ee7b7", text: "#6ee7b7" },
+          failed: { top: "#fb7185", bottom: "#e11d48", stroke: "#fda4af", text: "#fda4af" },
+          incomplete: { top: "#fbbf24", bottom: "#d97706", stroke: "#fde68a", text: "#fde68a" },
+          dropped: { top: "#94a3b8", bottom: "#475569", stroke: "#cbd5e1", text: "#cbd5e1" }
+        }
+      };
+    }
+    return {
+      mode: "light",
+      text: "#0f172a",
+      textSecondary: "#334155",
+      muted: "#64748b",
+      surface: "#ffffff",
+      surfaceSubtle: "#f8fafc",
+      border: "#e2e8f0",
+      gridline: "#e2e8f0",
+      axisLine: "#cbd5e1",
+      zeroBar: "#e2e8f0",
+      hoverBg: "rgba(15, 23, 42, 0.04)",
+      countLabel: "#0f172a",
+      countZero: "#94a3b8",
+      groups: {
+        passed: { top: "#10b981", bottom: "#0f766e", stroke: "#059669", text: "#047857" },
+        failed: { top: "#f43f5e", bottom: "#be123c", stroke: "#dc2626", text: "#b91c1c" },
+        incomplete: { top: "#f59e0b", bottom: "#b45309", stroke: "#d97706", text: "#b45309" },
+        dropped: { top: "#64748b", bottom: "#334155", stroke: "#475569", text: "#334155" }
+      }
+    };
+  }
+
+  function injectStylesOnce() {
+    if (stylesInjected) return;
+    const doc = getDoc();
+    if (!doc || !doc.head || typeof doc.createElement !== "function") return;
+    if (doc.getElementById && doc.getElementById("usepGradeOutcomesStyles")) {
+      stylesInjected = true;
+      return;
+    }
+    const style = doc.createElement("style");
+    style.id = "usepGradeOutcomesStyles";
+    style.textContent = [
+      ".go-wrap { display: flex; flex-direction: column; gap: 14px; color: var(--usep-text, #0f172a); }",
+      ".go-head { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 10px; }",
+      ".go-title { margin: 0; font-size: 1.02rem; font-weight: 800; color: var(--usep-text, #0f172a); display: flex; align-items: center; gap: 8px; }",
+      ".go-subtitle { font-size: 0.78rem; color: var(--usep-muted, #64748b); margin-top: 2px; }",
+      ".go-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }",
+      ".go-kpi { background: var(--usep-surface-subtle, #f8fafc); border: 1px solid var(--usep-border-subtle, #e2e8f0); border-left-width: 4px; border-radius: var(--usep-radius-md, 10px); padding: 11px 13px; display: flex; flex-direction: column; gap: 3px; transition: transform 150ms ease, box-shadow 150ms ease; }",
+      ".go-kpi:hover { transform: translateY(-1px); box-shadow: var(--usep-shadow-sm, 0 1px 3px rgba(15,23,42,0.08)); }",
+      ".go-kpi--total { border-left-color: var(--usep-primary, #1d4ed8); }",
+      ".go-kpi--passed { border-left-color: var(--usep-success, #059669); }",
+      ".go-kpi--failed { border-left-color: var(--usep-danger, #dc2626); }",
+      ".go-kpi--dropped { border-left-color: var(--usep-slate-500, #64748b); }",
+      ".go-kpi--incomplete { border-left-color: var(--usep-warning, #d97706); }",
+      ".go-kpi-label { font-size: 0.71rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: var(--usep-muted, #64748b); }",
+      ".go-kpi-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }",
+      ".go-kpi-val { font-size: 1.45rem; font-weight: 800; color: var(--usep-text, #0f172a); font-variant-numeric: tabular-nums; line-height: 1.15; }",
+      ".go-kpi-pct { font-size: 0.78rem; font-weight: 700; padding: 2px 7px; border-radius: 999px; font-variant-numeric: tabular-nums; }",
+      ".go-kpi--passed .go-kpi-pct { background: var(--usep-success-bg, #dcfce7); color: var(--usep-success-dark, #166534); }",
+      ".go-kpi--failed .go-kpi-pct { background: var(--usep-danger-bg, #fee2e2); color: var(--usep-danger-dark, #991b1b); }",
+      ".go-kpi--dropped .go-kpi-pct { background: var(--usep-slate-200, #e2e8f0); color: var(--usep-text-secondary, #334155); }",
+      ".go-kpi--incomplete .go-kpi-pct { background: var(--usep-warning-bg, #fef3c7); color: var(--usep-warning-dark, #92400e); }",
+      ".go-kpi-sub { font-size: 0.72rem; color: var(--usep-muted, #64748b); }",
+      ".go-chart-box { position: relative; background: var(--usep-surface-subtle, #f8fafc); border: 1px solid var(--usep-border-subtle, #e2e8f0); border-radius: var(--usep-radius-md, 10px); padding: 12px 14px 10px; }",
+      ".go-chart-top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }",
+      ".go-chart-title { font-size: 0.82rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.03em; color: var(--usep-text-secondary, #334155); }",
+      ".go-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 0.73rem; font-weight: 700; color: var(--usep-text-secondary, #334155); }",
+      ".go-legend-item { display: inline-flex; align-items: center; gap: 5px; }",
+      ".go-legend-dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }",
+      ".go-svg-wrap { position: relative; width: 100%; overflow-x: auto; }",
+      ".go-svg { display: block; width: 100%; min-width: 560px; height: auto; user-select: none; }",
+      ".go-bar-hit { cursor: pointer; transition: fill 120ms ease; }",
+      ".go-svg-tooltip { position: absolute; pointer-events: none; z-index: 25; background: var(--usep-slate-900, #0f172a); color: #f8fafc; border: 1px solid var(--usep-border-strong, #475569); border-radius: 7px; padding: 6px 10px; font-size: 0.76rem; font-weight: 700; white-space: nowrap; box-shadow: 0 8px 20px rgba(2, 6, 23, 0.28); opacity: 0; transform: translate(-50%, -100%); transition: opacity 100ms ease; }",
+      "html[data-theme=\"dark\"] .go-svg-tooltip { background: #020617; color: #f8fafc; border-color: #475569; }",
+      ".go-empty-note { text-align: center; padding: 14px; font-size: 0.82rem; color: var(--usep-muted, #64748b); }",
+      ".badge-inc { background: var(--usep-warning-bg, #fef3c7); color: var(--usep-warning-dark, #92400e); border: 1px solid var(--usep-warning-border, #fde68a); }",
+      ".badge-drp { background: var(--usep-slate-200, #e2e8f0); color: var(--usep-text-secondary, #334155); border: 1px solid var(--usep-border, #cbd5e1); }"
+    ].join("\n");
+    doc.head.appendChild(style);
+    stylesInjected = true;
+  }
+
+  function _normalizeInputData(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const summary = (src.summary && typeof src.summary === "object") ? src.summary : src;
+    const total = Number(summary.total_students) || 0;
+    const normStat = function (val) {
+      const obj = val && typeof val === "object" ? val : {};
+      const c = Number(obj.count) || 0;
+      const p = (obj.pct !== undefined && obj.pct !== null) ? Number(obj.pct) : _roundPct(c, total);
+      return { count: c, pct: Number.isFinite(p) ? p : 0 };
+    };
+    const distMap = {};
+    const rawDist = Array.isArray(src.distribution) ? src.distribution : [];
+    rawDist.forEach(function (d) {
+      if (!d || d.bracket === undefined || d.bracket === null) return;
+      distMap[String(d.bracket)] = {
+        bracket: String(d.bracket),
+        count: Number(d.count) || 0,
+        pct: (d.pct !== undefined && d.pct !== null) ? Number(d.pct) : _roundPct(Number(d.count) || 0, total),
+        group: d.group || bracketGroup(String(d.bracket))
+      };
+    });
+    const distribution = BRACKETS.map(function (b) {
+      return distMap[b] || { bracket: b, count: 0, pct: 0, group: bracketGroup(b) };
+    });
+
+    return {
+      total_students: total,
+      passed: normStat(summary.passed),
+      failed: normStat(summary.failed),
+      dropped: normStat(summary.dropped),
+      incomplete: normStat(summary.incomplete),
+      distribution: distribution
+    };
+  }
+
+  function _computeNiceYAxis(maxVal) {
+    const m = Math.max(0, Number(maxVal) || 0);
+    if (m <= 5) return { yMax: 5, step: 1 };
+    const roughStep = Math.ceil(m / 5);
+    const mag = Math.pow(10, Math.floor(Math.log10(roughStep)));
+    const norm = roughStep / mag;
+    let niceNorm = 10;
+    if (norm <= 1) niceNorm = 1;
+    else if (norm <= 2) niceNorm = 2;
+    else if (norm <= 5) niceNorm = 5;
+    const step = Math.max(1, niceNorm * mag);
+    const yMax = Math.ceil(m / step) * step;
+    return { yMax: yMax || 5, step: step };
+  }
+
+  function buildBarChartSvg(data, opts) {
+    const norm = _normalizeInputData(data);
+    const dark = isDarkTheme(opts);
+    const pal = getThemePalette(dark);
+    const uid = "go" + (++uidCounter);
+
+    const W = 880;
+    const H = 290;
+    const padL = 48;
+    const padR = 20;
+    const padT = 32;
+    const padB = 48;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const maxCount = norm.distribution.reduce(function (mx, d) {
+      return Math.max(mx, d.count);
+    }, 0);
+    const yInfo = _computeNiceYAxis(maxCount);
+    const yMax = yInfo.yMax;
+    const step = yInfo.step;
+
+    const defs = [
+      `<linearGradient id="${uid}_passed" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${pal.groups.passed.top}"/><stop offset="100%" stop-color="${pal.groups.passed.bottom}"/></linearGradient>`,
+      `<linearGradient id="${uid}_failed" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${pal.groups.failed.top}"/><stop offset="100%" stop-color="${pal.groups.failed.bottom}"/></linearGradient>`,
+      `<linearGradient id="${uid}_incomplete" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${pal.groups.incomplete.top}"/><stop offset="100%" stop-color="${pal.groups.incomplete.bottom}"/></linearGradient>`,
+      `<linearGradient id="${uid}_dropped" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${pal.groups.dropped.top}"/><stop offset="100%" stop-color="${pal.groups.dropped.bottom}"/></linearGradient>`
+    ].join("");
+
+    let gridSvg = "";
+    for (let v = 0; v <= yMax; v += step) {
+      const y = padT + plotH - (v / yMax) * plotH;
+      const isBaseline = v === 0;
+      gridSvg += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="${isBaseline ? pal.axisLine : pal.gridline}" stroke-width="${isBaseline ? 1.5 : 1}" ${isBaseline ? "" : 'stroke-dasharray="3,3"'}/>`;
+      gridSvg += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="11" font-weight="700" fill="${pal.muted}">${v}</text>`;
+    }
+
+    const colW = plotW / norm.distribution.length;
+    const barW = Math.min(40, Math.max(20, colW * 0.62));
+    let barsSvg = "";
+
+    norm.distribution.forEach(function (d, idx) {
+      const cx = padL + colW * (idx + 0.5);
+      const bx = cx - barW / 2;
+      const rawH = yMax > 0 ? (d.count / yMax) * plotH : 0;
+      const barH = d.count > 0 ? Math.max(6, rawH) : 3;
+      const by = padT + plotH - barH;
+      const grp = d.group || bracketGroup(d.bracket);
+      const gPal = pal.groups[grp] || pal.groups.passed;
+      const fillRef = d.count > 0 ? `url(#${uid}_${grp})` : pal.zeroBar;
+      const countFill = d.count > 0 ? pal.countLabel : pal.countZero;
+      const labelY = Math.max(14, by - 7);
+      const stuWord = d.count === 1 ? "student" : "students";
+      const tooltipText = `${d.bracket} | ${d.count} ${stuWord} (${d.pct.toFixed(1)}%)`;
+
+      const isSpecial = d.bracket === "INC" || d.bracket === "DRP" || d.bracket === "5.00";
+      const xLabelColor = isSpecial ? gPal.text : pal.textSecondary;
+
+      barsSvg += `
+        <g class="go-bar-col">
+          <rect x="${(padL + colW * idx + 2).toFixed(1)}" y="${padT}" width="${(colW - 4).toFixed(1)}" height="${plotH}" rx="6" fill="transparent"
+            class="go-bar-hit" tabindex="0"
+            data-bracket="${escHtml(d.bracket)}" data-count="${d.count}" data-pct="${d.pct.toFixed(1)}" data-group="${escHtml(grp)}"
+            data-cx="${cx.toFixed(1)}" data-top="${by.toFixed(1)}">
+            <title>${escHtml(tooltipText)}</title>
+          </rect>
+          <rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="${d.count > 0 ? 5 : 2}"
+            fill="${fillRef}" ${d.count > 0 ? `stroke="${gPal.stroke}" stroke-width="0.8"` : ""} style="pointer-events:none;"/>
+          <text x="${cx.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" font-size="11.5" font-weight="800" fill="${countFill}" style="pointer-events:none;">${d.count}</text>
+          <text x="${cx.toFixed(1)}" y="${(padT + plotH + 20).toFixed(1)}" text-anchor="middle" font-size="11.5" font-weight="800" fill="${xLabelColor}" style="pointer-events:none;">${escHtml(d.bracket)}</text>
+        </g>
+      `;
+    });
+
+    const axisYTitle = `<text x="14" y="${(padT + plotH / 2).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${pal.muted}" transform="rotate(-90 14 ${(padT + plotH / 2).toFixed(1)})">Students</text>`;
+    const axisXTitle = `<text x="${(padL + plotW / 2).toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="11" font-weight="700" fill="${pal.muted}">Transmuted Grade Bracket (USeP Scale)</text>`;
+
+    return `<svg class="go-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Transmuted Grade Breakdown Bar Graph" data-theme-mode="${pal.mode}">
+      <defs>${defs}</defs>
+      ${gridSvg}
+      ${axisYTitle}
+      ${axisXTitle}
+      ${barsSvg}
+    </svg>`;
+  }
+
+  function _attachTooltipHandlers(containerEl, pal) {
+    if (!containerEl || typeof containerEl.querySelectorAll !== "function") return;
+    const svg = containerEl.querySelector("svg.go-svg");
+    const tip = containerEl.querySelector(".go-svg-tooltip");
+    const svgWrap = containerEl.querySelector(".go-svg-wrap");
+    if (!svg || !tip || !svgWrap) return;
+
+    const hits = containerEl.querySelectorAll(".go-bar-hit");
+    hits.forEach(function (hit) {
+      const showTip = function () {
+        const bracket = hit.getAttribute("data-bracket") || "";
+        const count = Number(hit.getAttribute("data-count")) || 0;
+        const pct = Number(hit.getAttribute("data-pct")) || 0;
+        const stuWord = count === 1 ? "student" : "students";
+        tip.textContent = `${bracket} | ${count} ${stuWord} (${pct.toFixed(1)}%)`;
+        hit.setAttribute("fill", pal.hoverBg);
+
+        const rectSvg = typeof svg.getBoundingClientRect === "function" ? svg.getBoundingClientRect() : null;
+        const rectWrap = typeof svgWrap.getBoundingClientRect === "function" ? svgWrap.getBoundingClientRect() : null;
+        const rectHit = typeof hit.getBoundingClientRect === "function" ? hit.getBoundingClientRect() : null;
+        if (rectSvg && rectWrap && rectHit && rectSvg.width > 0) {
+          const left = (rectHit.left - rectWrap.left) + (rectHit.width / 2);
+          const topVal = Math.max(24, Number(hit.getAttribute("data-top")) || 40);
+          const scaleY = rectSvg.height / 290;
+          const topPx = (rectSvg.top - rectWrap.top) + (topVal * scaleY) - 6;
+          tip.style.left = `${Math.round(left)}px`;
+          tip.style.top = `${Math.round(Math.max(28, topPx))}px`;
+        } else {
+          tip.style.left = "50%";
+          tip.style.top = "28px";
+        }
+        tip.style.opacity = "1";
+      };
+      const hideTip = function () {
+        hit.setAttribute("fill", "transparent");
+        tip.style.opacity = "0";
+      };
+      if (typeof hit.addEventListener === "function") {
+        hit.addEventListener("mouseenter", showTip);
+        hit.addEventListener("focus", showTip);
+        hit.addEventListener("mouseleave", hideTip);
+        hit.addEventListener("blur", hideTip);
+      }
+    });
+  }
+
+  function _rememberRenderTarget(containerEl, data, opts) {
+    if (!containerEl || typeof containerEl !== "object") return;
+    for (let i = 0; i < renderedTargets.length; i++) {
+      if (renderedTargets[i].el === containerEl) {
+        renderedTargets[i].data = data;
+        renderedTargets[i].opts = opts;
+        return;
+      }
+    }
+    renderedTargets.push({ el: containerEl, data: data, opts: opts });
+  }
+
+  function _rerenderAllForTheme() {
+    for (let i = renderedTargets.length - 1; i >= 0; i--) {
+      const item = renderedTargets[i];
+      if (!item || !item.el) {
+        renderedTargets.splice(i, 1);
+        continue;
+      }
+      if (typeof item.el.isConnected === "boolean" && !item.el.isConnected) {
+        renderedTargets.splice(i, 1);
+        continue;
+      }
+      renderSummaryAndBarChart(item.el, item.data, item.opts);
+    }
+  }
+
+  function ensureThemeListeners() {
+    if (themeObserverAttached) return;
+    themeObserverAttached = true;
+    const win = typeof window !== "undefined" ? window : root;
+    if (win && typeof win.addEventListener === "function") {
+      win.addEventListener("usep:themechange", function () {
+        _rerenderAllForTheme();
+      });
+    }
+    const doc = getDoc();
+    if (doc && doc.documentElement && typeof MutationObserver === "function") {
+      try {
+        const obs = new MutationObserver(function (mutations) {
+          for (let i = 0; i < mutations.length; i++) {
+            if (mutations[i].attributeName === "data-theme") {
+              _rerenderAllForTheme();
+              break;
+            }
+          }
+        });
+        obs.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+      } catch (_) {}
+    }
+  }
+
+  function renderSummaryAndBarChart(containerEl, data, opts) {
+    injectStylesOnce();
+    ensureThemeListeners();
+
+    const options = opts && typeof opts === "object" ? opts : {};
+    const norm = _normalizeInputData(data);
+    const dark = isDarkTheme(options);
+    const pal = getThemePalette(dark);
+    const svgHtml = buildBarChartSvg(norm, options);
+
+    const headerHtml = options.showHeader ? `
+      <div class="go-head">
+        <div>
+          <h3 class="go-title">${escHtml(options.title || "Grade Outcomes & Transmuted Distribution")}</h3>
+          ${options.subtitle ? `<div class="go-subtitle">${escHtml(options.subtitle)}</div>` : ""}
+        </div>
+        ${options.badgeText ? `<span class="badge badge-sa">${escHtml(options.badgeText)}</span>` : ""}
+      </div>
+    ` : "";
+
+    const kpiHtml = `
+      <div class="go-kpi-grid">
+        <div class="go-kpi go-kpi--total">
+          <div class="go-kpi-label">Total Enrolled</div>
+          <div class="go-kpi-row">
+            <span class="go-kpi-val">${norm.total_students}</span>
+          </div>
+          <div class="go-kpi-sub">All active roster records</div>
+        </div>
+        <div class="go-kpi go-kpi--passed">
+          <div class="go-kpi-label">Passed (1.00–3.00)</div>
+          <div class="go-kpi-row">
+            <span class="go-kpi-val">${norm.passed.count}</span>
+            <span class="go-kpi-pct">${norm.passed.pct.toFixed(1)}%</span>
+          </div>
+          <div class="go-kpi-sub">Passing transmuted grades</div>
+        </div>
+        <div class="go-kpi go-kpi--failed">
+          <div class="go-kpi-label">Failed (5.00)</div>
+          <div class="go-kpi-row">
+            <span class="go-kpi-val">${norm.failed.count}</span>
+            <span class="go-kpi-pct">${norm.failed.pct.toFixed(1)}%</span>
+          </div>
+          <div class="go-kpi-sub">Below passing threshold</div>
+        </div>
+        <div class="go-kpi go-kpi--dropped">
+          <div class="go-kpi-label">Dropped (DRP)</div>
+          <div class="go-kpi-row">
+            <span class="go-kpi-val">${norm.dropped.count}</span>
+            <span class="go-kpi-pct">${norm.dropped.pct.toFixed(1)}%</span>
+          </div>
+          <div class="go-kpi-sub">Officially dropped</div>
+        </div>
+        <div class="go-kpi go-kpi--incomplete">
+          <div class="go-kpi-label">Incomplete (INC)</div>
+          <div class="go-kpi-row">
+            <span class="go-kpi-val">${norm.incomplete.count}</span>
+            <span class="go-kpi-pct">${norm.incomplete.pct.toFixed(1)}%</span>
+          </div>
+          <div class="go-kpi-sub">Pending completion</div>
+        </div>
+      </div>
+    `;
+
+    const legendHtml = `
+      <div class="go-legend">
+        <span class="go-legend-item"><span class="go-legend-dot" style="background:${pal.groups.passed.top};"></span>Passed (1.00–3.00)</span>
+        <span class="go-legend-item"><span class="go-legend-dot" style="background:${pal.groups.failed.top};"></span>Failed (5.00)</span>
+        <span class="go-legend-item"><span class="go-legend-dot" style="background:${pal.groups.incomplete.top};"></span>Incomplete (INC)</span>
+        <span class="go-legend-item"><span class="go-legend-dot" style="background:${pal.groups.dropped.top};"></span>Dropped (DRP)</span>
+      </div>
+    `;
+
+    const emptyNotice = norm.total_students === 0
+      ? `<div class="go-empty-note">${escHtml(options.emptyMessage || "No enrolled student grade outcomes available for the current selection.")}</div>`
+      : "";
+
+    const html = `
+      <div class="go-wrap" data-go-theme="${pal.mode}">
+        ${headerHtml}
+        ${kpiHtml}
+        <div class="go-chart-box">
+          <div class="go-chart-top">
+            <div class="go-chart-title">Transmuted Grade Breakdown</div>
+            ${legendHtml}
+          </div>
+          <div class="go-svg-wrap">
+            <div class="go-svg-tooltip" role="status" aria-live="polite"></div>
+            ${svgHtml}
+          </div>
+          ${emptyNotice}
+        </div>
+      </div>
+    `;
+
+    if (containerEl) {
+      containerEl.innerHTML = html;
+      _attachTooltipHandlers(containerEl, pal);
+      if (!options.theme) {
+        _rememberRenderTarget(containerEl, norm, options);
+      }
+    }
+    return html;
+  }
+
+  function renderClassRecordPanel(blueprint, studentResults) {
+    const doc = getDoc();
+    if (!doc || typeof doc.getElementById !== "function") return null;
+    const panel = doc.getElementById("crGradeOutcomesPanel");
+    if (!panel) return null;
+
+    const computed = computeFromClassRecord(blueprint, studentResults);
+    const meta = (blueprint && blueprint.metadata) ? blueprint.metadata : {};
+    const courseLabel = [meta.course_code, meta.section].filter(Boolean).join(" · ");
+    renderSummaryAndBarChart(panel, computed, {
+      showHeader: true,
+      title: "Class Record Grade Outcomes & Transmuted Distribution",
+      subtitle: "Live breakdown from Consolidated Class Record scores and INC / DRP status tags.",
+      badgeText: courseLabel || "Live Class Record",
+      emptyMessage: "Add or import students to view the live transmuted grade distribution."
+    });
+    return computed;
+  }
+
+  function _bindDashboardFilterEvents() {
+    const doc = getDoc();
+    if (!doc || typeof doc.getElementById !== "function") return;
+    const progSel = doc.getElementById("dashGradeProgramFilter");
+    const courseSel = doc.getElementById("dashGradeCourseFilter");
+
+    if (progSel && (!progSel.dataset || progSel.dataset.goBound !== "1")) {
+      if (progSel.dataset) progSel.dataset.goBound = "1";
+      progSel.addEventListener("change", function () {
+        loadDashboardWidget({ program: progSel.value || "", course_id: "" });
+      });
+    }
+    if (courseSel && (!courseSel.dataset || courseSel.dataset.goBound !== "1")) {
+      if (courseSel.dataset) courseSel.dataset.goBound = "1";
+      courseSel.addEventListener("change", function () {
+        loadDashboardWidget({ course_id: courseSel.value || "" });
+      });
+    }
+  }
+
+  async function loadDashboardWidget(opts) {
+    const doc = getDoc();
+    if (!doc || typeof doc.getElementById !== "function") return null;
+
+    const mountEl = doc.getElementById("dashGradeOutcomesMount");
+    if (!mountEl) return null;
+
+    _bindDashboardFilterEvents();
+
+    const options = opts && typeof opts === "object" ? opts : {};
+    if (options.program !== undefined) {
+      dashboardState.program = String(options.program || "");
+    }
+    if (options.course_id !== undefined) {
+      dashboardState.courseId = String(options.course_id || "");
+    } else if (options.courseId !== undefined) {
+      dashboardState.courseId = String(options.courseId || "");
+    }
+
+    const params = new URLSearchParams();
+    if (dashboardState.program) params.set("program", dashboardState.program);
+    if (dashboardState.courseId) params.set("course_id", dashboardState.courseId);
+    const qs = params.toString();
+    const url = "/api/dashboard/grade-outcomes" + (qs ? "?" + qs : "");
+
+    if (dashboardState.inFlightKey === url) {
+      return dashboardState.lastData;
+    }
+    dashboardState.inFlightKey = url;
+
+    if (!dashboardState.lastData) {
+      mountEl.innerHTML = '<div class="go-empty-note">Loading grade outcomes distribution...</div>';
+    }
+
+    try {
+      const fetchFn = (typeof fetch === "function") ? fetch : (root && root.fetch);
+      if (typeof fetchFn !== "function") {
+        throw new Error("Fetch API unavailable");
+      }
+      const resp = await fetchFn(url, { credentials: "same-origin" });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const json = await resp.json();
+      if (!json || json.success === false) {
+        throw new Error((json && json.error) || "Failed to load grade outcomes");
+      }
+
+      dashboardState.lastData = json;
+      const scope = json.scope || {};
+
+      const scopeBadge = doc.getElementById("dashGradeScopeBadge");
+      if (scopeBadge) {
+        const badgeLabel = [scope.role_badge, scope.scope_label].filter(Boolean).join(" · ") || "Scoped View";
+        scopeBadge.textContent = badgeLabel;
+      }
+
+      const progWrap = doc.getElementById("dashGradeProgramFilterWrap");
+      const progSel = doc.getElementById("dashGradeProgramFilter");
+      if (progWrap) {
+        progWrap.style.display = scope.can_select_program ? "inline-flex" : "none";
+      }
+      if (progSel && scope.can_select_program) {
+        const programs = Array.isArray(json.available_programs) ? json.available_programs : [];
+        const selectedProg = scope.selected_program !== undefined && scope.selected_program !== null
+          ? String(scope.selected_program)
+          : dashboardState.program;
+        dashboardState.program = selectedProg;
+        progSel.innerHTML = `<option value="">All Programs</option>` + programs.map(function (p) {
+          const code = String(p.code || "");
+          const label = String(p.label || code);
+          return `<option value="${escHtml(code)}">${escHtml(label)}</option>`;
+        }).join("");
+        progSel.value = selectedProg;
+      } else if (!scope.can_select_program) {
+        dashboardState.program = scope.locked_program ? String(scope.locked_program) : "";
+      }
+
+      const courseSel = doc.getElementById("dashGradeCourseFilter");
+      if (courseSel) {
+        const courses = Array.isArray(json.available_courses) ? json.available_courses : [];
+        const hasCurrent = courses.some(function (c) { return String(c.id || "") === dashboardState.courseId; });
+        if (!hasCurrent) dashboardState.courseId = "";
+        courseSel.innerHTML = `<option value="">All Scoped Courses (${courses.length})</option>` + courses.map(function (c) {
+          const cid = String(c.id || "");
+          const labelParts = [c.course_code || cid];
+          if (c.section) labelParts.push(`(${c.section})`);
+          if (c.course_title) labelParts.push(`— ${c.course_title}`);
+          return `<option value="${escHtml(cid)}">${escHtml(labelParts.join(" "))}</option>`;
+        }).join("");
+        courseSel.value = dashboardState.courseId;
+      }
+
+      renderSummaryAndBarChart(mountEl, json, {
+        showHeader: false,
+        emptyMessage: "No student grade records matched the selected scope filters."
+      });
+      return json;
+    } catch (err) {
+      mountEl.innerHTML = `<div class="go-empty-note" style="color:var(--usep-danger, #b91c1c);">Unable to load grade outcomes analytics (${escHtml(err && err.message ? err.message : "Error")}).</div>`;
+      return null;
+    } finally {
+      if (dashboardState.inFlightKey === url) {
+        dashboardState.inFlightKey = null;
+      }
+    }
+  }
+
+  return {
+    BRACKETS: BRACKETS,
+    roundAfgHalfUp: roundAfgHalfUp,
+    lookupUsepGrade: lookupUsepGrade,
+    normalizeSpecialStatus: normalizeSpecialStatus,
+    computeFromClassRecord: computeFromClassRecord,
+    isDarkTheme: isDarkTheme,
+    getThemePalette: getThemePalette,
+    buildBarChartSvg: buildBarChartSvg,
+    renderSummaryAndBarChart: renderSummaryAndBarChart,
+    renderClassRecordPanel: renderClassRecordPanel,
+    loadDashboardWidget: loadDashboardWidget
+  };
+});

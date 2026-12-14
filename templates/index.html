@@ -331,6 +331,8 @@
     }
     .badge-pass { background: var(--usep-success-bg, var(--green-bg)); color: var(--usep-success-dark, var(--green)); border: 1px solid var(--usep-success-border, #bbf7d0); }
     .badge-fail { background: var(--usep-danger-bg, var(--red-bg)); color: var(--usep-danger-dark, var(--red)); border: 1px solid var(--usep-danger-border, #fecaca); }
+    .badge-inc { background: var(--usep-warning-bg, #fef3c7); color: var(--usep-warning-dark, #92400e); border: 1px solid var(--usep-warning-border, #fde68a); }
+    .badge-drp { background: var(--usep-slate-200, #e2e8f0); color: var(--usep-text-secondary, #334155); border: 1px solid var(--usep-border, #cbd5e1); }
     .badge-co { background: var(--usep-warning-bg, var(--amber-bg)); color: var(--usep-warning-dark, var(--amber)); border: 1px solid var(--usep-warning-border, #fde68a); }
     .badge-fa { background: var(--usep-slate-200, #e2e8f0); color: var(--usep-slate-700, #334155); }
     .badge-sa { background: var(--usep-primary-100, #dbeafe); color: var(--usep-primary-hover, #1e40af); border: 1px solid var(--usep-primary-200, #bfdbfe); }
@@ -3527,6 +3529,34 @@
 
     <div class="dash-kpis" id="dashKpis"></div>
 
+    <!-- GRADE OUTCOMES & TRANSMUTED BREAKDOWN WIDGET (ROLE-SCOPED) -->
+    <div id="dashGradeOutcomesCard" class="card" style="margin-bottom:18px;">
+      <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+        <div>
+          <h2 style="display:flex; align-items:center; gap:8px; margin:0; font-size:1.05rem;">
+            <span>📊</span> Grade Outcomes &amp; Transmuted Breakdown
+            <span id="dashGradeScopeBadge" class="badge badge-sa" style="font-size:0.74rem;">Loading scope...</span>
+          </h2>
+          <span style="font-size:0.78rem; color:var(--muted);">Real-time distribution across USeP transmuted brackets (1.00–3.00 Passed, 5.00 Failed, INC, DRP)</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <div id="dashGradeProgramFilterWrap" style="display:none; align-items:center; gap:6px;">
+            <label for="dashGradeProgramFilter" style="font-size:0.78rem; font-weight:700; color:var(--muted); margin:0;">Program:</label>
+            <select id="dashGradeProgramFilter" class="form-select form-select-sm" style="font-weight:600; min-width:150px; border-radius:6px; height:32px;">
+              <option value="">All Programs</option>
+            </select>
+          </div>
+          <div style="display:inline-flex; align-items:center; gap:6px;">
+            <label for="dashGradeCourseFilter" style="font-size:0.78rem; font-weight:700; color:var(--muted); margin:0;">Course:</label>
+            <select id="dashGradeCourseFilter" class="form-select form-select-sm" style="font-weight:600; min-width:220px; border-radius:6px; height:32px;">
+              <option value="">All Scoped Courses</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div id="dashGradeOutcomesMount"></div>
+    </div>
+
     <!-- A. Student scores in every assessment -->
     <div class="card">
       <div class="card-header">
@@ -4710,6 +4740,7 @@
     <div id="classRecordFrozenBanner" style="display:none; background:#fefce8; border:1.5px solid #fde047; border-radius:8px; padding:12px 16px; margin-bottom:16px; font-size:0.82rem; color:#854d0e;">
       🔒 <strong>Official Grade Lock Active:</strong> All student scores, assessment items, and transmuted grades for this class record are sealed and locked against editing (<span id="crFreezeStageLabel" style="font-weight:700;"></span>).
     </div>
+    <div id="crGradeOutcomesPanel" class="card" style="margin-bottom:14px;"></div>
     <div class="card">
       <div class="card-header">
         <div>
@@ -8781,6 +8812,9 @@
     if (v === 'class') {
       if (typeof drawAlignLines === 'function') {
         requestAnimationFrame(drawAlignLines);
+      }
+      if (window.GradeOutcomesUI && typeof window.GradeOutcomesUI.loadDashboardWidget === 'function') {
+        window.GradeOutcomesUI.loadDashboardWidget();
       }
     } else if (window.IgaCdioDashboards && typeof window.IgaCdioDashboards.onActivate === 'function') {
       window.IgaCdioDashboards.onActivate(v);
@@ -13870,7 +13904,7 @@
         <div>TRANSMUTED</div>
         <div style="font-size:0.66rem;">(USeP)</div>
       </th>
-      <th rowspan="${hdrRowSpan}" style="text-align:center; vertical-align:middle; min-width:85px; font-weight:800; background:#f1f5f9;">STATUS</th>
+      <th rowspan="${hdrRowSpan}" style="text-align:center; vertical-align:middle; min-width:168px; font-weight:800; background:#f1f5f9;">STATUS</th>
     `;
 
     saCloPairs.forEach(p => {
@@ -14045,11 +14079,26 @@
 
       const afg = computeStudentFinalGrade(termGrades, studentCatGradesList, blueprint.metadata);
       const afgRounded = roundAfgHalfUp(afg);
-      const finGrade = lookupUsepGrade(afgRounded);
-      const passed = finGrade !== "UW" && finGrade <= 3.00;
+      const computedFinGrade = lookupUsepGrade(afgRounded);
+      const specialStatus = _normalizeSpecialGradeStatus(st);
+      const isInc = specialStatus === "INC";
+      const isDrp = specialStatus === "DRP";
+      const finGrade = (isInc || isDrp) ? specialStatus : computedFinGrade;
+      const passed = !isInc && !isDrp && computedFinGrade !== "UW" && computedFinGrade <= 3.00;
       st.afg = Number(afg.toFixed(2));
       st.afg_rounded = afgRounded;
-      st.transmuted_grade = typeof finGrade === "number" ? finGrade.toFixed(2) : String(finGrade);
+      st.transmuted_grade = (isInc || isDrp)
+        ? specialStatus
+        : (typeof computedFinGrade === "number" ? computedFinGrade.toFixed(2) : String(computedFinGrade));
+
+      const finBg = isInc
+        ? "var(--usep-warning-bg, #fef3c7)"
+        : (isDrp ? "var(--usep-slate-200, #e2e8f0)" : (passed ? "var(--usep-success-bg, #dcfce7)" : "var(--usep-danger-bg, #fee2e2)"));
+      const finColor = isInc
+        ? "var(--usep-warning-dark, #92400e)"
+        : (isDrp ? "var(--usep-text-secondary, #334155)" : (passed ? "var(--usep-success-dark, #15803d)" : "var(--usep-danger-dark, #b91c1c)"));
+      const remBadgeClass = isInc ? "badge-inc" : (isDrp ? "badge-drp" : (passed ? "badge-pass" : "badge-fail"));
+      const remLabel = isInc ? "INCOMPLETE" : (isDrp ? "DROPPED" : (passed ? "PASSED" : "FAILED"));
 
       rowCells += `
         <td id="stAfg_${sIdx}" tabindex="-1" style="text-align:center; font-weight:800; background:#fffbeb; color:#854d0e; border-left:1px solid #fef08a; border-right:1px solid #fef08a;">
@@ -14061,13 +14110,23 @@
       `;
 
       rowCells += `
-        <td id="stFin_${sIdx}" tabindex="-1" style="text-align:center; font-weight:900; background:${passed ? '#dcfce7' : '#fee2e2'}; color:${passed ? '#15803d' : '#b91c1c'};">
-          ${typeof finGrade === 'number' ? finGrade.toFixed(2) : finGrade}
+        <td id="stFin_${sIdx}" tabindex="-1" style="text-align:center; font-weight:900; background:${finBg}; color:${finColor};">
+          ${typeof finGrade === 'number' ? finGrade.toFixed(2) : escapeHtml(finGrade)}
         </td>
         <td style="text-align:center;">
-          <span id="stRem_${sIdx}" class="badge ${passed ? 'badge-pass' : 'badge-fail'}">
-            ${passed ? 'PASSED' : 'FAILED'}
-          </span>
+          <div style="display:inline-flex; align-items:center; justify-content:center; gap:5px; flex-wrap:nowrap;">
+            <span id="stRem_${sIdx}" class="badge ${remBadgeClass}">
+              ${remLabel}
+            </span>
+            <select id="stStatusSel_${sIdx}" tabindex="-1" aria-label="Student grade status"
+              style="font-size:0.72rem; font-weight:700; padding:2px 4px; border-radius:4px; border:1px solid var(--usep-border, #cbd5e1); background:var(--usep-surface, #ffffff); color:var(--usep-text, #0f172a); width:auto; min-width:58px; ${isCrLocked ? 'opacity:0.65; cursor:not-allowed;' : 'cursor:pointer;'}"
+              onchange="updateStudentGradeStatus(${sIdx}, this.value)"
+              ${isCrLocked ? 'disabled' : ''}>
+              <option value="" ${!specialStatus ? 'selected' : ''}>Auto</option>
+              <option value="INC" ${isInc ? 'selected' : ''}>INC</option>
+              <option value="DRP" ${isDrp ? 'selected' : ''}>DRP</option>
+            </select>
+          </div>
         </td>
       `;
 
@@ -14120,7 +14179,7 @@
       const fg = termGrades["Finals"] !== undefined ? termGrades["Finals"] : (termGrades["Midterm"] !== undefined ? termGrades["Midterm"] : 50.0);
 
       studentResults.push({
-        sIdx, mg, fg, afg, afgRounded, afg_rounded: afgRounded, finGrade, transmuted_grade: st.transmuted_grade, passed,
+        sIdx, mg, fg, afg, afgRounded, afg_rounded: afgRounded, finGrade, transmuted_grade: st.transmuted_grade, specialStatus, passed,
         cloFinal: Object.fromEntries((blueprint.course_outcomes || []).map((co, i) => [co.co_id, studentCloFinalGrades[i]])),
         saClo: Object.fromEntries(saCloPairs.map((p, i) => [`${p.saCode}_${p.coId}`, studentSaCloGrades[i]]))
       });
@@ -14148,6 +14207,9 @@
     syncLiveGradebookStickyHeaders();
     requestAnimationFrame(syncLiveGradebookStickyHeaders);
     applyGridAccessibilityAttributes(tbl);
+    if (window.GradeOutcomesUI && typeof window.GradeOutcomesUI.renderClassRecordPanel === "function") {
+      window.GradeOutcomesUI.renderClassRecordPanel(blueprint, studentResults);
+    }
   }
 
   function syncLiveGradebookStickyHeaders() {
@@ -14992,6 +15054,24 @@
     return { st, cloKey, storedScore };
   }
 
+  function _normalizeSpecialGradeStatus(st) {
+    if (window.GradeOutcomesUI && typeof window.GradeOutcomesUI.normalizeSpecialStatus === "function") {
+      return window.GradeOutcomesUI.normalizeSpecialStatus(st);
+    }
+    if (!st || typeof st !== "object") return "";
+    const fields = [st.grade_status, st.status, st.remarks, st.remark, st.transmuted_grade];
+    for (let i = 0; i < fields.length; i++) {
+      const raw = fields[i];
+      if (raw === null || raw === undefined) continue;
+      const s = String(raw).trim().toUpperCase();
+      if (!s) continue;
+      if (s === "AUTO") return "";
+      if (s === "INC" || s === "INCOMPLETE") return "INC";
+      if (s === "DRP" || s === "DROPPED" || s === "DROP") return "DRP";
+    }
+    return "";
+  }
+
   function recalculateAndPatchStudentRowDom(sIdx) {
     if (!blueprint || !blueprint.students || !blueprint.students[sIdx]) return;
     const st = blueprint.students[sIdx];
@@ -15108,11 +15188,17 @@
 
     const afg = computeStudentFinalGrade(termGrades, studentCatGradesList, blueprint.metadata);
     const afgRounded = roundAfgHalfUp(afg);
-    const finGrade = lookupUsepGrade(afgRounded);
-    const passed = finGrade !== "UW" && finGrade <= 3.00;
+    const computedFinGrade = lookupUsepGrade(afgRounded);
+    const specialStatus = _normalizeSpecialGradeStatus(st);
+    const isInc = specialStatus === "INC";
+    const isDrp = specialStatus === "DRP";
+    const finGrade = (isInc || isDrp) ? specialStatus : computedFinGrade;
+    const passed = !isInc && !isDrp && computedFinGrade !== "UW" && computedFinGrade <= 3.00;
     st.afg = Number(afg.toFixed(2));
     st.afg_rounded = afgRounded;
-    st.transmuted_grade = typeof finGrade === "number" ? finGrade.toFixed(2) : String(finGrade);
+    st.transmuted_grade = (isInc || isDrp)
+      ? specialStatus
+      : (typeof computedFinGrade === "number" ? computedFinGrade.toFixed(2) : String(computedFinGrade));
 
     // Directly update row DOM elements in-place without rebuilding entire table or stealing focus
     const elMg = document.getElementById(`stMg_${sIdx}`);
@@ -15128,13 +15214,21 @@
     const elFin = document.getElementById(`stFin_${sIdx}`);
     if (elFin) {
       elFin.textContent = typeof finGrade === 'number' ? finGrade.toFixed(2) : finGrade;
-      elFin.style.background = passed ? 'var(--usep-success-bg, #dcfce7)' : 'var(--usep-danger-bg, #fee2e2)';
-      elFin.style.color = passed ? 'var(--usep-success-dark, #15803d)' : 'var(--usep-danger-dark, #b91c1c)';
+      elFin.style.background = isInc
+        ? 'var(--usep-warning-bg, #fef3c7)'
+        : (isDrp ? 'var(--usep-slate-200, #e2e8f0)' : (passed ? 'var(--usep-success-bg, #dcfce7)' : 'var(--usep-danger-bg, #fee2e2)'));
+      elFin.style.color = isInc
+        ? 'var(--usep-warning-dark, #92400e)'
+        : (isDrp ? 'var(--usep-text-secondary, #334155)' : (passed ? 'var(--usep-success-dark, #15803d)' : 'var(--usep-danger-dark, #b91c1c)'));
     }
     const elRem = document.getElementById(`stRem_${sIdx}`);
     if (elRem) {
-      elRem.className = `badge ${passed ? 'badge-pass' : 'badge-fail'}`;
-      elRem.textContent = passed ? 'PASSED' : 'FAILED';
+      elRem.className = `badge ${isInc ? 'badge-inc' : (isDrp ? 'badge-drp' : (passed ? 'badge-pass' : 'badge-fail'))}`;
+      elRem.textContent = isInc ? 'INCOMPLETE' : (isDrp ? 'DROPPED' : (passed ? 'PASSED' : 'FAILED'));
+    }
+    const elStatusSel = document.getElementById(`stStatusSel_${sIdx}`);
+    if (elStatusSel && elStatusSel.value !== specialStatus) {
+      elStatusSel.value = specialStatus;
     }
 
     const allCloCols = (gradebookCache && Array.isArray(gradebookCache.allCloCols)) ? gradebookCache.allCloCols : computedCloCols;
@@ -15172,11 +15266,40 @@
 
     if (gradebookCache && Array.isArray(gradebookCache.studentResults) && gradebookCache.studentResults[sIdx]) {
       gradebookCache.studentResults[sIdx] = {
-        sIdx, mg, fg, afg, afgRounded, afg_rounded: afgRounded, finGrade, transmuted_grade: st.transmuted_grade, passed,
+        sIdx, mg, fg, afg, afgRounded, afg_rounded: afgRounded, finGrade, transmuted_grade: st.transmuted_grade, specialStatus, passed,
         cloFinal: cloFinalResult,
         saClo: saCloResult
       };
     }
+    if (window.GradeOutcomesUI && typeof window.GradeOutcomesUI.renderClassRecordPanel === "function") {
+      window.GradeOutcomesUI.renderClassRecordPanel(blueprint, gradebookCache ? gradebookCache.studentResults : null);
+    }
+  }
+
+  function updateStudentGradeStatus(sIdx, statusVal) {
+    if (currentClassRecordWorkflow && currentClassRecordWorkflow.is_locked) return;
+    if (!blueprint || !Array.isArray(blueprint.students) || !blueprint.students[sIdx]) return;
+    const st = blueprint.students[sIdx];
+    const normalized = String(statusVal || "").trim().toUpperCase();
+    const nextStatus = (normalized === "INC" || normalized === "DRP") ? normalized : "";
+    st.grade_status = nextStatus;
+    if (!nextStatus) {
+      if (st.status === "INC" || st.status === "DRP") st.status = "";
+      if (st.remarks === "INCOMPLETE" || st.remarks === "DROPPED" || st.remarks === "INC" || st.remarks === "DRP") st.remarks = "";
+      if (st.remark === "INCOMPLETE" || st.remark === "DROPPED" || st.remark === "INC" || st.remark === "DRP") st.remark = "";
+      if (st.transmuted_grade === "INC" || st.transmuted_grade === "DRP") st.transmuted_grade = "";
+    }
+    recalculateAndPatchStudentRowDom(sIdx);
+    queueDeltaCourseSave({
+      students_patch: [{
+        student_index: sIdx,
+        student_id: st.student_id || "",
+        grade_status: st.grade_status,
+        afg: st.afg,
+        afg_rounded: st.afg_rounded,
+        transmuted_grade: st.transmuted_grade
+      }]
+    }, 300);
   }
 
   function liveCalculateStudentRow(sIdx, itemId, cloId, val) {
@@ -16486,6 +16609,13 @@
 
   function renderDashboard() {
     updateDashboardCourseSelectors();
+    if (
+      activeMainDashboardView === "class" &&
+      window.GradeOutcomesUI &&
+      typeof window.GradeOutcomesUI.loadDashboardWidget === "function"
+    ) {
+      window.GradeOutcomesUI.loadDashboardWidget();
+    }
 
     if (!blueprint) {
       const dt = document.getElementById("dashTitle"); if (dt) dt.textContent = "Class Dashboard — No Subject Selected";
@@ -31661,6 +31791,7 @@ bindGridKeyboardNavigation(document);
 
 <div id="liveToastContainer"></div>
 <script src="/static/clo_report_manager.js"></script>
+<script src="/static/grade_outcomes_charts.js"></script>
 <script src="/static/session_monitor.js"></script>
 <script src="{{ url_for('static', filename='cdio_iga_report.js') }}"></script>
 <script src="{{ url_for('static', filename='curriculum_cdio_map.js') }}"></script>

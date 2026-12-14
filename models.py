@@ -1142,6 +1142,32 @@ def compute_afg_from_components(
     return mg_exact, fg_exact, afg_exact
 
 
+_SPECIAL_INC_RE = re.compile(r"^(?:INC|INCOMPLETE)(?:\b|[\s:\-\(\)/\.])", re.IGNORECASE)
+_SPECIAL_DRP_RE = re.compile(r"^(?:DRP|DROPPED|DROP)(?:\b|[\s:\-\(\)/\.])", re.IGNORECASE)
+
+
+def normalize_student_special_status(st: Optional[Dict[str, Any]]) -> str:
+    """
+    Inspects student special-status fields (`grade_status`, `status`, `remarks`,
+    `remark`, `transmuted_grade`) case-insensitively and returns `"INC"`,
+    `"DRP"`, or `""`.
+    """
+    if not isinstance(st, dict):
+        return ""
+    for key in ("grade_status", "status", "remarks", "remark", "transmuted_grade"):
+        raw = st.get(key)
+        if raw is None:
+            continue
+        val = str(raw).strip().upper()
+        if not val:
+            continue
+        if val in ("INC", "INC.", "INCOMPLETE") or _SPECIAL_INC_RE.match(val):
+            return "INC"
+        if val in ("DRP", "DRP.", "DROP", "DROPPED") or _SPECIAL_DRP_RE.match(val):
+            return "DRP"
+    return ""
+
+
 def compute_student_afg_fields(
     st: Dict[str, Any],
     categories: List[Dict[str, Any]],
@@ -1150,7 +1176,8 @@ def compute_student_afg_fields(
 ) -> Dict[str, Any]:
     """
     Computes AFG (exact & 2-decimal display), AFG (Final, Rounded), transmuted grade,
-    and passing status directly from a student record, categories, and course metadata.
+    passing status, and outcome classification (`passed`, `failed`, `incomplete`,
+    `dropped`) directly from a student record, categories, and course metadata.
     """
     st_scores = st.get("scores") or {}
     st_clo_scores = st.get("clo_scores") or st_scores
@@ -1250,6 +1277,16 @@ def compute_student_afg_fields(
 
     mg_exact, fg_exact, afg_exact = compute_afg_from_components(term_scores, cats_data, meta)
     afg_rounded, transmuted_grade, passed = transmute_from_afg(afg_exact, ttable=table, passing_pct=passing_pct)
+    special_status = normalize_student_special_status(st)
+    if special_status in ("INC", "DRP"):
+        transmuted_grade = special_status
+        grade_status = special_status
+        passed = False
+        outcome_category = "incomplete" if special_status == "INC" else "dropped"
+    else:
+        existing_gs = str((st.get("grade_status") if isinstance(st, dict) else "") or "").strip()
+        grade_status = existing_gs if existing_gs in ("INC", "DRP") else ""
+        outcome_category = "passed" if passed else "failed"
     return {
         "midterm_grade": round(mg_exact, 2),
         "finals_grade": round(fg_exact, 2),
@@ -1257,5 +1294,7 @@ def compute_student_afg_fields(
         "afg": round(afg_exact, 2),
         "afg_rounded": afg_rounded,
         "transmuted_grade": transmuted_grade,
+        "grade_status": grade_status,
         "passed": passed,
+        "outcome_category": outcome_category,
     }
