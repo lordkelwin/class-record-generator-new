@@ -238,7 +238,7 @@ assert.strictEqual(
 );
 assert.strictEqual(
   mod.formatAuthErrorMessage({ code: "auth/operation-not-allowed" }),
-  "Google Sign-In provider is currently disabled in Firebase Authentication. Please enable the Google provider in Firebase Console → Authentication → Sign-in method, or sign in with your credentials above."
+  "Google Sign-In is currently disabled for this Firebase project. An administrator must enable the Google provider in Firebase Console → Authentication → Sign-in method. Meanwhile, please sign in using your institutional credentials above."
 );
 assert.strictEqual(
   mod.formatAuthErrorMessage({ code: "auth/unauthorized-domain" }),
@@ -428,6 +428,239 @@ assert.strictEqual(mod.formatAuthErrorMessage({ code: "auth/cancelled-popup-requ
             html = f.read()
         self.assertIn('id="cloReportNarrativesCard"', html)
         self.assertIn("Action Taken (Failed CLOs) / Actions Needed", html)
+
+    def test_06_google_auth_js_redirect_fallback_mobile_and_error_substrings(self):
+        js_path = os.path.join(REPO_ROOT, "static", "google_auth.js")
+        node_script = r"""
+const assert = require("assert");
+
+const errorBox = { textContent: "", style: { display: "none" } };
+let csrfValue = "csrf-initial";
+let nextInputValue = "/dashboard";
+const mockDoc = {
+  readyState: "complete",
+  getElementById(id) { return id === "googleAuthError" ? errorBox : null; },
+  querySelector(sel) {
+    if (sel === 'input[name="_csrf"]') return { value: csrfValue };
+    if (sel === 'input[name="next"]') return { value: nextInputValue };
+    return null;
+  },
+  querySelectorAll() { return []; },
+  addEventListener() {},
+};
+
+const store = {};
+const mockSessionStorage = {
+  getItem(k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
+  setItem(k, v) { store[k] = String(v); },
+  removeItem(k) { delete store[k]; },
+};
+
+let popupError = null;
+let redirectError = null;
+let redirectCalls = 0;
+let redirectResultValue = null;
+let signOutCalls = 0;
+let sdkLoadTriggered = 0;
+const fetchCalls = [];
+let assignedUrl = null;
+
+function FakeGoogleAuthProvider() {}
+FakeGoogleAuthProvider.prototype.setCustomParameters = function () {};
+
+const fakeAuthInstance = {
+  signInWithPopup() {
+    if (popupError) return Promise.reject(popupError);
+    return Promise.resolve({ user: null });
+  },
+  signInWithRedirect() {
+    redirectCalls += 1;
+    if (redirectError) return Promise.reject(redirectError);
+    return Promise.resolve();
+  },
+  getRedirectResult() {
+    return Promise.resolve(redirectResultValue);
+  },
+  signOut() {
+    signOutCalls += 1;
+    return Promise.resolve();
+  },
+};
+
+const fakeFirebase = {
+  apps: [],
+  initializeApp() { this.apps.push({}); },
+  auth() {
+    sdkLoadTriggered += 1;
+    return fakeAuthInstance;
+  },
+};
+fakeFirebase.auth.GoogleAuthProvider = FakeGoogleAuthProvider;
+
+global.window = {
+  document: mockDoc,
+  sessionStorage: mockSessionStorage,
+  navigator: { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/125.0.0.0 Safari/537.36" },
+  location: {
+    search: "",
+    assign(url) { assignedUrl = url; },
+  },
+  fetch(url, opts) {
+    fetchCalls.push({ url, opts });
+    return Promise.resolve({
+      ok: true,
+      json() { return Promise.resolve({ success: true, redirect: "/faculty" }); },
+    });
+  },
+  FIREBASE_WEB_CONFIG: { apiKey: "AIzaTestKey", projectId: "faculty-student-studio-usep" },
+  firebase: fakeFirebase,
+};
+global.document = mockDoc;
+
+const mod = require(process.argv[1]);
+
+(async () => {
+  // 1. Auto-run on load without pending redirect ctx should NOT touch firebase.auth()
+  assert.strictEqual(sdkLoadTriggered, 0);
+  const noCtxRes = await mod.handlePendingGoogleRedirect();
+  assert.deepStrictEqual(noCtxRes, { handled: false });
+  assert.strictEqual(sdkLoadTriggered, 0);
+
+  // 2. Expired redirect ctx (> 10 min) is cleared and returns { handled: false } without loading SDK
+  store.usep_google_redirect_ctx = JSON.stringify({
+    endpoint: "/auth/google-login",
+    next: "/home",
+    ts: Date.now() - (11 * 60 * 1000),
+  });
+  const expiredRes = await mod.handlePendingGoogleRedirect();
+  assert.deepStrictEqual(expiredRes, { handled: false });
+  assert.strictEqual(store.usep_google_redirect_ctx, undefined);
+  assert.strictEqual(sdkLoadTriggered, 0);
+
+  // 3. formatAuthErrorMessage handles auth/operation-not-allowed in err.code and err.message + web-storage-unsupported
+  const expectedOpNotAllowed =
+    "Google Sign-In is currently disabled for this Firebase project. An administrator must enable the Google provider in Firebase Console → Authentication → Sign-in method. Meanwhile, please sign in using your institutional credentials above.";
+  assert.strictEqual(mod.formatAuthErrorMessage({ code: "auth/operation-not-allowed" }), expectedOpNotAllowed);
+  assert.strictEqual(
+    mod.formatAuthErrorMessage({ message: "Firebase: The given sign-in provider is disabled for this Firebase project. (auth/operation-not-allowed)." }),
+    expectedOpNotAllowed
+  );
+  assert.ok(
+    mod.formatAuthErrorMessage({ message: "Error (auth/web-storage-unsupported)" }).includes("storage or cookies")
+  );
+
+  // 4. Desktop: signInWithPopup failing with auth/popup-blocked falls back to signInWithRedirect + saves ctx
+  assert.strictEqual(mod.isMobileBrowser(), false);
+  popupError = { code: "auth/popup-blocked" };
+  redirectCalls = 0;
+  const fallback1 = await mod.signInWithUSePGoogle("/auth/google-login", null);
+  assert.deepStrictEqual(fallback1, { success: false, redirecting: true });
+  assert.strictEqual(redirectCalls, 1);
+  const ctx1 = JSON.parse(store.usep_google_redirect_ctx);
+  assert.strictEqual(ctx1.endpoint, "/auth/google-login");
+  assert.strictEqual(ctx1.next, "/dashboard");
+  assert.ok(typeof ctx1.ts === "number");
+  delete store.usep_google_redirect_ctx;
+
+  // 5. Desktop: signInWithPopup failing with auth/operation-not-supported-in-this-environment falls back to signInWithRedirect
+  popupError = { code: "auth/operation-not-supported-in-this-environment" };
+  redirectCalls = 0;
+  const fallback2 = await mod.signInWithUSePGoogle("/student/google-login", null);
+  assert.deepStrictEqual(fallback2, { success: false, redirecting: true });
+  assert.strictEqual(redirectCalls, 1);
+  const ctx2 = JSON.parse(store.usep_google_redirect_ctx);
+  assert.strictEqual(ctx2.endpoint, "/student/google-login");
+  delete store.usep_google_redirect_ctx;
+
+  // 6. Mobile UA invokes signInWithRedirect directly without calling popup
+  global.window.navigator = { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148" };
+  assert.strictEqual(mod.isMobileBrowser(), true);
+  popupError = { code: "should-not-be-called" };
+  redirectCalls = 0;
+  const mobRes = await mod.signInWithUSePGoogle("/auth/google-login", null);
+  assert.deepStrictEqual(mobRes, { success: false, redirecting: true });
+  assert.strictEqual(redirectCalls, 1);
+  assert.ok(store.usep_google_redirect_ctx);
+
+  // 7. If signInWithRedirect throws auth/operation-not-allowed, clears ctx and renders clean alert
+  redirectError = { message: "Firebase: (auth/operation-not-allowed)." };
+  const mobErr = await mod.signInWithUSePGoogle("/auth/google-login", null);
+  assert.strictEqual(mobErr.success, false);
+  assert.strictEqual(store.usep_google_redirect_ctx, undefined);
+  assert.strictEqual(errorBox.textContent, expectedOpNotAllowed);
+  assert.strictEqual(errorBox.style.display, "flex");
+  redirectError = null;
+  global.window.navigator = { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/125.0.0.0" };
+
+  // 8. handlePendingGoogleRedirect() processes @usep.edu.ph user and posts to endpoint with fresh CSRF
+  csrfValue = "csrf-fresh-999";
+  store.usep_google_redirect_ctx = JSON.stringify({
+    endpoint: "/auth/google-login",
+    next: "/courses",
+    ts: Date.now(),
+  });
+  redirectResultValue = {
+    user: {
+      email: "elwin.tano@usep.edu.ph",
+      getIdToken(force) {
+        assert.strictEqual(force, true);
+        return Promise.resolve("fb-id-tok-123");
+      },
+    },
+  };
+  assignedUrl = null;
+  fetchCalls.length = 0;
+  const okRedir = await mod.handlePendingGoogleRedirect();
+  assert.strictEqual(store.usep_google_redirect_ctx, undefined);
+  assert.strictEqual(okRedir.handled, true);
+  assert.strictEqual(okRedir.success, true);
+  assert.strictEqual(fetchCalls.length, 1);
+  assert.strictEqual(fetchCalls[0].url, "/auth/google-login");
+  assert.strictEqual(fetchCalls[0].opts.headers["X-CSRF-Token"], "csrf-fresh-999");
+  assert.deepStrictEqual(JSON.parse(fetchCalls[0].opts.body), {
+    id_token: "fb-id-tok-123",
+    _csrf: "csrf-fresh-999",
+    next: "/courses",
+  });
+  assert.strictEqual(assignedUrl, "/faculty");
+
+  // 9. handlePendingGoogleRedirect() rejects @gmail.com with signOut() + error alert
+  store.usep_google_redirect_ctx = JSON.stringify({
+    endpoint: "/auth/google-login",
+    next: "/courses",
+    ts: Date.now(),
+  });
+  redirectResultValue = {
+    user: {
+      email: "outsider@gmail.com",
+      getIdToken() { throw new Error("Should not fetch token for non-USeP email"); },
+    },
+  };
+  signOutCalls = 0;
+  fetchCalls.length = 0;
+  const badRedir = await mod.handlePendingGoogleRedirect();
+  assert.strictEqual(badRedir.handled, true);
+  assert.strictEqual(badRedir.success, false);
+  assert.strictEqual(signOutCalls, 1);
+  assert.strictEqual(fetchCalls.length, 0);
+  assert.strictEqual(errorBox.textContent, "Only official @usep.edu.ph institutional Google accounts are permitted.");
+  assert.strictEqual(errorBox.style.display, "flex");
+
+  // 10. isMobileBrowser safely returns false when navigator is absent
+  delete global.window.navigator;
+  assert.strictEqual(mod.isMobileBrowser(), false);
+
+  console.log("NODE_GOOGLE_AUTH_REDIRECT_OK");
+})();
+"""
+        proc = subprocess.run(
+            ["node", "-e", node_script, js_path],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"Node check failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("NODE_GOOGLE_AUTH_REDIRECT_OK", proc.stdout)
 
 
 if __name__ == "__main__":

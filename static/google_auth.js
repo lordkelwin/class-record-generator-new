@@ -20,6 +20,41 @@
     "https://www.gstatic.com/firebasejs/" + FIREBASE_SDK_VERSION + "/firebase-app-compat.js";
   const FIREBASE_AUTH_URL =
     "https://www.gstatic.com/firebasejs/" + FIREBASE_SDK_VERSION + "/firebase-auth-compat.js";
+  const REDIRECT_CTX_KEY = "usep_google_redirect_ctx";
+  const REDIRECT_CTX_TTL_MS = 10 * 60 * 1000;
+
+  const AUTH_ERROR_MESSAGES = [
+    ["auth/popup-closed-by-user", ""],
+    ["auth/cancelled-popup-request", ""],
+    [
+      "auth/configuration-not-found",
+      "Google Sign-In is not configured on this Firebase project yet (auth/configuration-not-found). Please enable Google Sign-In in Firebase Console → Authentication → Sign-in method, or sign in with your institutional credentials above.",
+    ],
+    [
+      "auth/operation-not-allowed",
+      "Google Sign-In is currently disabled for this Firebase project. An administrator must enable the Google provider in Firebase Console → Authentication → Sign-in method. Meanwhile, please sign in using your institutional credentials above.",
+    ],
+    [
+      "auth/unauthorized-domain",
+      "This domain is not authorized for Google Sign-In (auth/unauthorized-domain). Add this host under Firebase Console → Authentication → Settings → Authorized domains.",
+    ],
+    [
+      "auth/popup-blocked",
+      "Your browser blocked the Google Sign-In popup. Please allow popups for this site and try again.",
+    ],
+    [
+      "auth/network-request-failed",
+      "Network error while contacting Google Sign-In. Please check your internet connection and try again.",
+    ],
+    [
+      "auth/web-storage-unsupported",
+      "Your browser is blocking storage or cookies required for Google Sign-In. Please enable cookies and site data, or sign in using your institutional credentials above.",
+    ],
+    [
+      "auth/operation-not-supported-in-this-environment",
+      "Google Sign-In is not supported in this browser environment. Please try a standard browser or sign in using your institutional credentials above.",
+    ],
+  ];
 
   let sdkLoadPromise = null;
 
@@ -31,6 +66,36 @@
   function getWin() {
     if (typeof window !== "undefined" && window) return window;
     return root || globalThis;
+  }
+
+  function getNavigator() {
+    const win = getWin();
+    if (win && win.navigator) return win.navigator;
+    if (typeof navigator !== "undefined" && navigator) return navigator;
+    return null;
+  }
+
+  function getSessionStorage() {
+    try {
+      const win = getWin();
+      if (win && win.sessionStorage) return win.sessionStorage;
+      if (typeof sessionStorage !== "undefined" && sessionStorage) return sessionStorage;
+    } catch (_) {}
+    return null;
+  }
+
+  function isMobileBrowser() {
+    const nav = getNavigator();
+    if (!nav) return false;
+    const ua = String(nav.userAgent || nav.vendor || "");
+    if (/Android|iPhone|iPad|iPod|IEMobile|Opera Mini|Mobile/i.test(ua)) {
+      return true;
+    }
+    // iPadOS Safari may report a Macintosh UA alongside multi-touch support.
+    if (/Macintosh/i.test(ua) && Number(nav.maxTouchPoints || 0) > 1) {
+      return true;
+    }
+    return false;
   }
 
   function isAllowedUsepEmail(email) {
@@ -135,32 +200,39 @@
     });
   }
 
-  function formatAuthErrorMessage(err) {
-    let code = err && err.code ? String(err.code).trim() : "";
-    const rawMsg = err && err.message ? String(err.message).trim() : "";
-    if (!code && rawMsg) {
+  function getAuthErrorCode(err) {
+    const explicit = err && err.code ? String(err.code).trim().toLowerCase() : "";
+    if (explicit) return explicit;
+    const rawMsg =
+      typeof err === "string"
+        ? err.trim()
+        : err && err.message
+          ? String(err.message).trim()
+          : "";
+    if (rawMsg) {
       const m = rawMsg.match(/\(?(auth\/[a-z0-9-]+)\)?/i);
       if (m && m[1]) {
-        code = m[1].toLowerCase();
+        return m[1].toLowerCase();
       }
     }
-    if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
-      return "";
-    }
-    if (code === "auth/configuration-not-found") {
-      return "Google Sign-In is not configured on this Firebase project yet (auth/configuration-not-found). Please enable Google Sign-In in Firebase Console → Authentication → Sign-in method, or sign in with your institutional credentials above.";
-    }
-    if (code === "auth/operation-not-allowed") {
-      return "Google Sign-In provider is currently disabled in Firebase Authentication. Please enable the Google provider in Firebase Console → Authentication → Sign-in method, or sign in with your credentials above.";
-    }
-    if (code === "auth/unauthorized-domain") {
-      return "This domain is not authorized for Google Sign-In (auth/unauthorized-domain). Add this host under Firebase Console → Authentication → Settings → Authorized domains.";
-    }
-    if (code === "auth/popup-blocked") {
-      return "Your browser blocked the Google Sign-In popup. Please allow popups for this site and try again.";
-    }
-    if (code === "auth/network-request-failed") {
-      return "Network error while contacting Google Sign-In. Please check your internet connection and try again.";
+    return "";
+  }
+
+  function formatAuthErrorMessage(err) {
+    const code = getAuthErrorCode(err);
+    const rawMsg =
+      typeof err === "string"
+        ? err.trim()
+        : err && err.message
+          ? String(err.message).trim()
+          : "";
+    const normMsg = rawMsg.toLowerCase();
+
+    for (let i = 0; i < AUTH_ERROR_MESSAGES.length; i += 1) {
+      const key = AUTH_ERROR_MESSAGES[i][0];
+      if (code === key || (normMsg && normMsg.indexOf(key) !== -1)) {
+        return AUTH_ERROR_MESSAGES[i][1];
+      }
     }
     return rawMsg || "Google Sign-In failed. Please try again.";
   }
@@ -193,15 +265,140 @@
     return "";
   }
 
+  function saveRedirectContext(endpoint, nextUrl) {
+    const storage = getSessionStorage();
+    if (!storage || typeof storage.setItem !== "function") return;
+    try {
+      storage.setItem(
+        REDIRECT_CTX_KEY,
+        JSON.stringify({
+          endpoint: endpoint || "/auth/google-login",
+          next: nextUrl || "",
+          ts: Date.now(),
+        })
+      );
+    } catch (_) {}
+  }
+
+  function clearRedirectContext() {
+    const storage = getSessionStorage();
+    if (!storage || typeof storage.removeItem !== "function") return;
+    try {
+      storage.removeItem(REDIRECT_CTX_KEY);
+    } catch (_) {}
+  }
+
+  async function safeSignOut(authInstance) {
+    if (!authInstance || typeof authInstance.signOut !== "function") return;
+    try {
+      await authInstance.signOut();
+    } catch (_) {}
+  }
+
+  async function initFirebaseAuth() {
+    const fbCfg = getFirebaseConfig();
+    if (!fbCfg) {
+      return { error: "Missing Firebase config", firebase: null, authInstance: null };
+    }
+    const firebase = await loadFirebaseAuthCompat();
+    if (!firebase.apps || !firebase.apps.length) {
+      firebase.initializeApp(fbCfg);
+    }
+    return { error: null, firebase: firebase, authInstance: firebase.auth() };
+  }
+
+  async function completeFirebaseGoogleSession(fbUser, authInstance, targetEndpoint, nextOverride) {
+    const endpoint = targetEndpoint || "/auth/google-login";
+    const email = fbUser && fbUser.email ? String(fbUser.email).trim().toLowerCase() : "";
+
+    if (!isAllowedUsepEmail(email)) {
+      await safeSignOut(authInstance);
+      const msg = "Only official @usep.edu.ph institutional Google accounts are permitted.";
+      showError(msg);
+      return { success: false, error: msg };
+    }
+
+    const idToken = await fbUser.getIdToken(true);
+    const csrfToken = resolveCsrfToken();
+    const nextUrl = nextOverride !== undefined ? nextOverride : resolveNextUrl();
+
+    const win = getWin();
+    const fetchFn =
+      win && typeof win.fetch === "function"
+        ? win.fetch.bind(win)
+        : typeof fetch === "function"
+          ? fetch
+          : null;
+    if (!fetchFn) {
+      throw new Error("Fetch API unavailable");
+    }
+
+    const resp = await fetchFn(endpoint, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+      },
+      body: JSON.stringify({
+        id_token: idToken,
+        _csrf: csrfToken,
+        next: nextUrl,
+      }),
+    });
+
+    let payload = {};
+    try {
+      payload = await resp.json();
+    } catch (_) {}
+
+    if (resp.ok && payload && payload.success) {
+      if (win && win.location && typeof win.location.assign === "function") {
+        win.location.assign(payload.redirect || "/");
+      }
+      return payload;
+    }
+
+    await safeSignOut(authInstance);
+
+    const errMsg =
+      (payload && payload.error) ||
+      "Google Sign-In could not be completed. Please ensure your @usep.edu.ph account is enrolled or provisioned.";
+    showError(errMsg);
+    return { success: false, error: errMsg };
+  }
+
+  async function startRedirectSignIn(authInstance, provider, targetEndpoint) {
+    saveRedirectContext(targetEndpoint, resolveNextUrl());
+    try {
+      await authInstance.signInWithRedirect(provider);
+      return { success: false, redirecting: true };
+    } catch (err) {
+      clearRedirectContext();
+      throw err;
+    }
+  }
+
+  function handleAuthCatch(err, authInstance) {
+    const code = getAuthErrorCode(err);
+    const friendly = formatAuthErrorMessage(err);
+    if (
+      code === "auth/popup-closed-by-user" ||
+      code === "auth/cancelled-popup-request" ||
+      friendly === ""
+    ) {
+      showError("");
+      return { success: false, cancelled: true };
+    }
+    showError(friendly);
+    return safeSignOut(authInstance).then(function () {
+      return { success: false, error: friendly };
+    });
+  }
+
   async function signInWithUSePGoogle(endpoint, triggerBtn) {
     const targetEndpoint = endpoint || "/auth/google-login";
     showError("");
-
-    const fbCfg = getFirebaseConfig();
-    if (!fbCfg) {
-      showError("Firebase Google Sign-In configuration is unavailable.");
-      return { success: false, error: "Missing Firebase config" };
-    }
 
     const originalHtml = triggerBtn ? triggerBtn.innerHTML : "";
     if (triggerBtn) {
@@ -211,11 +408,13 @@
 
     let authInstance = null;
     try {
-      const firebase = await loadFirebaseAuthCompat();
-      if (!firebase.apps || !firebase.apps.length) {
-        firebase.initializeApp(fbCfg);
+      const init = await initFirebaseAuth();
+      if (init.error || !init.authInstance) {
+        showError("Firebase Google Sign-In configuration is unavailable.");
+        return { success: false, error: "Missing Firebase config" };
       }
-      authInstance = firebase.auth();
+      const firebase = init.firebase;
+      authInstance = init.authInstance;
 
       const provider = new firebase.auth.GoogleAuthProvider();
       provider.setCustomParameters({
@@ -223,78 +422,29 @@
         prompt: "select_account",
       });
 
-      const result = await authInstance.signInWithPopup(provider);
-      const fbUser = result && result.user ? result.user : null;
-      const email = fbUser && fbUser.email ? String(fbUser.email).trim().toLowerCase() : "";
-
-      if (!isAllowedUsepEmail(email)) {
-        try {
-          await authInstance.signOut();
-        } catch (_) {}
-        const msg = "Only official @usep.edu.ph institutional Google accounts are permitted.";
-        showError(msg);
-        return { success: false, error: msg };
+      if (isMobileBrowser() && typeof authInstance.signInWithRedirect === "function") {
+        return await startRedirectSignIn(authInstance, provider, targetEndpoint);
       }
 
-      const idToken = await fbUser.getIdToken(true);
-      const csrfToken = resolveCsrfToken();
-      const nextUrl = resolveNextUrl();
-
-      const win = getWin();
-      const fetchFn = typeof fetch === "function" ? fetch : win.fetch.bind(win);
-      const resp = await fetchFn(targetEndpoint, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: {
-          "Content-Type": "application/json",
-          "X-CSRF-Token": csrfToken,
-        },
-        body: JSON.stringify({
-          id_token: idToken,
-          _csrf: csrfToken,
-          next: nextUrl,
-        }),
-      });
-
-      let payload = {};
+      let result;
       try {
-        payload = await resp.json();
-      } catch (_) {}
-
-      if (resp.ok && payload && payload.success) {
-        if (win && win.location && typeof win.location.assign === "function") {
-          win.location.assign(payload.redirect || "/");
+        result = await authInstance.signInWithPopup(provider);
+      } catch (popupErr) {
+        const popupCode = getAuthErrorCode(popupErr);
+        if (
+          (popupCode === "auth/popup-blocked" ||
+            popupCode === "auth/operation-not-supported-in-this-environment") &&
+          typeof authInstance.signInWithRedirect === "function"
+        ) {
+          return await startRedirectSignIn(authInstance, provider, targetEndpoint);
         }
-        return payload;
+        throw popupErr;
       }
 
-      try {
-        await authInstance.signOut();
-      } catch (_) {}
-
-      const errMsg =
-        (payload && payload.error) ||
-        "Google Sign-In could not be completed. Please ensure your @usep.edu.ph account is enrolled or provisioned.";
-      showError(errMsg);
-      return { success: false, error: errMsg };
+      const fbUser = result && result.user ? result.user : null;
+      return await completeFirebaseGoogleSession(fbUser, authInstance, targetEndpoint);
     } catch (err) {
-      const code = (err && err.code) || "";
-      const friendly = formatAuthErrorMessage(err);
-      if (
-        code === "auth/popup-closed-by-user" ||
-        code === "auth/cancelled-popup-request" ||
-        friendly === ""
-      ) {
-        showError("");
-        return { success: false, cancelled: true };
-      }
-      showError(friendly);
-      if (authInstance) {
-        try {
-          await authInstance.signOut();
-        } catch (_) {}
-      }
-      return { success: false, error: friendly };
+      return await handleAuthCatch(err, authInstance);
     } finally {
       if (triggerBtn) {
         triggerBtn.disabled = false;
@@ -306,18 +456,79 @@
     }
   }
 
+  async function handlePendingGoogleRedirect() {
+    const storage = getSessionStorage();
+    if (!storage || typeof storage.getItem !== "function") {
+      return { handled: false };
+    }
+
+    let raw = null;
+    try {
+      raw = storage.getItem(REDIRECT_CTX_KEY);
+    } catch (_) {
+      return { handled: false };
+    }
+    if (!raw) {
+      return { handled: false };
+    }
+
+    clearRedirectContext();
+
+    let ctx = null;
+    try {
+      ctx = JSON.parse(raw);
+    } catch (_) {
+      return { handled: false };
+    }
+
+    const ts = ctx && typeof ctx.ts === "number" ? ctx.ts : Number(ctx && ctx.ts);
+    if (!ctx || !Number.isFinite(ts) || (Date.now() - ts) > REDIRECT_CTX_TTL_MS) {
+      return { handled: false };
+    }
+
+    let authInstance = null;
+    try {
+      const init = await initFirebaseAuth();
+      if (init.error || !init.authInstance) {
+        showError("Firebase Google Sign-In configuration is unavailable.");
+        return { handled: true, success: false, error: "Missing Firebase config" };
+      }
+      authInstance = init.authInstance;
+      if (typeof authInstance.getRedirectResult !== "function") {
+        return { handled: false };
+      }
+
+      const result = await authInstance.getRedirectResult();
+      if (result && result.user) {
+        const outcome = await completeFirebaseGoogleSession(
+          result.user,
+          authInstance,
+          ctx.endpoint || "/auth/google-login",
+          ctx.next
+        );
+        return Object.assign({ handled: true }, outcome);
+      }
+      return { handled: true, success: false, cancelled: true };
+    } catch (err) {
+      const handledErr = await handleAuthCatch(err, authInstance);
+      return Object.assign({ handled: true }, handledErr);
+    }
+  }
+
   function bindGoogleButtons() {
     const doc = getDoc();
-    if (!doc || typeof doc.querySelectorAll !== "function") return;
-    const buttons = doc.querySelectorAll("[data-google-signin]");
-    buttons.forEach(function (btn) {
-      if (btn.dataset.googleBound === "1") return;
-      btn.dataset.googleBound = "1";
-      btn.addEventListener("click", function () {
-        const endpoint = btn.getAttribute("data-endpoint") || "/auth/google-login";
-        signInWithUSePGoogle(endpoint, btn);
+    if (doc && typeof doc.querySelectorAll === "function") {
+      const buttons = doc.querySelectorAll("[data-google-signin]");
+      buttons.forEach(function (btn) {
+        if (btn.dataset.googleBound === "1") return;
+        btn.dataset.googleBound = "1";
+        btn.addEventListener("click", function () {
+          const endpoint = btn.getAttribute("data-endpoint") || "/auth/google-login";
+          signInWithUSePGoogle(endpoint, btn);
+        });
       });
-    });
+    }
+    handlePendingGoogleRedirect();
   }
 
   const doc = getDoc();
@@ -331,10 +542,13 @@
 
   return {
     isAllowedUsepEmail: isAllowedUsepEmail,
+    isMobileBrowser: isMobileBrowser,
     getFirebaseConfig: getFirebaseConfig,
     formatAuthErrorMessage: formatAuthErrorMessage,
     loadFirebaseAuthCompat: loadFirebaseAuthCompat,
+    completeFirebaseGoogleSession: completeFirebaseGoogleSession,
     signInWithUSePGoogle: signInWithUSePGoogle,
+    handlePendingGoogleRedirect: handlePendingGoogleRedirect,
     bindGoogleButtons: bindGoogleButtons,
   };
 });
