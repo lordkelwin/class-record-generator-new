@@ -9,6 +9,7 @@ Provides relational table schemas, automated migration from JSON files, and atom
 import os
 import re
 import json
+import secrets
 import sqlite3
 import logging
 from typing import Dict, List, Any, Optional
@@ -320,6 +321,33 @@ def init_db() -> None:
             )
         """)
 
+        # 13. QR Class Attendance Sessions table
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS attendance_sessions (
+                session_id TEXT PRIMARY KEY,
+                course_id TEXT NOT NULL,
+                course_code TEXT,
+                course_title TEXT,
+                section TEXT,
+                instructor_name TEXT,
+                owner_username TEXT,
+                session_date TEXT NOT NULL,
+                session_type TEXT NOT NULL DEFAULT 'regular',
+                session_label TEXT,
+                no_class_reason TEXT,
+                session_token TEXT UNIQUE NOT NULL,
+                started_at TEXT,
+                ended_at TEXT,
+                status TEXT NOT NULL DEFAULT 'active',
+                present_cutoff_min INTEGER NOT NULL DEFAULT 15,
+                tardy_cutoff_min INTEGER NOT NULL DEFAULT 30,
+                records_json TEXT NOT NULL DEFAULT '{}',
+                device_locks_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT,
+                updated_at TEXT
+            )
+        """)
+
         # Create helpful indexes
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cr_owner ON course_records(owner);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cr_code ON course_records(course_code);")
@@ -333,6 +361,8 @@ def init_db() -> None:
         cur.execute("CREATE INDEX IF NOT EXISTS idx_un_dedupe ON user_notifications(recipient_username, dedupe_key);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_acc_code_ay ON archived_cqi_cycles(course_code, academic_year);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_acc_prog_status ON archived_cqi_cycles(program, overall_revisit_status);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_att_course_id ON attendance_sessions(course_id);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_att_session_token ON attendance_sessions(session_token);")
 
         # Dynamic schema migrations
         try:
@@ -596,6 +626,53 @@ def load_students_from_db() -> Dict[str, Dict[str, Any]]:
             }
             result[sid] = s
         return result
+    finally:
+        conn.close()
+
+
+def get_student_by_id(student_id: str) -> Optional[Dict[str, Any]]:
+    """Loads a single student profile by student_id from app_students (or Firestore)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.get_student_by_id(student_id)
+    sid = str(student_id or "").strip()
+    if not sid:
+        return None
+    init_db()
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        row = cur.execute(
+            "SELECT * FROM app_students WHERE LOWER(student_id) = ?",
+            (sid.lower(),),
+        ).fetchone()
+        if not row:
+            sid_norm = re.sub(r"\s*-\s*", "-", sid.lower())
+            for r in cur.execute("SELECT * FROM app_students").fetchall():
+                r_norm = re.sub(r"\s*-\s*", "-", str(r["student_id"] or "").strip().lower())
+                if r_norm == sid_norm:
+                    row = r
+                    break
+        if not row:
+            return None
+        return {
+            "student_id": row["student_id"],
+            "username": row["username"] or row["student_id"],
+            "password_hash": row["password_hash"],
+            "full_name": row["full_name"],
+            "name": row["full_name"],
+            "first_name": row["first_name"],
+            "last_name": row["last_name"],
+            "email": row["email"],
+            "program_year": row["program_year"],
+            "signature_data": row["signature_data"],
+            "signature_updated_at": row["signature_updated_at"],
+            "enrolled_courses": json.loads(row["enrolled_courses"] or "[]"),
+            "assessment_acknowledgments": json.loads(row["assessment_acknowledgments"] or "{}"),
+            "syllabus_acknowledgments": json.loads(row["syllabus_acknowledgments"] or "{}") if ("syllabus_acknowledgments" in row.keys() and row["syllabus_acknowledgments"]) else {},
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
     finally:
         conn.close()
 
@@ -2327,5 +2404,224 @@ def update_archived_cqi_revisit_db(
         conn.commit()
         updated = conn.execute("SELECT * FROM archived_cqi_cycles WHERE archive_id = ?", (aid,)).fetchone()
         return _row_to_archived_cqi_dict(updated) if updated else None
+    finally:
+        conn.close()
+
+
+# ==============================================================================
+# QR CLASS ATTENDANCE SESSIONS PERSISTENCE
+# ==============================================================================
+
+def _row_to_attendance_session_dict(r: sqlite3.Row) -> Dict[str, Any]:
+    try:
+        records = json.loads(r["records_json"] or "{}")
+        if not isinstance(records, dict):
+            records = {}
+    except Exception:
+        records = {}
+    try:
+        device_locks = json.loads(r["device_locks_json"] or "{}")
+        if not isinstance(device_locks, dict):
+            device_locks = {}
+    except Exception:
+        device_locks = {}
+
+    return {
+        "session_id": r["session_id"],
+        "course_id": r["course_id"] or "",
+        "course_code": r["course_code"] or "",
+        "course_title": r["course_title"] or "",
+        "section": r["section"] or "",
+        "instructor_name": r["instructor_name"] or "",
+        "owner_username": r["owner_username"] or "",
+        "session_date": r["session_date"] or "",
+        "session_type": r["session_type"] or "regular",
+        "session_label": r["session_label"] or "",
+        "no_class_reason": r["no_class_reason"] or "",
+        "session_token": r["session_token"] or "",
+        "started_at": r["started_at"] or "",
+        "ended_at": r["ended_at"] or "",
+        "status": r["status"] or "active",
+        "present_cutoff_min": int(r["present_cutoff_min"] if r["present_cutoff_min"] is not None else 15),
+        "tardy_cutoff_min": int(r["tardy_cutoff_min"] if r["tardy_cutoff_min"] is not None else 30),
+        "records": records,
+        "device_locks": device_locks,
+        "created_at": r["created_at"] or "",
+        "updated_at": r["updated_at"] or "",
+    }
+
+
+def save_attendance_session_db(session_data: Dict[str, Any]) -> Dict[str, Any]:
+    """Inserts or updates an attendance session in SQLite (or Firestore when USE_FIREBASE=true)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.save_attendance_session_db(session_data)
+
+    data = dict(session_data or {})
+    cid = str(data.get("course_id") or "").strip()
+    if not cid:
+        raise ValueError("course_id is required to save an attendance session.")
+
+    sid = str(data.get("session_id") or f"att_{secrets.token_hex(6)}").strip()
+    tok = str(data.get("session_token") or secrets.token_urlsafe(24)).strip()
+    now_ts = time_utils.now_iso()
+    sdate = str(data.get("session_date") or time_utils.now_manila().strftime("%Y-%m-%d")).strip()
+    stype = str(data.get("session_type") or "regular").strip()
+    status_val = str(data.get("status") or ("no_class" if stype == "no_class" else "active")).strip()
+
+    try:
+        present_cutoff = int(data.get("present_cutoff_min", 15))
+    except (TypeError, ValueError):
+        present_cutoff = 15
+    try:
+        tardy_cutoff = int(data.get("tardy_cutoff_min", 30))
+    except (TypeError, ValueError):
+        tardy_cutoff = 30
+
+    records = data.get("records") if isinstance(data.get("records"), dict) else {}
+    device_locks = data.get("device_locks") if isinstance(data.get("device_locks"), dict) else {}
+    created_at = str(data.get("created_at") or now_ts).strip()
+
+    init_db()
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO attendance_sessions (
+                session_id, course_id, course_code, course_title, section,
+                instructor_name, owner_username, session_date, session_type,
+                session_label, no_class_reason, session_token, started_at,
+                ended_at, status, present_cutoff_min, tardy_cutoff_min,
+                records_json, device_locks_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(session_id) DO UPDATE SET
+                course_id = excluded.course_id,
+                course_code = excluded.course_code,
+                course_title = excluded.course_title,
+                section = excluded.section,
+                instructor_name = excluded.instructor_name,
+                owner_username = excluded.owner_username,
+                session_date = excluded.session_date,
+                session_type = excluded.session_type,
+                session_label = excluded.session_label,
+                no_class_reason = excluded.no_class_reason,
+                session_token = excluded.session_token,
+                started_at = excluded.started_at,
+                ended_at = excluded.ended_at,
+                status = excluded.status,
+                present_cutoff_min = excluded.present_cutoff_min,
+                tardy_cutoff_min = excluded.tardy_cutoff_min,
+                records_json = excluded.records_json,
+                device_locks_json = excluded.device_locks_json,
+                updated_at = excluded.updated_at
+            """,
+            (
+                sid,
+                cid,
+                str(data.get("course_code") or "").strip(),
+                str(data.get("course_title") or "").strip(),
+                str(data.get("section") or "").strip(),
+                str(data.get("instructor_name") or "").strip(),
+                str(data.get("owner_username") or "").strip(),
+                sdate,
+                stype,
+                str(data.get("session_label") or "").strip(),
+                str(data.get("no_class_reason") or "").strip(),
+                tok,
+                str(data.get("started_at") or "").strip(),
+                str(data.get("ended_at") or "").strip(),
+                status_val,
+                present_cutoff,
+                tardy_cutoff,
+                json.dumps(records, ensure_ascii=False),
+                json.dumps(device_locks, ensure_ascii=False),
+                created_at,
+                now_ts,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM attendance_sessions WHERE session_id = ?", (sid,)
+        ).fetchone()
+        return _row_to_attendance_session_dict(row) if row else dict(data, session_id=sid, session_token=tok)
+    finally:
+        conn.close()
+
+
+def get_attendance_session_db(session_id: str) -> Optional[Dict[str, Any]]:
+    """Loads a single attendance session by session_id from SQLite (or Firestore)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.get_attendance_session_db(session_id)
+    sid = str(session_id or "").strip()
+    if not sid:
+        return None
+    init_db()
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT * FROM attendance_sessions WHERE session_id = ?", (sid,)
+        ).fetchone()
+        return _row_to_attendance_session_dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def get_attendance_session_by_token_db(session_token: str) -> Optional[Dict[str, Any]]:
+    """Loads a single attendance session by its session_token from SQLite (or Firestore)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.get_attendance_session_by_token_db(session_token)
+    tok = str(session_token or "").strip()
+    if not tok:
+        return None
+    init_db()
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT * FROM attendance_sessions WHERE session_token = ?", (tok,)
+        ).fetchone()
+        return _row_to_attendance_session_dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def list_attendance_sessions_db(course_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Lists attendance sessions (optionally filtered by course_id), newest first."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.list_attendance_sessions_db(course_id=course_id)
+    init_db()
+    conn = get_db_connection()
+    try:
+        cid = str(course_id or "").strip() if course_id is not None else ""
+        if cid:
+            rows = conn.execute(
+                "SELECT * FROM attendance_sessions WHERE course_id = ? ORDER BY session_date DESC, started_at DESC, created_at DESC",
+                (cid,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM attendance_sessions ORDER BY session_date DESC, started_at DESC, created_at DESC"
+            ).fetchall()
+        return [_row_to_attendance_session_dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def delete_attendance_session_db(session_id: str) -> bool:
+    """Deletes an attendance session by session_id from SQLite (or Firestore)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.delete_attendance_session_db(session_id)
+    sid = str(session_id or "").strip()
+    if not sid:
+        return False
+    init_db()
+    conn = get_db_connection()
+    try:
+        cur = conn.execute("DELETE FROM attendance_sessions WHERE session_id = ?", (sid,))
+        conn.commit()
+        return cur.rowcount > 0
     finally:
         conn.close()

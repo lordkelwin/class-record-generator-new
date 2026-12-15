@@ -41,14 +41,16 @@ class TestRibbonSystem(unittest.TestCase):
         self.assertIn('id="ribbonBandSyllabus"', content)
         self.assertIn('id="ribbonBandApprovals"', content)
 
-        # 8 Corresponding Steps in Syllabus Creator Ribbon
+        # 10 Corresponding Steps in Syllabus Creator Ribbon
         self.assertIn('id="stepBtnTabSyllabus"', content)
         self.assertIn('id="stepBtnTabAssessments"', content)
         self.assertIn('id="stepBtnTabGantt"', content)
         self.assertIn('id="stepBtnTabGradebook"', content)
+        self.assertIn('id="stepBtnTabAttendance"', content)
         self.assertIn('id="stepBtnTabReceiptAck"', content)
         self.assertIn('id="stepBtnTabTos"', content)
         self.assertIn('id="stepBtnTabCloreport"', content)
+        self.assertIn('id="stepBtnTabCdioIga"', content)
         self.assertIn('id="stepBtnTabCqi"', content)
 
         # Official Output Exports in Syllabus Creator Ribbon
@@ -62,7 +64,7 @@ class TestRibbonSystem(unittest.TestCase):
         self.assertIn('id="ribbonStepActions"', content)
 
     def test_stepper_order_and_sequential_numbering(self):
-        """Test stepper ordering and sequential 1 to 8 badge numbering."""
+        """Test stepper ordering and sequential 1 to 10 badge numbering."""
         with open("templates/index.html", "r", encoding="utf-8") as f:
             content = f.read()
 
@@ -76,6 +78,7 @@ class TestRibbonSystem(unittest.TestCase):
             "stepBtnTabAssessments",
             "stepBtnTabGantt",
             "stepBtnTabGradebook",
+            "stepBtnTabAttendance",
             "stepBtnTabReceiptAck",
             "stepBtnTabTos",
             "stepBtnTabCloreport",
@@ -97,13 +100,14 @@ class TestRibbonSystem(unittest.TestCase):
             ("stepBtnTabAssessments", "2"),
             ("stepBtnTabGantt", "3"),
             ("stepBtnTabGradebook", "4"),
-            ("stepBtnTabReceiptAck", "5"),
-            ("stepBtnTabTos", "6"),
-            ("stepBtnTabCloreport", "7"),
-            ("stepBtnTabCdioIga", "8"),
-            ("stepBtnTabCqi", "9")
+            ("stepBtnTabAttendance", "5"),
+            ("stepBtnTabReceiptAck", "6"),
+            ("stepBtnTabTos", "7"),
+            ("stepBtnTabCloreport", "8"),
+            ("stepBtnTabCdioIga", "9"),
+            ("stepBtnTabCqi", "10")
         ]
-        self.assertEqual(len(matches), 9)
+        self.assertEqual(len(matches), 10)
         for i, (btn_id, num) in enumerate(expected_badges):
             self.assertEqual(matches[i][0], btn_id)
             self.assertEqual(matches[i][1].strip(), num)
@@ -122,18 +126,18 @@ class TestRibbonSystem(unittest.TestCase):
         tab_syl_block = content[tab_syl_idx:tab_assess_idx]
         self.assertIn("exportSyllabusPdf()", tab_syl_block, "Step 1 must have Export Syllabus PDF button")
 
-        # Step 3 (tab-gradebook) has export class record button
+        # Step 4 (tab-gradebook) has export class record button
         tab_gb_idx = content.find('id="tab-gradebook"')
-        tab_receipt_idx = content.find('id="tab-receipt-ack"')
-        tab_gb_block = content[tab_gb_idx:tab_receipt_idx]
-        self.assertIn("exportExcelWorkbook()", tab_gb_block, "Step 3 must have Export Class Record button")
+        tab_att_idx = content.find('id="tab-attendance"')
+        tab_gb_block = content[tab_gb_idx:tab_att_idx]
+        self.assertIn("exportExcelWorkbook()", tab_gb_block, "Step 4 must have Export Class Record button")
 
-        # Step 6 (tab-cloreport) has CLO export buttons
+        # Step 8 (tab-cloreport) has CLO export buttons
         tab_cqi_idx = content.find('id="tab-cqi"')
         tab_clo_idx = content.find('id="tab-cloreport"')
         tab_clo_block = content[tab_clo_idx:tab_cqi_idx]
-        self.assertIn("exportCloReportPdf()", tab_clo_block, "Step 6 must have Export CLO Report PDF")
-        self.assertIn("exportCloReportExcel()", tab_clo_block, "Step 6 must have Export CLO Report Excel")
+        self.assertIn("exportCloReportPdf()", tab_clo_block, "Step 8 must have Export CLO Report PDF")
+        self.assertIn("exportCloReportExcel()", tab_clo_block, "Step 8 must have Export CLO Report Excel")
 
     def test_javascript_ribbon_functions(self):
         """JavaScript ribbon switching functions must be present."""

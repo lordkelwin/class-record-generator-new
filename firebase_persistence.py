@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -42,6 +43,8 @@ _STUDENTS_CACHE: Optional[Tuple[float, int, Dict[str, Dict[str, Any]]]] = None
 _COURSES_CACHE: Dict[str, Tuple[float, int, Dict[str, Any]]] = {}
 _NOTIFS_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
 _ARCHIVED_CQI_CACHE: Optional[Tuple[float, int, List[Dict[str, Any]]]] = None
+_ATTENDANCE_CACHE: Dict[str, Tuple[float, int, Dict[str, Any]]] = {}
+_ATTENDANCE_LIST_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
 _COURSE_CHUNK_META: Dict[str, int] = {}
 
 
@@ -89,6 +92,29 @@ def invalidate_archived_cqi_cache() -> None:
         _ARCHIVED_CQI_CACHE = None
 
 
+def invalidate_attendance_cache(
+    session_id: Optional[str] = None, course_id: Optional[str] = None
+) -> None:
+    """Clears cached attendance session entries."""
+    with _CACHE_LOCK:
+        if session_id is None and course_id is None:
+            _ATTENDANCE_CACHE.clear()
+            _ATTENDANCE_LIST_CACHE.clear()
+            return
+        if session_id is not None:
+            sid = str(session_id or "").strip()
+            if sid:
+                _ATTENDANCE_CACHE.pop(sid, None)
+                _ATTENDANCE_CACHE.pop(_safe_doc_id(sid), None)
+        if course_id is not None:
+            cid = str(course_id or "").strip()
+            if cid:
+                _ATTENDANCE_LIST_CACHE.pop(cid, None)
+        else:
+            _ATTENDANCE_LIST_CACHE.clear()
+        _ATTENDANCE_LIST_CACHE.pop("__all__", None)
+
+
 def invalidate_all_caches() -> None:
     """Clears all Firestore in-memory TTL caches."""
     global _USERS_CACHE, _STUDENTS_CACHE, _ARCHIVED_CQI_CACHE
@@ -98,6 +124,8 @@ def invalidate_all_caches() -> None:
         _ARCHIVED_CQI_CACHE = None
         _COURSES_CACHE.clear()
         _NOTIFS_CACHE.clear()
+        _ATTENDANCE_CACHE.clear()
+        _ATTENDANCE_LIST_CACHE.clear()
         _COURSE_CHUNK_META.clear()
 
 
@@ -364,6 +392,23 @@ def load_students_from_db() -> Dict[str, Dict[str, Any]]:
     with _CACHE_LOCK:
         _STUDENTS_CACHE = (time.monotonic() + DEFAULT_CACHE_TTL_SECONDS, db_ident, copy.deepcopy(out))
     return out
+
+
+def get_student_by_id(student_id: str) -> Optional[Dict[str, Any]]:
+    """Fetches a single student record by student_id from Firestore (case-insensitive)."""
+    sid = str(student_id or "").strip()
+    if not sid:
+        return None
+    students = load_students_from_db()
+    if sid in students:
+        return students[sid]
+    sid_low = sid.lower()
+    sid_norm = re.sub(r"\s*-\s*", "-", sid_low)
+    for k, v in students.items():
+        k_norm = re.sub(r"\s*-\s*", "-", str(k).strip().lower())
+        if str(k).strip().lower() == sid_low or k_norm == sid_norm:
+            return v
+    return None
 
 
 def delete_student_from_db(student_id: str) -> bool:
@@ -1674,3 +1719,186 @@ def update_archived_cqi_revisit_db(
     ref.set(row)
     invalidate_archived_cqi_cache()
     return row
+
+
+# ==============================================================================
+# ATTENDANCE SESSIONS (Firestore collection: attendance_sessions)
+# ==============================================================================
+
+def _normalize_attendance_session_payload(session_data: Dict[str, Any]) -> Dict[str, Any]:
+    now_ts = time_utils.now_iso()
+    sid = str(session_data.get("session_id") or f"att_{secrets.token_hex(6)}").strip()
+    tok = str(session_data.get("session_token") or secrets.token_urlsafe(24)).strip()
+    sdate = str(session_data.get("session_date") or time_utils.now_manila().strftime("%Y-%m-%d")).strip()
+    stype = str(session_data.get("session_type") or "regular").strip()
+    status_val = str(session_data.get("status") or ("no_class" if stype == "no_class" else "active")).strip()
+
+    try:
+        present_cutoff = int(session_data.get("present_cutoff_min", 15))
+    except (TypeError, ValueError):
+        present_cutoff = 15
+    try:
+        tardy_cutoff = int(session_data.get("tardy_cutoff_min", 30))
+    except (TypeError, ValueError):
+        tardy_cutoff = 30
+
+    records = session_data.get("records")
+    if not isinstance(records, dict):
+        records = {}
+    device_locks = session_data.get("device_locks")
+    if not isinstance(device_locks, dict):
+        device_locks = {}
+
+    return {
+        "session_id": sid,
+        "course_id": str(session_data.get("course_id") or "").strip(),
+        "course_code": str(session_data.get("course_code") or "").strip(),
+        "course_title": str(session_data.get("course_title") or "").strip(),
+        "section": str(session_data.get("section") or "").strip(),
+        "instructor_name": str(session_data.get("instructor_name") or "").strip(),
+        "owner_username": str(session_data.get("owner_username") or "").strip(),
+        "session_date": sdate,
+        "session_type": stype,
+        "session_label": str(session_data.get("session_label") or "").strip(),
+        "no_class_reason": str(session_data.get("no_class_reason") or "").strip(),
+        "session_token": tok,
+        "started_at": str(session_data.get("started_at") or "").strip(),
+        "ended_at": str(session_data.get("ended_at") or "").strip(),
+        "status": status_val,
+        "present_cutoff_min": present_cutoff,
+        "tardy_cutoff_min": tardy_cutoff,
+        "records": copy.deepcopy(records),
+        "device_locks": copy.deepcopy(device_locks),
+        "created_at": str(session_data.get("created_at") or now_ts).strip(),
+        "updated_at": now_ts,
+    }
+
+
+def save_attendance_session_db(session_data: Dict[str, Any]) -> Dict[str, Any]:
+    """Saves or updates an attendance session in Firestore `attendance_sessions`."""
+    payload = _normalize_attendance_session_payload(session_data or {})
+    if not payload["course_id"]:
+        raise ValueError("course_id is required to save an attendance session.")
+    db = _get_db()
+    ref = db.collection("attendance_sessions").document(_safe_doc_id(payload["session_id"]))
+    snap = ref.get()
+    if snap.exists:
+        existing = snap.to_dict() or {}
+        if existing.get("created_at") and not session_data.get("created_at"):
+            payload["created_at"] = existing["created_at"]
+    ref.set(payload)
+    invalidate_attendance_cache(session_id=payload["session_id"], course_id=payload["course_id"])
+    return copy.deepcopy(payload)
+
+
+def get_attendance_session_db(session_id: str) -> Optional[Dict[str, Any]]:
+    """Fetches a single attendance session by session_id from Firestore."""
+    sid = str(session_id or "").strip()
+    if not sid:
+        return None
+    db = _get_db()
+    db_ident = id(db)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _ATTENDANCE_CACHE.get(sid)
+        if cached is not None:
+            exp, cached_db_id, cached_doc = cached
+            if cached_db_id == db_ident and exp > now:
+                return copy.deepcopy(cached_doc)
+
+    snap = db.collection("attendance_sessions").document(_safe_doc_id(sid)).get()
+    if not snap.exists:
+        return None
+    data = snap.to_dict() or {}
+    data.setdefault("session_id", sid)
+    with _CACHE_LOCK:
+        _ATTENDANCE_CACHE[sid] = (time.monotonic() + DEFAULT_CACHE_TTL_SECONDS, db_ident, copy.deepcopy(data))
+    return data
+
+
+def get_attendance_session_by_token_db(session_token: str) -> Optional[Dict[str, Any]]:
+    """Fetches a single attendance session by its unguessable session_token from Firestore."""
+    tok = str(session_token or "").strip()
+    if not tok:
+        return None
+    db = _get_db()
+    db_ident = id(db)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        for _, (exp, cached_db_id, cached_doc) in _ATTENDANCE_CACHE.items():
+            if cached_db_id == db_ident and exp > now and str(cached_doc.get("session_token") or "") == tok:
+                return copy.deepcopy(cached_doc)
+
+    for snap in db.collection("attendance_sessions").where("session_token", "==", tok).stream():
+        if not snap.exists:
+            continue
+        data = snap.to_dict() or {}
+        sid = str(data.get("session_id") or snap.id).strip()
+        data["session_id"] = sid
+        with _CACHE_LOCK:
+            _ATTENDANCE_CACHE[sid] = (time.monotonic() + DEFAULT_CACHE_TTL_SECONDS, db_ident, copy.deepcopy(data))
+        return data
+    return None
+
+
+def list_attendance_sessions_db(course_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Lists attendance sessions from Firestore, optionally filtered by course_id (newest first)."""
+    cid = str(course_id or "").strip() if course_id is not None else ""
+    cache_key = cid if cid else "__all__"
+    db = _get_db()
+    db_ident = id(db)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _ATTENDANCE_LIST_CACHE.get(cache_key)
+        if cached is not None:
+            exp, cached_db_id, cached_rows = cached
+            if cached_db_id == db_ident and exp > now:
+                return copy.deepcopy(cached_rows)
+
+    col = db.collection("attendance_sessions")
+    snaps = col.where("course_id", "==", cid).stream() if cid else col.stream()
+    rows: List[Dict[str, Any]] = []
+    for snap in snaps:
+        if not snap.exists:
+            continue
+        data = snap.to_dict() or {}
+        sid = str(data.get("session_id") or snap.id).strip()
+        data["session_id"] = sid
+        rows.append(data)
+
+    rows.sort(
+        key=lambda r: (
+            str(r.get("session_date") or ""),
+            str(r.get("started_at") or ""),
+            str(r.get("created_at") or ""),
+        ),
+        reverse=True,
+    )
+    with _CACHE_LOCK:
+        _ATTENDANCE_LIST_CACHE[cache_key] = (
+            time.monotonic() + DEFAULT_CACHE_TTL_SECONDS,
+            db_ident,
+            copy.deepcopy(rows),
+        )
+        for r in rows:
+            _ATTENDANCE_CACHE[r["session_id"]] = (
+                time.monotonic() + DEFAULT_CACHE_TTL_SECONDS,
+                db_ident,
+                copy.deepcopy(r),
+            )
+    return rows
+
+
+def delete_attendance_session_db(session_id: str) -> bool:
+    """Deletes an attendance session from Firestore."""
+    sid = str(session_id or "").strip()
+    if not sid:
+        return False
+    db = _get_db()
+    ref = db.collection("attendance_sessions").document(_safe_doc_id(sid))
+    snap = ref.get()
+    existed = snap.exists
+    cid = (snap.to_dict() or {}).get("course_id") if existed else None
+    ref.delete()
+    invalidate_attendance_cache(session_id=sid, course_id=cid)
+    return bool(existed)

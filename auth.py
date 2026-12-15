@@ -825,6 +825,8 @@ def install_auth(app) -> None:
             or path in ("/auth/google-login", "/student/google-login")
             or path.startswith("/static")
             or path == "/api/roster-template.csv"
+            or path.startswith("/attendance/check-in/")
+            or path.startswith("/api/attendance/public/")
         ):
             return None
         user = current_user()

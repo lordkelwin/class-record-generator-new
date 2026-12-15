@@ -29,6 +29,7 @@ const NETWORK_ONLY_PATHS = [
   '/change-password',
   '/admin',
   '/dashboard',
+  '/attendance',
 ];
 
 const NETWORK_ONLY_CROSS_ORIGINS = [

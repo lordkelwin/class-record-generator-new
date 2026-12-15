@@ -1,0 +1,1127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <script>(function(){try{var t=localStorage.getItem('usep_theme');if(t==='dark')document.documentElement.setAttribute('data-theme','dark');}catch(e){}})();</script>
+  <title>Class Attendance Check-In | USeP College of Engineering</title>
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/coe_favicon.png" />
+  <link rel="shortcut icon" href="/static/favicon.ico" />
+  <link rel="stylesheet" href="/static/usep-design-tokens.css" />
+  <style>
+    :root {
+      --att-bg: var(--usep-auth-gradient, linear-gradient(135deg, #641313 0%, #7f1d1d 45%, #1e3a8a 100%));
+      --att-surface: var(--usep-surface, #ffffff);
+      --att-surface-subtle: var(--usep-surface-subtle, #f8fafc);
+      --att-border: var(--usep-border, #cbd5e1);
+      --att-border-subtle: var(--usep-border-subtle, #e2e8f0);
+      --att-text: var(--usep-text, #0f172a);
+      --att-text-secondary: var(--usep-text-secondary, #334155);
+      --att-muted: var(--usep-muted, #64748b);
+      --att-maroon: var(--usep-maroon, #7f1d1d);
+      --att-maroon-light: var(--usep-maroon-light, #991b1b);
+      --att-maroon-dark: var(--usep-maroon-dark, #5f1212);
+      --att-primary: var(--usep-primary, #1d4ed8);
+      --att-success: var(--usep-success, #15803d);
+      --att-success-dark: var(--usep-success-dark, #166534);
+      --att-success-bg: var(--usep-success-bg, #dcfce7);
+      --att-success-border: var(--usep-success-border, #bbf7d0);
+      --att-warning: var(--usep-warning, #d97706);
+      --att-warning-dark: var(--usep-warning-dark, #92400e);
+      --att-warning-bg: var(--usep-warning-bg, #fef3c7);
+      --att-warning-border: var(--usep-warning-border, #fde68a);
+      --att-danger: var(--usep-danger, #b91c1c);
+      --att-danger-dark: var(--usep-danger-dark, #991b1b);
+      --att-danger-bg: var(--usep-danger-bg, #fee2e2);
+      --att-danger-border: var(--usep-danger-border, #fecaca);
+      --att-info-dark: var(--usep-info-dark, #1e3a8a);
+      --att-info-bg: var(--usep-info-bg, #eff6ff);
+      --att-info-border: var(--usep-info-border, #bfdbfe);
+    }
+    :root[data-theme="dark"] {
+      --att-bg: linear-gradient(135deg, #0b1120 0%, #2a0d1b 50%, #0f172a 100%);
+      --att-surface: #1e293b;
+      --att-surface-subtle: #162032;
+      --att-border: #334155;
+      --att-border-subtle: #283548;
+      --att-text: #f8fafc;
+      --att-text-secondary: #cbd5e1;
+      --att-muted: #94a3b8;
+      --att-maroon: #fb7185;
+      --att-maroon-light: #fda4af;
+      --att-maroon-dark: #f43f5e;
+      --att-primary: #60a5fa;
+      --att-success: #34d399;
+      --att-success-dark: #6ee7b7;
+      --att-success-bg: rgba(16, 185, 129, 0.16);
+      --att-success-border: rgba(52, 211, 153, 0.36);
+      --att-warning: #fbbf24;
+      --att-warning-dark: #fde68a;
+      --att-warning-bg: rgba(245, 158, 11, 0.16);
+      --att-warning-border: rgba(251, 191, 36, 0.35);
+      --att-danger: #fb7185;
+      --att-danger-dark: #fda4af;
+      --att-danger-bg: rgba(244, 63, 94, 0.16);
+      --att-danger-border: rgba(251, 113, 133, 0.36);
+      --att-info-dark: #bae6fd;
+      --att-info-bg: rgba(56, 189, 248, 0.14);
+      --att-info-border: rgba(56, 189, 248, 0.32);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html {
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: var(--usep-font-sans, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif);
+      color: var(--att-text);
+      background: var(--att-bg);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-start;
+      padding: 18px 14px 32px;
+    }
+
+    .att-shell {
+      width: 100%;
+      max-width: 480px;
+      margin: auto 0;
+    }
+
+    .att-card {
+      position: relative;
+      background: var(--att-surface);
+      border: 1px solid var(--att-border);
+      border-radius: 18px;
+      box-shadow: 0 24px 56px -12px rgba(2, 6, 23, 0.38);
+      overflow: hidden;
+    }
+    .att-card::before {
+      content: "";
+      display: block;
+      height: 5px;
+      width: 100%;
+      background: linear-gradient(90deg, #7f1d1d 0%, #f59e0b 50%, #1e3a8a 100%);
+    }
+
+    .att-card-header {
+      position: relative;
+      padding: 18px 20px 14px;
+      text-align: center;
+      border-bottom: 1px solid var(--att-border-subtle);
+      background: var(--att-surface-subtle);
+    }
+
+    .att-theme-btn {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      appearance: none;
+      border: 1px solid var(--att-border);
+      background: var(--att-surface);
+      color: var(--att-text);
+      border-radius: 999px;
+      padding: 6px 11px;
+      font-family: inherit;
+      font-size: 0.74rem;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-height: 32px;
+      transition: background 150ms ease, border-color 150ms ease;
+    }
+    .att-theme-btn:hover {
+      border-color: var(--att-primary);
+    }
+
+    .att-seal-ring {
+      width: 72px;
+      height: 72px;
+      margin: 2px auto 10px;
+      padding: 5px;
+      border-radius: 50%;
+      background: #ffffff;
+      border: 2px solid #fde68a;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.1);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .att-seal-ring img {
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      object-fit: contain;
+      background: #ffffff;
+    }
+
+    .att-eyebrow {
+      font-size: 0.69rem;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--att-warning-dark);
+      margin-bottom: 3px;
+    }
+    .att-title {
+      margin: 0;
+      font-family: var(--usep-font-display, Georgia, serif);
+      font-size: 1.24rem;
+      font-weight: 700;
+      color: var(--att-maroon);
+      line-height: 1.25;
+    }
+
+    .att-card-body {
+      padding: 18px 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .att-meta-box {
+      background: var(--att-surface-subtle);
+      border: 1px solid var(--att-border-subtle);
+      border-radius: 12px;
+      padding: 13px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .att-meta-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .att-course-code {
+      font-size: 1.04rem;
+      font-weight: 800;
+      color: var(--att-text);
+      line-height: 1.25;
+    }
+    .att-course-title {
+      font-size: 0.85rem;
+      color: var(--att-text-secondary);
+      line-height: 1.35;
+      margin-top: 2px;
+    }
+    .att-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px 12px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--att-border);
+      font-size: 0.78rem;
+    }
+    .att-meta-item-label {
+      font-size: 0.68rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--att-muted);
+    }
+    .att-meta-item-val {
+      font-weight: 700;
+      color: var(--att-text);
+      margin-top: 1px;
+      word-break: break-word;
+    }
+
+    .att-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.73rem;
+      font-weight: 800;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .att-pill--regular {
+      background: var(--att-info-bg);
+      color: var(--att-info-dark);
+      border-color: var(--att-info-border);
+    }
+    .att-pill--makeup {
+      background: var(--att-warning-bg);
+      color: var(--att-warning-dark);
+      border-color: var(--att-warning-border);
+    }
+    .att-pill--noclass {
+      background: var(--att-surface-subtle);
+      color: var(--att-text-secondary);
+      border-color: var(--att-border);
+    }
+    .att-pill--present {
+      background: var(--att-success-bg);
+      color: var(--att-success-dark);
+      border-color: var(--att-success-border);
+    }
+    .att-pill--tardy {
+      background: var(--att-warning-bg);
+      color: var(--att-warning-dark);
+      border-color: var(--att-warning-border);
+    }
+    .att-pill--closed {
+      background: var(--att-danger-bg);
+      color: var(--att-danger-dark);
+      border-color: var(--att-danger-border);
+    }
+
+    .att-window-banner {
+      border-radius: 12px;
+      padding: 12px 14px;
+      border: 1px solid transparent;
+      border-left-width: 4px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 0.88rem;
+      font-weight: 800;
+    }
+    .att-window-banner--present {
+      background: var(--att-success-bg);
+      color: var(--att-success-dark);
+      border-color: var(--att-success-border);
+      border-left-color: var(--att-success);
+    }
+    .att-window-banner--tardy {
+      background: var(--att-warning-bg);
+      color: var(--att-warning-dark);
+      border-color: var(--att-warning-border);
+      border-left-color: var(--att-warning);
+    }
+    .att-window-banner--closed {
+      background: var(--att-danger-bg);
+      color: var(--att-danger-dark);
+      border-color: var(--att-danger-border);
+      border-left-color: var(--att-danger);
+    }
+    .att-window-banner--info {
+      background: var(--att-info-bg);
+      color: var(--att-info-dark);
+      border-color: var(--att-info-border);
+      border-left-color: var(--att-primary);
+    }
+    .att-countdown-num {
+      font-family: var(--usep-font-mono, ui-monospace, monospace);
+      font-size: 0.96rem;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .att-alert {
+      border-radius: 11px;
+      padding: 12px 14px;
+      font-size: 0.84rem;
+      line-height: 1.45;
+      border: 1px solid transparent;
+      border-left-width: 4px;
+      font-weight: 600;
+    }
+    .att-alert--danger {
+      background: var(--att-danger-bg);
+      color: var(--att-danger-dark);
+      border-color: var(--att-danger-border);
+      border-left-color: var(--att-danger);
+    }
+    .att-alert--warning {
+      background: var(--att-warning-bg);
+      color: var(--att-warning-dark);
+      border-color: var(--att-warning-border);
+      border-left-color: var(--att-warning);
+    }
+    .att-alert--success {
+      background: var(--att-success-bg);
+      color: var(--att-success-dark);
+      border-color: var(--att-success-border);
+      border-left-color: var(--att-success);
+    }
+
+    .att-field-label {
+      display: block;
+      font-size: 0.74rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--att-text-secondary);
+      margin-bottom: 6px;
+    }
+    .att-input {
+      width: 100%;
+      padding: 12px 14px;
+      border: 1.5px solid var(--att-border);
+      border-radius: 11px;
+      background: var(--att-surface);
+      color: var(--att-text);
+      font-family: inherit;
+      font-size: 1rem;
+      font-weight: 600;
+      min-height: 46px;
+      transition: border-color 150ms ease, box-shadow 150ms ease;
+    }
+    .att-input:focus {
+      outline: none;
+      border-color: var(--att-primary);
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.25);
+    }
+
+    .att-btn {
+      width: 100%;
+      min-height: 46px;
+      border: 1px solid transparent;
+      border-radius: 11px;
+      padding: 11px 16px;
+      font-family: inherit;
+      font-size: 0.94rem;
+      font-weight: 800;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: transform 120ms ease, opacity 150ms ease, background 150ms ease;
+    }
+    .att-btn:active { transform: scale(0.985); }
+    .att-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .att-btn--primary {
+      background: linear-gradient(135deg, #7f1d1d 0%, #991b1b 100%);
+      color: #ffffff;
+      border-color: #5f1212;
+    }
+    :root[data-theme="dark"] .att-btn--primary {
+      background: linear-gradient(135deg, #be123c 0%, #e11d48 100%);
+      border-color: #fb7185;
+    }
+    .att-btn--confirm {
+      background: linear-gradient(135deg, #15803d 0%, #16a34a 100%);
+      color: #ffffff;
+      border-color: #166534;
+    }
+    .att-btn--secondary {
+      background: var(--att-surface-subtle);
+      color: var(--att-text);
+      border-color: var(--att-border);
+    }
+
+    .att-step-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .att-step-hint {
+      font-size: 0.78rem;
+      color: var(--att-muted);
+      line-height: 1.45;
+      margin: 0;
+    }
+
+    .att-preview-box,
+    .att-receipt-card {
+      background: var(--att-surface-subtle);
+      border: 1px solid var(--att-border);
+      border-radius: 12px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .att-receipt-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 10px;
+      font-size: 0.84rem;
+      border-bottom: 1px dashed var(--att-border-subtle);
+      padding-bottom: 6px;
+    }
+    .att-receipt-row:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+    .att-receipt-key {
+      font-size: 0.75rem;
+      font-weight: 700;
+      color: var(--att-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      flex-shrink: 0;
+    }
+    .att-receipt-val {
+      font-weight: 700;
+      color: var(--att-text);
+      text-align: right;
+      word-break: break-word;
+    }
+    .att-sig-box {
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+    }
+    .att-sig-img {
+      max-width: 100%;
+      max-height: 82px;
+      object-fit: contain;
+      display: block;
+    }
+    .att-hash-code {
+      font-family: var(--usep-font-mono, ui-monospace, monospace);
+      font-size: 0.73rem;
+      background: var(--att-surface);
+      border: 1px solid var(--att-border);
+      padding: 3px 8px;
+      border-radius: 6px;
+      word-break: break-all;
+      color: var(--att-text-secondary);
+    }
+
+    .att-btn-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .att-hidden { display: none !important; }
+
+    .att-footer {
+      margin-top: 14px;
+      text-align: center;
+      font-size: 0.74rem;
+      color: rgba(241, 245, 249, 0.86);
+      line-height: 1.4;
+    }
+
+    @media (max-width: 420px) {
+      body { padding: 10px 10px 24px; }
+      .att-card-header { padding: 16px 14px 12px; }
+      .att-card-body { padding: 14px 14px 18px; }
+      .att-meta-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main class="att-shell">
+    <section class="att-card" aria-label="Student Attendance Check-In">
+      <header class="att-card-header">
+        <button type="button" id="btnThemeToggle" class="att-theme-btn" data-theme-toggle aria-pressed="false" title="Toggle Night Mode / Light Mode">🌙 Night</button>
+        <div class="att-seal-ring">
+          <img src="/static/image1.jpg" alt="University of Southeastern Philippines Official Logo" />
+        </div>
+        <div class="att-eyebrow">University of Southeastern Philippines</div>
+        <h1 class="att-title">Class Attendance Check-In</h1>
+      </header>
+
+      <div class="att-card-body">
+        {% if invalid_session %}
+          <div class="att-alert att-alert--danger" role="alert">
+            <strong>Invalid or Expired Attendance QR Code.</strong><br />
+            Please ask your instructor for the active class QR code link.
+          </div>
+        {% else %}
+          <!-- Course & Session Metadata -->
+          <div class="att-meta-box" id="attMetaBox">
+            <div class="att-meta-top">
+              <div>
+                <div class="att-course-code" id="attCourseCode">
+                  {{ (course_info.get('course_code') if course_info else '') or (session_info.get('course_code') if session_info else 'Course') }}
+                </div>
+                <div class="att-course-title" id="attCourseTitle">
+                  {{ (course_info.get('course_title') if course_info else '') or (session_info.get('course_title') if session_info else '') }}
+                </div>
+              </div>
+              <div id="attSessionTypeBadge">
+                {% if session_info and session_info.get('session_type') == 'make_up' %}
+                  <span class="att-pill att-pill--makeup">📅 Make-Up Class</span>
+                {% elif session_info and (session_info.get('session_type') == 'no_class' or session_info.get('status') == 'no_class') %}
+                  <span class="att-pill att-pill--noclass">🚫 No Class Conducted</span>
+                {% else %}
+                  <span class="att-pill att-pill--regular">📘 Regular Class</span>
+                {% endif %}
+              </div>
+            </div>
+            <div class="att-meta-grid">
+              <div>
+                <div class="att-meta-item-label">Section</div>
+                <div class="att-meta-item-val" id="attSectionVal">{{ (course_info.get('section') if course_info else '') or (session_info.get('section') if session_info else '—') }}</div>
+              </div>
+              <div>
+                <div class="att-meta-item-label">Session Date (PST)</div>
+                <div class="att-meta-item-val" id="attDateVal">{{ (session_info.get('session_date') if session_info else '') or '—' }}</div>
+              </div>
+              <div style="grid-column: 1 / -1;">
+                <div class="att-meta-item-label">Instructor</div>
+                <div class="att-meta-item-val" id="attInstructorVal">{{ (course_info.get('instructor_name') if course_info else '') or (session_info.get('instructor_name') if session_info else '—') }}</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Live Window Banner -->
+          <div id="attWindowBanner" class="att-window-banner att-window-banner--info" role="status">
+            <span id="attWindowLabel">Checking session status...</span>
+            <span id="attWindowTimer" class="att-countdown-num"></span>
+          </div>
+
+          <!-- Global Feedback / Error Alert -->
+          <div id="attInlineError" class="att-alert att-alert--danger att-hidden" role="alert"></div>
+
+          <!-- Anti-Proxy Single-Device Lock Alert + Existing Receipt -->
+          <div id="attDeviceLockPanel" class="att-step-panel att-hidden">
+            <div class="att-alert att-alert--warning" role="alert">
+              <strong>One Student Per Device Policy:</strong><br />
+              Attendance has already been recorded on this device for this class session. Only one student attendance per device is permitted.
+            </div>
+            <div id="attLockedReceiptCard" class="att-receipt-card"></div>
+          </div>
+
+          <!-- Step 1: Enter Student ID -->
+          <div id="attStep1Card" class="att-step-panel">
+            <form id="attLookupForm" novalidate>
+              <label for="attStudentIdInput" class="att-field-label">Student ID Number</label>
+              <input
+                type="text"
+                id="attStudentIdInput"
+                class="att-input"
+                placeholder="YYYY-NNNNN"
+                autocomplete="off"
+                autocapitalize="characters"
+                spellcheck="false"
+                required
+              />
+              <p class="att-step-hint" style="margin-top:6px;">
+                Enter your official USeP Student ID enrolled in this section. Only one student attendance may be confirmed from this device per session.
+              </p>
+              <div style="margin-top:12px;">
+                <button type="submit" id="attVerifyBtn" class="att-btn att-btn--primary">Verify Student ID</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Step 2: Confirm Identity -->
+          <div id="attStep2Card" class="att-step-panel att-hidden">
+            <div class="att-preview-box">
+              <div style="font-size:0.78rem; font-weight:800; text-transform:uppercase; letter-spacing:0.04em; color:var(--att-muted);">
+                Verify Your Enrolled Details
+              </div>
+              <div class="att-receipt-row">
+                <span class="att-receipt-key">Full Name</span>
+                <span class="att-receipt-val" id="attPreviewName">—</span>
+              </div>
+              <div class="att-receipt-row">
+                <span class="att-receipt-key">Student ID</span>
+                <span class="att-receipt-val" id="attPreviewId">—</span>
+              </div>
+              <div class="att-receipt-row">
+                <span class="att-receipt-key">Course / Section</span>
+                <span class="att-receipt-val" id="attPreviewCourse">—</span>
+              </div>
+              <div class="att-receipt-row">
+                <span class="att-receipt-key">Active Status</span>
+                <span class="att-receipt-val" id="attPreviewStatus"></span>
+              </div>
+            </div>
+            <div class="att-btn-stack">
+              <button type="button" id="attConfirmBtn" class="att-btn att-btn--confirm">✓ Confirm Attendance</button>
+              <button type="button" id="attBackBtn" class="att-btn att-btn--secondary">Back / Edit ID</button>
+            </div>
+          </div>
+
+          <!-- Step 3: Confirmed Receipt -->
+          <div id="attConfirmedCard" class="att-step-panel att-hidden">
+            <div class="att-alert att-alert--success" role="status">
+              <strong>✓ Attendance Confirmed!</strong> Your attendance has been recorded with your electronic signature and Philippine Standard Time (PST) timestamp.
+            </div>
+            <div id="attConfirmedReceiptCard" class="att-receipt-card"></div>
+          </div>
+        {% endif %}
+      </div>
+    </section>
+
+    <footer class="att-footer">
+      University of Southeastern Philippines &middot; College of Engineering &middot; Official Attendance Verification
+    </footer>
+  </main>
+
+  <script>
+    window.__ATT_CHECKIN_BOOTSTRAP__ = {
+      sessionToken: {{ (session_token or "")|tojson }},
+      sessionInfo: {{ (session_info or {})|tojson }},
+      courseInfo: {{ (course_info or {})|tojson }},
+      windowInfo: {{ (window_info or {})|tojson }},
+      existingReceipt: {{ (existing_receipt or None)|tojson }},
+      invalidSession: {{ (True if invalid_session else False)|tojson }},
+      csrfToken: {{ (csrf_token() if csrf_token is defined else "")|tojson }}
+    };
+  </script>
+  <script>
+    (function () {
+      "use strict";
+
+      const boot = window.__ATT_CHECKIN_BOOTSTRAP__ || {};
+      const sessionToken = String(boot.sessionToken || "");
+      const sessionInfo = boot.sessionInfo || {};
+      const courseInfo = boot.courseInfo || {};
+      const windowInfo = boot.windowInfo || {};
+      const csrfToken = String(boot.csrfToken || "");
+      const RECEIPT_LS_KEY = "usep_att_receipt_" + sessionToken;
+      const CLIENT_UID_KEY = "usep_att_client_uid";
+      const THEME_LS_KEY = "usep_theme";
+
+      function initThemeToggle() {
+        const btn = document.getElementById("btnThemeToggle");
+        function getActiveTheme() {
+          try {
+            const stored = localStorage.getItem(THEME_LS_KEY);
+            if (stored === "dark" || stored === "light") return stored;
+          } catch (_) {}
+          return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+        }
+        function applyTheme(next) {
+          const theme = next === "dark" ? "dark" : "light";
+          document.documentElement.setAttribute("data-theme", theme);
+          try { localStorage.setItem(THEME_LS_KEY, theme); } catch (_) {}
+          if (btn) {
+            btn.setAttribute("aria-pressed", theme === "dark" ? "true" : "false");
+            btn.textContent = theme === "dark" ? "☀️ Light" : "🌙 Night";
+          }
+        }
+        applyTheme(getActiveTheme());
+        if (btn) {
+          btn.addEventListener("click", function () {
+            applyTheme(getActiveTheme() === "dark" ? "light" : "dark");
+          });
+        }
+      }
+
+      initThemeToggle();
+      if (boot.invalidSession || !sessionToken) {
+        return;
+      }
+
+      function esc(val) {
+        if (val === null || val === undefined) return "";
+        return String(val)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function formatMmSs(totalSec) {
+        const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+        const mins = Math.floor(s / 60);
+        const secs = s % 60;
+        return String(mins).padStart(2, "0") + ":" + String(secs).padStart(2, "0");
+      }
+
+      function getOrCreateClientUid() {
+        try {
+          let uid = localStorage.getItem(CLIENT_UID_KEY);
+          if (uid && uid.length >= 8) return uid;
+          if (window.crypto && typeof window.crypto.randomUUID === "function") {
+            uid = window.crypto.randomUUID();
+          } else {
+            uid = "u_" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+          }
+          localStorage.setItem(CLIENT_UID_KEY, uid);
+          return uid;
+        } catch (_) {
+          return "ephemeral_" + Date.now().toString(36);
+        }
+      }
+
+      function fallbackHashHex(str) {
+        let h1 = 0xdeadbeef ^ str.length;
+        let h2 = 0x41c6ce57 ^ str.length;
+        for (let i = 0; i < str.length; i += 1) {
+          const ch = str.charCodeAt(i);
+          h1 = Math.imul(h1 ^ ch, 2654435761);
+          h2 = Math.imul(h2 ^ ch, 1597334677);
+        }
+        h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+        h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+        return ((h2 >>> 0).toString(16).padStart(8, "0") + (h1 >>> 0).toString(16).padStart(8, "0")).repeat(4);
+      }
+
+      async function getDeviceFingerprint() {
+        const clientUid = getOrCreateClientUid();
+        let tz = "";
+        try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (_) {}
+        const raw = [
+          clientUid,
+          navigator.userAgent || "",
+          navigator.language || "",
+          (window.screen ? window.screen.width + "x" + window.screen.height : ""),
+          tz,
+          String(navigator.hardwareConcurrency || "")
+        ].join("|");
+        try {
+          if (window.crypto && window.crypto.subtle && typeof TextEncoder !== "undefined") {
+            const bytes = new TextEncoder().encode(raw);
+            const digest = await window.crypto.subtle.digest("SHA-256", bytes);
+            const arr = Array.from(new Uint8Array(digest));
+            return arr.map(function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+          }
+        } catch (_) {}
+        return fallbackHashHex(raw);
+      }
+
+      function loadLocalReceipt() {
+        try {
+          const raw = localStorage.getItem(RECEIPT_LS_KEY);
+          if (!raw) return null;
+          const parsed = JSON.parse(raw);
+          return parsed && typeof parsed === "object" ? parsed : null;
+        } catch (_) {
+          return null;
+        }
+      }
+
+      function saveLocalReceipt(receipt) {
+        if (!receipt || typeof receipt !== "object") return;
+        try {
+          localStorage.setItem(RECEIPT_LS_KEY, JSON.stringify(receipt));
+        } catch (_) {}
+      }
+
+      function renderReceiptHtml(receipt) {
+        const r = receipt || {};
+        const fullName = r.full_name || r.name || "—";
+        const studentId = r.student_id || "—";
+        const statusVal = String(r.status || "Present");
+        const statusLow = statusVal.toLowerCase();
+        const pillCls = statusLow === "tardy"
+          ? "att-pill--tardy"
+          : (statusLow === "absent" ? "att-pill--closed" : "att-pill--present");
+        const pstTime = r.checked_in_display_pst || r.checked_in_at || "—";
+        const sigSrc = r.signature_data_uri || r.signature_data || r.signature_url || "";
+        const verHash = r.verification_hash || "—";
+
+        let sigBlock = "";
+        if (sigSrc) {
+          sigBlock =
+            '<div class="att-sig-box">' +
+              '<img class="att-sig-img" src="' + esc(sigSrc) + '" alt="Student Electronic Signature" />' +
+              '<span style="font-size:0.68rem;color:#475569;font-weight:700;">Verified Electronic Signature</span>' +
+            "</div>";
+        }
+
+        return (
+          '<div class="att-receipt-row"><span class="att-receipt-key">Full Name</span><span class="att-receipt-val">' + esc(fullName) + "</span></div>" +
+          '<div class="att-receipt-row"><span class="att-receipt-key">Student ID</span><span class="att-receipt-val">' + esc(studentId) + "</span></div>" +
+          '<div class="att-receipt-row"><span class="att-receipt-key">Status</span><span class="att-receipt-val"><span class="att-pill ' + pillCls + '">' + esc(statusVal) + "</span></span></div>" +
+          '<div class="att-receipt-row"><span class="att-receipt-key">PST Timestamp</span><span class="att-receipt-val">' + esc(pstTime) + "</span></div>" +
+          sigBlock +
+          '<div class="att-receipt-row"><span class="att-receipt-key">Verification Hash</span><span class="att-receipt-val"><code class="att-hash-code">' + esc(verHash) + "</code></span></div>"
+        );
+      }
+
+      const step1Card = document.getElementById("attStep1Card");
+      const step2Card = document.getElementById("attStep2Card");
+      const confirmedCard = document.getElementById("attConfirmedCard");
+      const deviceLockPanel = document.getElementById("attDeviceLockPanel");
+      const lockedReceiptCard = document.getElementById("attLockedReceiptCard");
+      const confirmedReceiptCard = document.getElementById("attConfirmedReceiptCard");
+      const inlineError = document.getElementById("attInlineError");
+      const lookupForm = document.getElementById("attLookupForm");
+      const studentIdInput = document.getElementById("attStudentIdInput");
+      const verifyBtn = document.getElementById("attVerifyBtn");
+      const confirmBtn = document.getElementById("attConfirmBtn");
+      const backBtn = document.getElementById("attBackBtn");
+      const windowBanner = document.getElementById("attWindowBanner");
+      const windowLabel = document.getElementById("attWindowLabel");
+      const windowTimer = document.getElementById("attWindowTimer");
+
+      const previewName = document.getElementById("attPreviewName");
+      const previewId = document.getElementById("attPreviewId");
+      const previewCourse = document.getElementById("attPreviewCourse");
+      const previewStatus = document.getElementById("attPreviewStatus");
+
+      let currentMatchedStudent = null;
+      let isDeviceLockedOrConfirmed = false;
+      const mountTs = Date.now();
+      const initialPresentSec = Number(windowInfo.present_remaining_sec || 0);
+      const initialTardySec = Number(windowInfo.tardy_remaining_sec || 0);
+      let currentLiveWindowStatus = String(windowInfo.window_status || "Present");
+      let currentIsOpen = Boolean(
+        windowInfo.is_open !== undefined
+          ? windowInfo.is_open
+          : (sessionInfo.status === "active")
+      );
+
+      function showError(msg) {
+        if (!inlineError) return;
+        if (!msg) {
+          inlineError.textContent = "";
+          inlineError.classList.add("att-hidden");
+          return;
+        }
+        inlineError.textContent = msg;
+        inlineError.classList.remove("att-hidden");
+      }
+
+      function showDeviceLockView(receipt) {
+        isDeviceLockedOrConfirmed = true;
+        showError("");
+        if (step1Card) step1Card.classList.add("att-hidden");
+        if (step2Card) step2Card.classList.add("att-hidden");
+        if (confirmedCard) confirmedCard.classList.add("att-hidden");
+        if (lockedReceiptCard) lockedReceiptCard.innerHTML = renderReceiptHtml(receipt);
+        if (deviceLockPanel) deviceLockPanel.classList.remove("att-hidden");
+      }
+
+      function showConfirmedView(receipt) {
+        isDeviceLockedOrConfirmed = true;
+        showError("");
+        saveLocalReceipt(receipt);
+        if (step1Card) step1Card.classList.add("att-hidden");
+        if (step2Card) step2Card.classList.add("att-hidden");
+        if (deviceLockPanel) deviceLockPanel.classList.add("att-hidden");
+        if (confirmedReceiptCard) confirmedReceiptCard.innerHTML = renderReceiptHtml(receipt);
+        if (confirmedCard) confirmedCard.classList.remove("att-hidden");
+      }
+
+      function updatePreviewStatusBadge() {
+        if (!previewStatus) return;
+        const st = currentLiveWindowStatus === "Tardy" ? "Tardy" : "Present";
+        const cls = st === "Tardy" ? "att-pill--tardy" : "att-pill--present";
+        previewStatus.innerHTML = '<span class="att-pill ' + cls + '">' + esc(st) + "</span>";
+      }
+
+      function updateWindowBanner() {
+        if (!windowBanner || !windowLabel || !windowTimer) return;
+        const sessStatus = String(sessionInfo.status || "");
+        const sessType = String(sessionInfo.session_type || "");
+
+        if (sessType === "no_class" || sessStatus === "no_class") {
+          currentIsOpen = false;
+          windowBanner.className = "att-window-banner att-window-banner--info";
+          windowLabel.textContent = "No Class Conducted" + (sessionInfo.no_class_reason ? " — " + sessionInfo.no_class_reason : "");
+          windowTimer.textContent = "";
+          if (!isDeviceLockedOrConfirmed && step1Card) step1Card.classList.add("att-hidden");
+          return;
+        }
+
+        if (sessStatus !== "active") {
+          currentIsOpen = false;
+          windowBanner.className = "att-window-banner att-window-banner--closed";
+          windowLabel.textContent = "Session Closed";
+          windowTimer.textContent = "";
+          if (!isDeviceLockedOrConfirmed) {
+            if (verifyBtn) verifyBtn.disabled = true;
+            if (confirmBtn) confirmBtn.disabled = true;
+          }
+          return;
+        }
+
+        const elapsedSinceMount = Math.floor((Date.now() - mountTs) / 1000);
+        const presentLeft = Math.max(0, initialPresentSec - elapsedSinceMount);
+        const tardyLeft = Math.max(0, initialTardySec - elapsedSinceMount);
+
+        if (presentLeft > 0) {
+          currentLiveWindowStatus = "Present";
+          currentIsOpen = true;
+          windowBanner.className = "att-window-banner att-window-banner--present";
+          windowLabel.textContent = "Present Window";
+          windowTimer.textContent = formatMmSs(presentLeft) + " left";
+        } else if (tardyLeft > 0) {
+          currentLiveWindowStatus = "Tardy";
+          currentIsOpen = true;
+          windowBanner.className = "att-window-banner att-window-banner--tardy";
+          windowLabel.textContent = "Tardy Window";
+          windowTimer.textContent = formatMmSs(tardyLeft) + " left";
+        } else if (windowInfo.is_open && (windowInfo.window_status === "Present" || windowInfo.window_status === "Tardy") && elapsedSinceMount === 0) {
+          currentLiveWindowStatus = String(windowInfo.window_status);
+          currentIsOpen = true;
+          windowBanner.className = "att-window-banner " + (currentLiveWindowStatus === "Tardy" ? "att-window-banner--tardy" : "att-window-banner--present");
+          windowLabel.textContent = currentLiveWindowStatus + " Window";
+          windowTimer.textContent = "Open";
+        } else {
+          currentLiveWindowStatus = "Absent";
+          currentIsOpen = false;
+          windowBanner.className = "att-window-banner att-window-banner--closed";
+          windowLabel.textContent = "Session Closed";
+          windowTimer.textContent = "";
+          if (!isDeviceLockedOrConfirmed) {
+            if (verifyBtn) verifyBtn.disabled = true;
+            if (confirmBtn) confirmBtn.disabled = true;
+          }
+        }
+        updatePreviewStatusBadge();
+      }
+
+      updateWindowBanner();
+      const windowInterval = setInterval(function () {
+        updateWindowBanner();
+        if (!currentIsOpen && String(sessionInfo.status || "") !== "active") {
+          clearInterval(windowInterval);
+        }
+      }, 1000);
+
+      // Anti-proxy check on load: server-injected existing_receipt OR localStorage receipt
+      const initialExistingReceipt = boot.existingReceipt || loadLocalReceipt();
+      if (initialExistingReceipt && typeof initialExistingReceipt === "object") {
+        saveLocalReceipt(initialExistingReceipt);
+        showDeviceLockView(initialExistingReceipt);
+      }
+
+      if (lookupForm) {
+        lookupForm.addEventListener("submit", async function (ev) {
+          ev.preventDefault();
+          showError("");
+          if (!currentIsOpen) {
+            showError("This attendance session is closed.");
+            return;
+          }
+          const sid = studentIdInput ? studentIdInput.value.trim() : "";
+          if (!sid) {
+            showError("Please enter your Student ID Number.");
+            if (studentIdInput) studentIdInput.focus();
+            return;
+          }
+          if (verifyBtn) {
+            verifyBtn.disabled = true;
+            verifyBtn.textContent = "Verifying...";
+          }
+          try {
+            const fp = await getDeviceFingerprint();
+            const res = await fetch("/api/attendance/public/" + encodeURIComponent(sessionToken) + "/lookup", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-CSRF-Token": csrfToken
+              },
+              body: JSON.stringify({
+                student_id: sid,
+                device_fingerprint: fp,
+                _csrf: csrfToken
+              })
+            });
+            const data = await res.json().catch(function () { return {}; });
+            if (res.status === 409 && (data.code === "device_already_used" || data.already_confirmed)) {
+              const receipt = data.already_confirmed || data.receipt || loadLocalReceipt();
+              if (receipt) {
+                saveLocalReceipt(receipt);
+                showDeviceLockView(receipt);
+              } else {
+                showError(data.error || "Attendance has already been recorded on this device for this class session.");
+              }
+              return;
+            }
+            if (!res.ok) {
+              showError(data.error || "Student ID could not be verified for this class.");
+              return;
+            }
+            if (data.already_recorded && data.receipt) {
+              showConfirmedView(data.receipt);
+              return;
+            }
+            currentMatchedStudent = {
+              student_id: data.student_id || sid,
+              full_name: data.full_name || "—",
+              course_code: data.course_code || courseInfo.course_code || "",
+              section: data.section || courseInfo.section || ""
+            };
+            if (data.window && data.window.window_status) {
+              currentLiveWindowStatus = String(data.window.window_status);
+            }
+            if (previewName) previewName.textContent = currentMatchedStudent.full_name;
+            if (previewId) previewId.textContent = currentMatchedStudent.student_id;
+            if (previewCourse) {
+              previewCourse.textContent = [currentMatchedStudent.course_code, currentMatchedStudent.section].filter(Boolean).join(" · ") || "—";
+            }
+            updatePreviewStatusBadge();
+            if (step1Card) step1Card.classList.add("att-hidden");
+            if (step2Card) step2Card.classList.remove("att-hidden");
+          } catch (_) {
+            showError("Network error while verifying Student ID. Please try again.");
+          } finally {
+            if (verifyBtn) {
+              verifyBtn.disabled = !currentIsOpen;
+              verifyBtn.textContent = "Verify Student ID";
+            }
+          }
+        });
+      }
+
+      if (backBtn) {
+        backBtn.addEventListener("click", function () {
+          showError("");
+          currentMatchedStudent = null;
+          if (step2Card) step2Card.classList.add("att-hidden");
+          if (step1Card) step1Card.classList.remove("att-hidden");
+          if (studentIdInput) studentIdInput.focus();
+        });
+      }
+
+      if (confirmBtn) {
+        confirmBtn.addEventListener("click", async function () {
+          showError("");
+          if (!currentMatchedStudent) return;
+          if (!currentIsOpen) {
+            showError("This attendance session has closed.");
+            return;
+          }
+          confirmBtn.disabled = true;
+          confirmBtn.textContent = "Recording Attendance...";
+          try {
+            const fp = await getDeviceFingerprint();
+            const res = await fetch("/api/attendance/public/" + encodeURIComponent(sessionToken) + "/confirm", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-CSRF-Token": csrfToken
+              },
+              body: JSON.stringify({
+                student_id: currentMatchedStudent.student_id,
+                device_fingerprint: fp,
+                _csrf: csrfToken
+              })
+            });
+            const data = await res.json().catch(function () { return {}; });
+            if (res.status === 409) {
+              if (data.code === "device_already_used" || data.already_confirmed) {
+                const receipt = data.already_confirmed || data.receipt || loadLocalReceipt();
+                if (receipt) {
+                  saveLocalReceipt(receipt);
+                  showDeviceLockView(receipt);
+                } else {
+                  showError(data.error || "Attendance has already been recorded on this device for this class session. Only one student attendance per device is permitted.");
+                }
+                return;
+              }
+              showError(data.error || "Attendance for this Student ID has already been recorded.");
+              return;
+            }
+            if (!res.ok) {
+              showError(data.error || "Could not confirm attendance. Please try again.");
+              return;
+            }
+            const receipt = data.receipt || data;
+            showConfirmedView(receipt);
+          } catch (_) {
+            showError("Network error while confirming attendance. Please try again.");
+          } finally {
+            confirmBtn.disabled = !currentIsOpen;
+            confirmBtn.textContent = "✓ Confirm Attendance";
+          }
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

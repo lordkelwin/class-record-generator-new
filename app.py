@@ -17,6 +17,8 @@ from syllabus_evaluation_form import (
 )
 
 import csv
+import hashlib
+import inspect
 import io
 import math
 import os
@@ -8326,6 +8328,656 @@ def api_student_acknowledge_assessment(course_id):
         "acknowledged_at": now_str,
         "signature_data": sig_data,
     })
+
+
+# =========================================================================
+# STUDENT ATTENDANCE (QR CHECK-IN, ANTI-PROXY __session LOCK, EXPORTS)
+# =========================================================================
+
+_ATTENDANCE_DEVICE_LOCK_MSG = (
+    "Attendance has already been recorded on this device for this class session. "
+    "Only one student attendance per device is permitted."
+)
+
+
+def _get_attendance_engine():
+    import attendance_engine
+    return attendance_engine
+
+
+def _ensure_att_device_id() -> str:
+    """Return existing or newly minted __session-bound anti-proxy device token."""
+    dev_id = str(session.get("att_device_id") or "").strip()
+    if not dev_id:
+        dev_id = secrets.token_hex(16)
+        session["att_device_id"] = dev_id
+        session.modified = True
+    return dev_id
+
+
+def _att_device_lock_key(att_device_id: str) -> str:
+    raw = str(att_device_id or "").strip()
+    if not raw:
+        return ""
+    return "sess:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _att_fingerprint_lock_key(device_fingerprint: str) -> str:
+    raw = str(device_fingerprint or "").strip()
+    if not raw:
+        return ""
+    return "fp:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _compact_att_receipt(rec: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep only compact receipt metadata so __session stays well under 4 KB."""
+    return {
+        "student_id": str(rec.get("student_id") or "").strip(),
+        "full_name": str(rec.get("full_name") or rec.get("name") or "").strip(),
+        "status": str(rec.get("status") or "").strip(),
+        "checked_in_display_pst": str(
+            rec.get("checked_in_display_pst")
+            or rec.get("checked_in_pst")
+            or rec.get("checked_in_at_pst")
+            or ""
+        ).strip(),
+        "verification_hash": str(rec.get("verification_hash") or "").strip(),
+    }
+
+
+def _store_session_att_receipt(session_token: str, receipt: Dict[str, Any]) -> None:
+    """Store compact check-in receipt in Flask's __session cookie (max 10 recent tokens)."""
+    tok = str(session_token or "").strip()
+    if not tok or not isinstance(receipt, dict):
+        return
+    receipts = dict(session.get("att_receipts") or {})
+    if tok in receipts:
+        receipts.pop(tok, None)
+    receipts[tok] = _compact_att_receipt(receipt)
+    while len(receipts) > 10:
+        oldest_key = next(iter(receipts))
+        receipts.pop(oldest_key, None)
+    session["att_receipts"] = receipts
+    session.modified = True
+
+
+def _lookup_session_record_by_student_id(session_rec: Dict[str, Any], student_id: str) -> Optional[Dict[str, Any]]:
+    records = session_rec.get("records") or {}
+    if not isinstance(records, dict):
+        return None
+    target = str(student_id or "").strip().lower()
+    if not target:
+        return None
+    direct = records.get(target)
+    if isinstance(direct, dict):
+        return direct
+    for k, rec in records.items():
+        if str(k).strip().lower() == target and isinstance(rec, dict):
+            return rec
+        if isinstance(rec, dict) and str(rec.get("student_id") or "").strip().lower() == target:
+            return rec
+    return None
+
+
+def _resolve_device_existing_receipt(
+    session_rec: Dict[str, Any],
+    session_token: str,
+    att_device_id: str,
+    device_fingerprint: str = "",
+) -> Optional[Dict[str, Any]]:
+    """Resolve an existing check-in receipt for this browser __session or device fingerprint."""
+    cookie_receipt = (session.get("att_receipts") or {}).get(session_token)
+    if isinstance(cookie_receipt, dict) and cookie_receipt.get("student_id"):
+        full_rec = _lookup_session_record_by_student_id(session_rec, cookie_receipt.get("student_id", ""))
+        return full_rec or cookie_receipt
+
+    device_locks = session_rec.get("device_locks") or {}
+    if isinstance(device_locks, dict):
+        for lock_key in (
+            _att_device_lock_key(att_device_id),
+            _att_fingerprint_lock_key(device_fingerprint),
+        ):
+            if not lock_key or lock_key not in device_locks:
+                continue
+            lock_val = device_locks.get(lock_key)
+            if isinstance(lock_val, dict):
+                locked_sid = str(lock_val.get("student_id") or "").strip()
+                full_rec = _lookup_session_record_by_student_id(session_rec, locked_sid)
+                return full_rec or lock_val
+            locked_sid = str(lock_val or "").strip()
+            if locked_sid:
+                full_rec = _lookup_session_record_by_student_id(session_rec, locked_sid)
+                if full_rec:
+                    return full_rec
+                return {"student_id": locked_sid}
+    return None
+
+
+def _user_can_access_course_attendance(user: Optional[Dict[str, Any]], doc: Dict[str, Any]) -> bool:
+    """Allow course owner/co-author, admin, review, or leadership oversight roles; block students."""
+    if not user:
+        return False
+    role = (user.get("role") or "").strip().lower()
+    if role == "student":
+        return False
+    if _user_can_edit_course(user, doc):
+        return True
+    if is_authorized_oversight_user(user):
+        return True
+    if (
+        syllabus_workflow.user_can_act(user, doc)
+        or class_record_workflow.user_can_sign_class_record(user, doc)
+        or clo_report_workflow.user_can_review_clo_report(user, doc)
+    ):
+        return True
+    w_roles = {str(r).strip().lower() for r in (user.get("workflow_roles") or []) if str(r).strip()}
+    if w_roles.intersection({"review_committee", "committee_chair"}):
+        return True
+    return False
+
+
+def _require_course_attendance_access(
+    course_id: str,
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[Tuple[Any, int]]]:
+    user = current_user()
+    if not user:
+        return None, None, (jsonify({"error": "Authentication required."}), 401)
+    if (user.get("role") or "").strip().lower() == "student":
+        return user, None, (
+            jsonify({"error": "Forbidden: Attendance management is restricted to Faculty and Academic Leadership."}),
+            403,
+        )
+    doc = courses_store.find_course(course_id)
+    if not doc:
+        return user, None, (jsonify({"error": f"Course '{course_id}' not found."}), 404)
+    if not _user_can_access_course_attendance(user, doc):
+        return user, doc, (
+            jsonify({"error": "Forbidden: you do not have access to this course's attendance."}),
+            403,
+        )
+    return user, doc, None
+
+
+def _attendance_course_info(doc: Dict[str, Any]) -> Dict[str, Any]:
+    meta = (doc.get("blueprint") or {}).get("metadata") or {}
+    return {
+        "course_id": doc.get("course_id") or "",
+        "course_code": str(meta.get("course_code") or doc.get("course_code") or "").strip(),
+        "course_title": str(meta.get("course_title") or doc.get("course_title") or "").strip(),
+        "section": str(meta.get("section") or doc.get("section") or "").strip(),
+        "instructor_name": str(meta.get("instructor_name") or doc.get("instructor_name") or "").strip(),
+        "semester_ay": str(meta.get("semester_ay") or doc.get("semester_ay") or "").strip(),
+    }
+
+
+def _attendance_public_session_info(sess: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "session_id": sess.get("session_id") or "",
+        "session_token": sess.get("session_token") or "",
+        "session_date": sess.get("session_date") or "",
+        "session_type": sess.get("session_type") or "regular",
+        "session_label": sess.get("session_label") or "",
+        "no_class_reason": sess.get("no_class_reason") or "",
+        "status": sess.get("status") or "active",
+        "started_at": sess.get("started_at") or "",
+        "started_at_display_pst": time_utils.format_pst(sess.get("started_at") or ""),
+        "ended_at": sess.get("ended_at") or "",
+        "present_cutoff_min": sess.get("present_cutoff_min", 15),
+        "tardy_cutoff_min": sess.get("tardy_cutoff_min", 30),
+    }
+
+
+def _invoke_attendance_fn(fn, *args, canonical_kwargs: Dict[str, Any], alias_kwargs: Optional[Dict[str, Any]] = None):
+    """Invoke an attendance_engine function safely across minor parameter-name variants."""
+    try:
+        sig = inspect.signature(fn)
+        params = sig.parameters
+        accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (TypeError, ValueError):
+        accepts_var_kw = True
+        params = {}
+
+    if accepts_var_kw:
+        return fn(*args, **canonical_kwargs)
+
+    merged = dict(canonical_kwargs)
+    if alias_kwargs:
+        for k, v in alias_kwargs.items():
+            if k not in merged:
+                merged[k] = v
+    filtered = {k: v for k, v in merged.items() if k in params}
+    return fn(*args, **filtered)
+
+
+def _persist_attendance_session_if_needed(db_persistence, sess: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(sess, dict):
+        return sess
+    sid = sess.get("session_id")
+    if sid:
+        existing = db_persistence.get_attendance_session_db(sid)
+        if not existing or existing != sess:
+            saved = db_persistence.save_attendance_session_db(sess)
+            if isinstance(saved, dict):
+                return saved
+    return sess
+
+
+@app.route("/api/courses/<course_id>/attendance", methods=["GET"])
+def api_get_course_attendance(course_id):
+    _user, doc, err = _require_course_attendance_access(course_id)
+    if err:
+        return err
+
+    import db_persistence
+    att_engine = _get_attendance_engine()
+    sessions = db_persistence.list_attendance_sessions_db(course_id)
+    base_url = request.url_root.rstrip("/")
+    summary = att_engine.build_course_attendance_summary(doc, sessions, base_url=base_url)
+    if isinstance(summary, dict):
+        payload = dict(summary)
+        if "attendance" not in payload:
+            payload["attendance"] = summary
+        payload.setdefault("success", True)
+        return jsonify(payload), 200
+    return jsonify({"success": True, "attendance": summary}), 200
+
+
+@app.route("/api/courses/<course_id>/attendance/sessions", methods=["POST"])
+def api_create_course_attendance_session(course_id):
+    user, doc, err = _require_course_attendance_access(course_id)
+    if err:
+        return err
+
+    data = request.get_json(silent=True) or {}
+    session_type = str(data.get("session_type") or "regular").strip().lower()
+    if session_type == "makeup":
+        session_type = "make_up"
+    if session_type not in ("regular", "make_up"):
+        return jsonify({"error": "Invalid session_type. Must be 'regular' or 'make_up'."}), 400
+
+    raw_present = data.get("present_cutoff_min", 15)
+    raw_tardy = data.get("tardy_cutoff_min", 30)
+    if isinstance(raw_present, bool) or isinstance(raw_tardy, bool):
+        return jsonify({"error": "present_cutoff_min and tardy_cutoff_min must be valid integer minutes."}), 400
+    try:
+        present_cutoff_min = int(raw_present)
+        tardy_cutoff_min = int(raw_tardy)
+    except (TypeError, ValueError):
+        return jsonify({"error": "present_cutoff_min and tardy_cutoff_min must be valid integer minutes."}), 400
+
+    if present_cutoff_min < 1 or present_cutoff_min > 480:
+        return jsonify({"error": "present_cutoff_min must be between 1 and 480 minutes."}), 400
+    if tardy_cutoff_min < present_cutoff_min or tardy_cutoff_min > 480:
+        return jsonify({"error": "tardy_cutoff_min must be >= present_cutoff_min and <= 480 minutes."}), 400
+
+    session_date = str(data.get("session_date") or "").strip()
+    if not session_date:
+        session_date = time_utils.now_manila().strftime("%Y-%m-%d")
+    else:
+        try:
+            datetime.strptime(session_date, "%Y-%m-%d")
+        except ValueError:
+            return jsonify({"error": "Invalid session_date format. Expected YYYY-MM-DD."}), 400
+
+    start_time = str(data.get("start_time") or data.get("start_time_str") or "").strip()
+    label = str(data.get("label") or data.get("session_label") or "").strip()
+    close_previous = bool(data.get("close_previous", False))
+
+    import db_persistence
+    att_engine = _get_attendance_engine()
+
+    if close_previous:
+        for existing_sess in db_persistence.list_attendance_sessions_db(course_id):
+            if existing_sess.get("status") == "active":
+                closed = att_engine.finalize_session_absences(existing_sess, doc)
+                _persist_attendance_session_if_needed(db_persistence, closed or existing_sess)
+
+    sess = _invoke_attendance_fn(
+        att_engine.create_qr_session,
+        doc,
+        user,
+        canonical_kwargs={
+            "session_date": session_date,
+            "session_type": session_type,
+            "present_cutoff_min": present_cutoff_min,
+            "tardy_cutoff_min": tardy_cutoff_min,
+            "start_time": start_time,
+            "label": label,
+        },
+        alias_kwargs={
+            "start_time_str": start_time,
+            "session_label": label,
+        },
+    )
+    sess = _persist_attendance_session_if_needed(db_persistence, sess)
+
+    base_url = request.url_root.rstrip("/")
+    tok = str((sess or {}).get("session_token") or "")
+    checkin_url = f"{base_url}/attendance/check-in/{tok}" if tok else ""
+    qr_svg = str((sess or {}).get("qr_svg") or "")
+    if not qr_svg and checkin_url:
+        try:
+            import qr_codegen
+            qr_svg = qr_codegen.generate_qr_svg(checkin_url)
+        except Exception:
+            qr_svg = ""
+
+    sessions = db_persistence.list_attendance_sessions_db(course_id)
+    summary = att_engine.build_course_attendance_summary(doc, sessions, base_url=base_url)
+    if not qr_svg and isinstance(summary, dict):
+        qr_svg = str(summary.get("active_qr_svg") or "")
+
+    return jsonify({
+        "success": True,
+        "session": sess,
+        "qr_svg": qr_svg,
+        "checkin_url": checkin_url,
+        "attendance": summary,
+    }), 201
+
+
+@app.route("/api/courses/<course_id>/attendance/no-class", methods=["POST"])
+def api_mark_course_no_class(course_id):
+    user, doc, err = _require_course_attendance_access(course_id)
+    if err:
+        return err
+
+    data = request.get_json(silent=True) or {}
+    session_date = str(data.get("session_date") or "").strip()
+    if not session_date:
+        session_date = time_utils.now_manila().strftime("%Y-%m-%d")
+    else:
+        try:
+            datetime.strptime(session_date, "%Y-%m-%d")
+        except ValueError:
+            return jsonify({"error": "Invalid session_date format. Expected YYYY-MM-DD."}), 400
+
+    reason = str(data.get("reason") or "Holiday").strip() or "Holiday"
+    custom_note = str(data.get("custom_note") or "").strip()
+
+    import db_persistence
+    att_engine = _get_attendance_engine()
+    sess = att_engine.create_no_class_session(
+        doc,
+        user,
+        session_date,
+        reason=reason,
+        custom_note=custom_note,
+    )
+    sess = _persist_attendance_session_if_needed(db_persistence, sess)
+
+    base_url = request.url_root.rstrip("/")
+    sessions = db_persistence.list_attendance_sessions_db(course_id)
+    summary = att_engine.build_course_attendance_summary(doc, sessions, base_url=base_url)
+    return jsonify({
+        "success": True,
+        "session": sess,
+        "attendance": summary,
+    }), 200
+
+
+@app.route("/api/courses/<course_id>/attendance/sessions/<session_id>/end", methods=["POST"])
+def api_end_course_attendance_session(course_id, session_id):
+    _user, doc, err = _require_course_attendance_access(course_id)
+    if err:
+        return err
+
+    import db_persistence
+    sess = db_persistence.get_attendance_session_db(session_id)
+    if not sess or sess.get("course_id") != course_id:
+        return jsonify({"error": f"Attendance session '{session_id}' not found for this course."}), 404
+    if sess.get("status") == "no_class":
+        return jsonify({"error": "Cannot end a No Class Conducted day as an attendance session."}), 400
+
+    att_engine = _get_attendance_engine()
+    updated_sess = att_engine.finalize_session_absences(sess, doc)
+    updated_sess = _persist_attendance_session_if_needed(db_persistence, updated_sess or sess)
+
+    base_url = request.url_root.rstrip("/")
+    sessions = db_persistence.list_attendance_sessions_db(course_id)
+    summary = att_engine.build_course_attendance_summary(doc, sessions, base_url=base_url)
+    return jsonify({
+        "success": True,
+        "session": updated_sess,
+        "attendance": summary,
+    }), 200
+
+
+@app.route("/api/courses/<course_id>/attendance/sessions/<session_id>/manual", methods=["PUT"])
+def api_manual_update_attendance_record(course_id, session_id):
+    user, doc, err = _require_course_attendance_access(course_id)
+    if err:
+        return err
+
+    data = request.get_json(silent=True) or {}
+    student_id = str(data.get("student_id") or "").strip()
+    raw_status = str(data.get("status") or "").strip().lower()
+    status_map = {"present": "Present", "tardy": "Tardy", "absent": "Absent"}
+    if not student_id:
+        return jsonify({"error": "student_id is required."}), 400
+    if raw_status not in status_map:
+        return jsonify({"error": "Invalid status. Must be 'Present', 'Tardy', or 'Absent'."}), 400
+
+    import db_persistence
+    sess = db_persistence.get_attendance_session_db(session_id)
+    if not sess or sess.get("course_id") != course_id:
+        return jsonify({"error": f"Attendance session '{session_id}' not found for this course."}), 404
+    if sess.get("status") == "no_class":
+        return jsonify({"error": "Cannot record student attendance on a No Class Conducted day."}), 400
+
+    att_engine = _get_attendance_engine()
+    enrolled = att_engine.lookup_enrolled_student(doc, student_id)
+    if not enrolled:
+        return jsonify({"error": f"Student ID '{student_id}' is not enrolled in this course."}), 404
+
+    result = att_engine.set_manual_attendance_record(
+        sess,
+        doc,
+        student_id,
+        status_map[raw_status],
+        user,
+    )
+    if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], int):
+        code, payload = result
+        if code >= 400:
+            return jsonify(payload), code
+        updated_sess = payload.get("session") if isinstance(payload, dict) else sess
+    else:
+        updated_sess = result if isinstance(result, dict) else sess
+
+    updated_sess = _persist_attendance_session_if_needed(db_persistence, updated_sess)
+    base_url = request.url_root.rstrip("/")
+    sessions = db_persistence.list_attendance_sessions_db(course_id)
+    summary = att_engine.build_course_attendance_summary(doc, sessions, base_url=base_url)
+    return jsonify({
+        "success": True,
+        "session": updated_sess,
+        "attendance": summary,
+    }), 200
+
+
+@app.route("/api/courses/<course_id>/attendance/export.xlsx", methods=["GET"])
+def api_export_course_attendance_xlsx(course_id):
+    _user, doc, err = _require_course_attendance_access(course_id)
+    if err:
+        return err
+
+    import db_persistence
+    att_engine = _get_attendance_engine()
+    sessions = db_persistence.list_attendance_sessions_db(course_id)
+    xlsx_bytes = att_engine.export_attendance_excel_bytes(doc, sessions)
+    c_info = _attendance_course_info(doc)
+    safe_code = re.sub(r"[^A-Za-z0-9._-]+", "_", c_info["course_code"] or course_id).strip("_") or course_id
+    filename = f"{safe_code}_Attendance_Report.xlsx"
+    return send_file(
+        io.BytesIO(xlsx_bytes),
+        as_attachment=True,
+        download_name=filename,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+
+@app.route("/api/courses/<course_id>/attendance/export.pdf", methods=["GET"])
+def api_export_course_attendance_pdf(course_id):
+    _user, doc, err = _require_course_attendance_access(course_id)
+    if err:
+        return err
+
+    import db_persistence
+    att_engine = _get_attendance_engine()
+    sessions = db_persistence.list_attendance_sessions_db(course_id)
+    pdf_bytes = att_engine.export_attendance_pdf_bytes(doc, sessions)
+    c_info = _attendance_course_info(doc)
+    safe_code = re.sub(r"[^A-Za-z0-9._-]+", "_", c_info["course_code"] or course_id).strip("_") or course_id
+    filename = f"{safe_code}_Attendance_Report.pdf"
+    return Response(
+        pdf_bytes,
+        mimetype="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+        },
+    )
+
+
+@app.route("/attendance/check-in/<session_token>", methods=["GET"])
+def attendance_public_checkin_page(session_token):
+    _ensure_att_device_id()
+    auth.get_csrf_token()
+
+    import db_persistence
+    sess = db_persistence.get_attendance_session_by_token_db(session_token)
+    doc = courses_store.find_course(sess["course_id"]) if (sess and sess.get("course_id")) else None
+    if not sess or not doc:
+        return (
+            render_template(
+                "attendance_checkin.html",
+                session_token=session_token,
+                session_info={},
+                course_info={},
+                window_info={},
+                existing_receipt=None,
+                invalid_session=True,
+            ),
+            404,
+        )
+
+    att_engine = _get_attendance_engine()
+    att_device_id = _ensure_att_device_id()
+    window_info = att_engine.evaluate_time_window(sess)
+    existing_receipt = _resolve_device_existing_receipt(sess, session_token, att_device_id)
+    return render_template(
+        "attendance_checkin.html",
+        session_token=session_token,
+        session_info=_attendance_public_session_info(sess),
+        course_info=_attendance_course_info(doc),
+        window_info=window_info,
+        existing_receipt=existing_receipt,
+        invalid_session=False,
+    )
+
+
+@app.route("/api/attendance/public/<session_token>/lookup", methods=["POST"])
+def api_attendance_public_lookup(session_token):
+    import db_persistence
+    sess = db_persistence.get_attendance_session_by_token_db(session_token)
+    doc = courses_store.find_course(sess["course_id"]) if (sess and sess.get("course_id")) else None
+    if not sess or not doc:
+        return jsonify({"error": "Attendance session not found or link is invalid."}), 404
+
+    data = request.get_json(silent=True) or {}
+    student_id = str(data.get("student_id") or "").strip()
+    device_fingerprint = str(data.get("device_fingerprint") or "").strip()
+    if not student_id:
+        return jsonify({"error": "Student ID number is required."}), 400
+
+    att_device_id = _ensure_att_device_id()
+    existing_receipt = _resolve_device_existing_receipt(
+        sess,
+        session_token,
+        att_device_id,
+        device_fingerprint=device_fingerprint,
+    )
+    if existing_receipt:
+        locked_sid = str(existing_receipt.get("student_id") or "").strip().lower()
+        if locked_sid and locked_sid != student_id.lower():
+            return jsonify({
+                "error": _ATTENDANCE_DEVICE_LOCK_MSG,
+                "code": "device_already_used",
+                "already_confirmed": existing_receipt,
+            }), 409
+
+    att_engine = _get_attendance_engine()
+    student = att_engine.lookup_enrolled_student(doc, student_id)
+    if not student:
+        return jsonify({"error": f"Student ID '{student_id}' is not enrolled in this course."}), 404
+
+    window_info = att_engine.evaluate_time_window(sess)
+    c_info = _attendance_course_info(doc)
+    matched_sid = str(student.get("student_id") or student_id).strip()
+    full_name = str(student.get("full_name") or student.get("name") or "").strip()
+    same_student_existing = (
+        existing_receipt
+        if (existing_receipt and str(existing_receipt.get("student_id") or "").strip().lower() == matched_sid.lower())
+        else None
+    )
+    return jsonify({
+        "success": True,
+        "student_id": matched_sid,
+        "full_name": full_name,
+        "course_code": c_info["course_code"],
+        "course_title": c_info["course_title"],
+        "section": c_info["section"],
+        "window": window_info,
+        "already_recorded": bool(same_student_existing),
+        "existing_receipt": same_student_existing,
+    }), 200
+
+
+@app.route("/api/attendance/public/<session_token>/confirm", methods=["POST"])
+def api_attendance_public_confirm(session_token):
+    import db_persistence
+    sess = db_persistence.get_attendance_session_by_token_db(session_token)
+    doc = courses_store.find_course(sess["course_id"]) if (sess and sess.get("course_id")) else None
+    if not sess or not doc:
+        return jsonify({"error": "Attendance session not found or link is invalid."}), 404
+
+    data = request.get_json(silent=True) or {}
+    student_id = str(data.get("student_id") or "").strip()
+    device_fingerprint = str(data.get("device_fingerprint") or "").strip()
+    if not student_id:
+        return jsonify({"error": "Student ID number is required."}), 400
+
+    att_device_id = _ensure_att_device_id()
+    cookie_receipt = (session.get("att_receipts") or {}).get(session_token)
+    if isinstance(cookie_receipt, dict) and cookie_receipt.get("student_id"):
+        locked_sid = str(cookie_receipt.get("student_id") or "").strip().lower()
+        if locked_sid and locked_sid != student_id.lower():
+            resolved = _lookup_session_record_by_student_id(sess, locked_sid) or cookie_receipt
+            return jsonify({
+                "error": _ATTENDANCE_DEVICE_LOCK_MSG,
+                "code": "device_already_used",
+                "already_confirmed": resolved,
+            }), 409
+
+    att_engine = _get_attendance_engine()
+    status_code, payload = att_engine.record_qr_checkin(
+        sess,
+        doc,
+        student_id,
+        att_device_id=att_device_id,
+        device_fingerprint=device_fingerprint,
+    )
+    if status_code == 200 and isinstance(payload, dict) and isinstance(payload.get("receipt"), dict):
+        _store_session_att_receipt(session_token, payload["receipt"])
+    elif (
+        status_code == 409
+        and isinstance(payload, dict)
+        and payload.get("code") == "device_already_used"
+        and isinstance(payload.get("already_confirmed"), dict)
+    ):
+        _store_session_att_receipt(session_token, payload["already_confirmed"])
+    return jsonify(payload), status_code
 
 
 if __name__ == "__main__":
