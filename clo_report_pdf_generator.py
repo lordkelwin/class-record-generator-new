@@ -340,6 +340,134 @@ def _compute_clo_report_metrics(blueprint: SyllabusBlueprint) -> Tuple[List[Dict
     return sa_rows, overall_weighted
 
 
+def _resolve_clo_signatories(
+    doc: Optional[Dict[str, Any]],
+    meta: Any,
+    faculty_name: str = "",
+) -> Dict[str, Any]:
+    """
+    Resolves Faculty and Reviewer (Program Head / Associate Dean) signatory details
+    for FM-USeP-MID-10 exports, gating reviewer signature image, role title, and
+    approval date strictly on clo_report_workflow approval.
+    """
+    doc = doc if isinstance(doc, dict) else {}
+    raw_clo_wf = doc.get("clo_report_workflow")
+    clo_wf = raw_clo_wf if isinstance(raw_clo_wf, dict) else None
+
+    is_approved = bool(
+        clo_wf is not None
+        and (
+            str(clo_wf.get("status") or "").strip().lower() == "approved"
+            or clo_wf.get("approved") is True
+        )
+    )
+
+    # Faculty (Prepared by:) from clo_report_workflow.signatures or workflow.signatures faculty role
+    fac_sig_obj: Dict[str, Any] = {}
+    if clo_wf is not None:
+        for s in reversed(clo_wf.get("signatures") or []):
+            if not isinstance(s, dict):
+                continue
+            rk = str(s.get("role_key") or "").strip().lower()
+            step = str(s.get("step") or "").strip().lower()
+            rname = str(s.get("role") or "").strip().lower()
+            if rk == "faculty" or step == "faculty_submission" or "faculty" in rname:
+                fac_sig_obj = s
+                break
+    if not fac_sig_obj:
+        for s in ((doc.get("workflow") or {}).get("signatures") or []):
+            if not isinstance(s, dict):
+                continue
+            rk = str(s.get("role_key") or "").strip().lower()
+            rname = str(s.get("role") or "").strip().lower()
+            if rk == "faculty" or rname == "faculty":
+                fac_sig_obj = s
+                break
+
+    fac_display_name = (
+        faculty_name
+        or getattr(meta, "faculty_name", "")
+        or fac_sig_obj.get("name")
+        or fac_sig_obj.get("full_name")
+        or "FACULTY"
+    ).strip().upper()
+    fac_sig_data = str(fac_sig_obj.get("signature_data") or "").strip()
+    fac_ts = fac_sig_obj.get("signed_at") or (clo_wf.get("submitted_at") if clo_wf else None)
+    if fac_ts:
+        fac_date_fmt = time_utils.format_pst(fac_ts, "%B %d, %Y")
+        fac_date_str = f"Date: {fac_date_fmt}" if fac_date_fmt else f"Date: {time_utils.now_str('%B %d, %Y')}"
+    else:
+        fac_date_str = f"Date: {time_utils.now_str('%B %d, %Y')}"
+
+    # Reviewer (Reviewed and Noted by:): NEVER fall back to doc["workflow"]["signatures"]
+    rev_sig_obj: Dict[str, Any] = {}
+    rev_role_title = "Program Head"
+    rev_sig_data = ""
+    rev_date_str = "Date:"
+
+    if is_approved and clo_wf is not None:
+        reviewer_roles = {"program_head", "associate_dean", "dean", "admin"}
+        for s in reversed(clo_wf.get("signatures") or []):
+            if not isinstance(s, dict):
+                continue
+            rk = str(s.get("role_key") or "").strip().lower()
+            step = str(s.get("step") or "").strip().lower()
+            r_norm = str(s.get("role") or "").strip().lower().replace(" ", "_")
+            if rk in reviewer_roles or step in reviewer_roles or r_norm in reviewer_roles:
+                rev_sig_obj = s
+                break
+
+        rk_sel = str(rev_sig_obj.get("role_key") or "").strip().lower()
+        step_sel = str(rev_sig_obj.get("step") or "").strip().lower()
+        role_sel = str(rev_sig_obj.get("role") or "").strip().lower()
+        if rk_sel == "associate_dean" or step_sel == "associate_dean" or "associate dean" in role_sel:
+            rev_role_title = "Associate Dean"
+        elif clo_wf.get("is_owner_program_head") and not rev_sig_obj:
+            rev_role_title = "Associate Dean"
+        else:
+            rev_role_title = "Program Head"
+
+        rev_sig_data = str(rev_sig_obj.get("signature_data") or "").strip()
+        rev_display_name = (
+            rev_sig_obj.get("name")
+            or rev_sig_obj.get("full_name")
+            or clo_wf.get("approved_by_name")
+            or doc.get("program_head")
+            or getattr(meta, "program_head", "")
+            or "PROGRAM HEAD"
+        ).strip().upper()
+
+        raw_app_ts = clo_wf.get("approved_at") or rev_sig_obj.get("signed_at") or ""
+        if raw_app_ts:
+            app_date_fmt = time_utils.format_pst(raw_app_ts, "%B %d, %Y")
+            rev_date_str = f"Date: {app_date_fmt}" if app_date_fmt else "Date:"
+        else:
+            rev_date_str = "Date:"
+    else:
+        rev_display_name = (
+            doc.get("program_head")
+            or getattr(meta, "program_head", "")
+            or "PROGRAM HEAD"
+        ).strip().upper()
+        if clo_wf is not None and (
+            clo_wf.get("is_owner_program_head")
+            or str(clo_wf.get("status") or "").strip().lower() == "for_associate_dean"
+        ):
+            rev_role_title = "Associate Dean"
+
+    return {
+        "is_approved": is_approved,
+        "faculty_name": fac_display_name,
+        "faculty_sig_data": fac_sig_data,
+        "faculty_role": "Faculty",
+        "faculty_date_str": fac_date_str,
+        "reviewer_name": rev_display_name,
+        "reviewer_sig_data": rev_sig_data,
+        "reviewer_role": rev_role_title,
+        "reviewer_date_str": rev_date_str,
+    }
+
+
 def generate_clo_report_pdf_bytes(
     blueprint: SyllabusBlueprint,
     doc: Optional[Dict[str, Any]] = None,
@@ -721,14 +849,8 @@ def generate_clo_report_pdf_bytes(
         right_sig_x = left_m + 96.0
         sig_w = 78.0
 
-        # Resolve optional e-signatures from workflow if available
-        wf_sigs = {}
-        for s in (doc.get("workflow", {}).get("signatures") or []):
-            if s.get("role"):
-                wf_sigs[s["role"]] = s
-
-        fac_sig_obj = wf_sigs.get("faculty") or {}
-        ph_sig_obj = wf_sigs.get("program_head") or {}
+        # Resolve signatories strictly gating reviewer approval on clo_report_workflow
+        sig_info = _resolve_clo_signatories(doc, meta, faculty_name)
 
         pdf.set_font(fn, "", 8.4)
         pdf.set_xy(left_sig_x, sig_y)
@@ -737,23 +859,26 @@ def generate_clo_report_pdf_bytes(
         pdf.cell(sig_w, 4.2, "Reviewed and Noted by:", border=0, align="L")
 
         # Optional embedded e-signatures
-        fac_tmp = _save_data_url_image(fac_sig_obj.get("signature_data") or "")
+        fac_sig_data = sig_info["faculty_sig_data"]
+        fac_tmp = _save_data_url_image(fac_sig_data)
         if fac_tmp:
-            if str(fac_sig_obj.get("signature_data") or "").startswith("data:image"):
+            if fac_sig_data.startswith("data:image"):
                 temp_sig_files.append(fac_tmp)
             try:
                 pdf.image(fac_tmp, x=left_sig_x + 6.0, y=sig_y + 3.5, w=30.0, h=9.0)
             except Exception:
                 pass
 
-        ph_tmp = _save_data_url_image(ph_sig_obj.get("signature_data") or "")
-        if ph_tmp:
-            if str(ph_sig_obj.get("signature_data") or "").startswith("data:image"):
-                temp_sig_files.append(ph_tmp)
-            try:
-                pdf.image(ph_tmp, x=right_sig_x + 6.0, y=sig_y + 3.5, w=30.0, h=9.0)
-            except Exception:
-                pass
+        if sig_info["is_approved"] and sig_info["reviewer_sig_data"]:
+            rev_sig_data = sig_info["reviewer_sig_data"]
+            ph_tmp = _save_data_url_image(rev_sig_data)
+            if ph_tmp:
+                if rev_sig_data.startswith("data:image"):
+                    temp_sig_files.append(ph_tmp)
+                try:
+                    pdf.image(ph_tmp, x=right_sig_x + 6.0, y=sig_y + 3.5, w=30.0, h=9.0)
+                except Exception:
+                    pass
 
         # Crisp signature lines
         pdf.set_draw_color(0, 0, 0)
@@ -762,8 +887,8 @@ def generate_clo_report_pdf_bytes(
         pdf.line(right_sig_x, sig_y + 12.2, right_sig_x + 68.0, sig_y + 12.2)
 
         name_y = sig_y + 13.0
-        faculty_sig = (faculty_name or meta.faculty_name or "FACULTY").upper()
-        prog_head_sig = (doc.get("program_head") or meta.program_head or ph_sig_obj.get("full_name") or "PROGRAM HEAD").strip().upper()
+        faculty_sig = sig_info["faculty_name"]
+        prog_head_sig = sig_info["reviewer_name"]
 
         pdf.set_font(fn, "B", 8.8)
         pdf.set_xy(left_sig_x, name_y)
@@ -773,16 +898,15 @@ def generate_clo_report_pdf_bytes(
 
         pdf.set_font(fn, "", 8.0)
         pdf.set_xy(left_sig_x, name_y + 4.0)
-        pdf.cell(sig_w, 3.8, "Faculty", border=0, align="L")
+        pdf.cell(sig_w, 3.8, sig_info["faculty_role"], border=0, align="L")
         pdf.set_xy(right_sig_x, name_y + 4.0)
-        pdf.cell(sig_w, 3.8, "Program Head", border=0, align="L")
+        pdf.cell(sig_w, 3.8, sig_info["reviewer_role"], border=0, align="L")
 
-        date_str = f"Date: {time_utils.now_str('%B %d, %Y')}"
         date_y = name_y + 8.0
         pdf.set_xy(left_sig_x, date_y)
-        pdf.cell(sig_w, 3.8, date_str, border=0, align="L")
+        pdf.cell(sig_w, 3.8, _clean_pdf_text(sig_info["faculty_date_str"], has_ttf), border=0, align="L")
         pdf.set_xy(right_sig_x, date_y)
-        pdf.cell(sig_w, 3.8, date_str, border=0, align="L")
+        pdf.cell(sig_w, 3.8, _clean_pdf_text(sig_info["reviewer_date_str"], has_ttf), border=0, align="L")
 
         # Actions Needed bordered rectangular boxes
         box_y = date_y + 5.2

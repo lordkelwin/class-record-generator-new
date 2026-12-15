@@ -31,11 +31,17 @@
   const dashboardState = {
     program: "",
     courseId: "",
+    highlightedCourseId: "",
+    highlightedCourseLabel: "",
+    highlightedCourseMeta: null,
+    scopeMode: "",
+    _lastGlobalCourseId: "",
     inFlightKey: null,
     lastData: null
   };
 
   const renderedTargets = [];
+  const boundScopeMounts = typeof WeakSet === "function" ? new WeakSet() : null;
   let themeObserverAttached = false;
   let stylesInjected = false;
   let uidCounter = 0;
@@ -330,7 +336,33 @@
       "html[data-theme=\"dark\"] .go-svg-tooltip { background: #020617; color: #f8fafc; border-color: #475569; }",
       ".go-empty-note { text-align: center; padding: 14px; font-size: 0.82rem; color: var(--usep-muted, #64748b); }",
       ".badge-inc { background: var(--usep-warning-bg, #fef3c7); color: var(--usep-warning-dark, #92400e); border: 1px solid var(--usep-warning-border, #fde68a); }",
-      ".badge-drp { background: var(--usep-slate-200, #e2e8f0); color: var(--usep-text-secondary, #334155); border: 1px solid var(--usep-border, #cbd5e1); }"
+      ".badge-drp { background: var(--usep-slate-200, #e2e8f0); color: var(--usep-text-secondary, #334155); border: 1px solid var(--usep-border, #cbd5e1); }",
+      ".go-scope-bar { display: flex; align-items: stretch; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 11px 14px; border-radius: var(--usep-radius-md, 10px); border: 1px solid var(--usep-border-subtle, #e2e8f0); border-left-width: 4px; }",
+      ".go-scope-bar--single { background: linear-gradient(135deg, var(--usep-primary-50, #eff6ff) 0%, var(--usep-surface-subtle, #f8fafc) 100%); border-color: var(--usep-info-border, #bfdbfe); border-left-color: var(--usep-primary, #1d4ed8); }",
+      ".go-scope-bar--aggregate { background: linear-gradient(135deg, var(--usep-teal-bg, #f0fdfa) 0%, var(--usep-surface-subtle, #f8fafc) 100%); border-color: var(--usep-teal-border, #99f6e4); border-left-color: var(--usep-teal, #0f766e); }",
+      "html[data-theme=\"dark\"] .go-scope-bar--single { background: linear-gradient(135deg, rgba(37, 99, 235, 0.16) 0%, rgba(15, 23, 42, 0.72) 100%); border-color: rgba(96, 165, 250, 0.36); border-left-color: #60a5fa; }",
+      "html[data-theme=\"dark\"] .go-scope-bar--aggregate { background: linear-gradient(135deg, rgba(20, 184, 166, 0.14) 0%, rgba(15, 23, 42, 0.72) 100%); border-color: rgba(94, 234, 212, 0.32); border-left-color: #2dd4bf; }",
+      ".go-scope-info { display: flex; flex-direction: column; gap: 4px; min-width: 220px; flex: 1 1 280px; justify-content: center; }",
+      ".go-scope-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }",
+      ".go-scope-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 800; letter-spacing: 0.01em; }",
+      ".go-scope-bar--single .go-scope-pill { background: var(--usep-primary, #1d4ed8); color: #ffffff; }",
+      ".go-scope-bar--aggregate .go-scope-pill { background: var(--usep-teal, #0f766e); color: #ffffff; }",
+      "html[data-theme=\"dark\"] .go-scope-bar--single .go-scope-pill { background: #2563eb; color: #f8fafc; }",
+      "html[data-theme=\"dark\"] .go-scope-bar--aggregate .go-scope-pill { background: #0d9488; color: #f8fafc; }",
+      ".go-scope-section-tag { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 700; background: var(--usep-surface, #ffffff); color: var(--usep-text-secondary, #334155); border: 1px solid var(--usep-border, #cbd5e1); }",
+      "html[data-theme=\"dark\"] .go-scope-section-tag { background: #1e293b; color: #e2e8f0; border-color: #475569; }",
+      ".go-scope-helper { font-size: 0.77rem; font-weight: 600; color: var(--usep-text-secondary, #334155); }",
+      "html[data-theme=\"dark\"] .go-scope-helper { color: #cbd5e1; }",
+      ".go-scope-toggle { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 4px; border-radius: 9px; background: var(--usep-surface, #ffffff); border: 1px solid var(--usep-border, #cbd5e1); align-self: center; }",
+      "html[data-theme=\"dark\"] .go-scope-toggle { background: #0f172a; border-color: #334155; }",
+      ".go-scope-toggle-btn { appearance: none; border: 1px solid transparent; background: transparent; color: var(--usep-text-secondary, #334155); font-family: inherit; font-size: 0.76rem; font-weight: 700; padding: 6px 11px; border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; transition: background 140ms ease, color 140ms ease, border-color 140ms ease; }",
+      ".go-scope-toggle-btn:hover { background: var(--usep-surface-subtle, #f1f5f9); color: var(--usep-text, #0f172a); }",
+      ".go-scope-toggle-btn.is-active { background: var(--usep-primary, #1d4ed8); color: #ffffff; border-color: var(--usep-primary, #1d4ed8); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.14); }",
+      ".go-scope-toggle-btn[data-go-scope=\"aggregate\"].is-active { background: var(--usep-teal, #0f766e); border-color: var(--usep-teal, #0f766e); }",
+      "html[data-theme=\"dark\"] .go-scope-toggle-btn { color: #cbd5e1; }",
+      "html[data-theme=\"dark\"] .go-scope-toggle-btn:hover { background: #1e293b; color: #f8fafc; }",
+      "html[data-theme=\"dark\"] .go-scope-toggle-btn.is-active { background: #2563eb; color: #ffffff; border-color: #3b82f6; }",
+      "html[data-theme=\"dark\"] .go-scope-toggle-btn[data-go-scope=\"aggregate\"].is-active { background: #0d9488; color: #ffffff; border-color: #14b8a6; }"
     ].join("\n");
     doc.head.appendChild(style);
     stylesInjected = true;
@@ -647,9 +679,12 @@
       ? `<div class="go-empty-note">${escHtml(options.emptyMessage || "No enrolled student grade outcomes available for the current selection.")}</div>`
       : "";
 
+    const scopeBannerHtml = _buildScopeBannerHtml(options.scopeBanner);
+
     const html = `
       <div class="go-wrap" data-go-theme="${pal.mode}">
         ${headerHtml}
+        ${scopeBannerHtml}
         ${kpiHtml}
         <div class="go-chart-box">
           <div class="go-chart-top">
@@ -694,23 +729,273 @@
     return computed;
   }
 
+  function _getGlobalCourseId() {
+    if (!root || typeof root !== "object") return "";
+    const candidates = [root.currentCourseId, root.selectedCourseId, root.activeCourseId];
+    for (let i = 0; i < candidates.length; i++) {
+      const val = String(candidates[i] || "").trim();
+      if (val) return val;
+    }
+    return "";
+  }
+
+  function _resolveHighlightedCourseId(options) {
+    const opts = options && typeof options === "object" ? options : {};
+    if (opts.highlighted_course_id !== undefined) {
+      return String(opts.highlighted_course_id || "").trim();
+    }
+    if (opts.highlightedCourseId !== undefined) {
+      return String(opts.highlightedCourseId || "").trim();
+    }
+    const globalCid = _getGlobalCourseId();
+    if (globalCid && (!dashboardState.highlightedCourseId || globalCid !== dashboardState._lastGlobalCourseId)) {
+      dashboardState._lastGlobalCourseId = globalCid;
+      return globalCid;
+    }
+    if (dashboardState.highlightedCourseId) {
+      return dashboardState.highlightedCourseId;
+    }
+    return globalCid;
+  }
+
+  function _normalizeCourseMeta(meta, fallbackId) {
+    const m = meta && typeof meta === "object" ? meta : {};
+    const code = String(m.course_code || m.code || "").trim();
+    const title = String(m.course_title || m.title || "").trim();
+    const section = String(m.section || "").trim();
+    const rawLabel = String(m.label || "").trim();
+    let display = "";
+    if (code && title) {
+      display = `${code} – ${title}`;
+    } else if (code) {
+      display = code;
+    } else if (rawLabel) {
+      display = rawLabel;
+    } else {
+      display = String(fallbackId || "").trim();
+    }
+    return {
+      course_id: String(m.course_id || m.id || fallbackId || "").trim(),
+      course_code: code,
+      course_title: title,
+      section: section,
+      short_code: code || rawLabel || String(fallbackId || "").trim(),
+      display_label: display
+    };
+  }
+
+  function _findCourseMeta(courseId, options, json) {
+    const cid = String(courseId || "").trim();
+    if (!cid) return _normalizeCourseMeta(null, "");
+
+    const opts = options && typeof options === "object" ? options : {};
+    const optMeta = opts.highlightedCourseMeta || opts.highlighted_course_meta;
+    if (cid === dashboardState.highlightedCourseId || cid === _resolveHighlightedCourseId(opts)) {
+      if (optMeta && typeof optMeta === "object") {
+        return _normalizeCourseMeta(optMeta, cid);
+      }
+      const optLabel = String(opts.highlightedCourseLabel || opts.highlighted_course_label || "").trim();
+      if (optLabel) {
+        return _normalizeCourseMeta({ label: optLabel }, cid);
+      }
+    }
+
+    if (json && typeof json === "object") {
+      const avail = Array.isArray(json.available_courses) ? json.available_courses : [];
+      for (let i = 0; i < avail.length; i++) {
+        if (String(avail[i].id || avail[i].course_id || "") === cid) {
+          return _normalizeCourseMeta(avail[i], cid);
+        }
+      }
+      const bd = Array.isArray(json.courses_breakdown) ? json.courses_breakdown : [];
+      for (let i = 0; i < bd.length; i++) {
+        if (String(bd[i].course_id || bd[i].id || "") === cid) {
+          return _normalizeCourseMeta(bd[i], cid);
+        }
+      }
+      const sc = json.scope && typeof json.scope === "object" ? json.scope : {};
+      if (sc.is_single_course && (sc.course_code || sc.course_title)) {
+        return _normalizeCourseMeta(sc, cid);
+      }
+    }
+
+    if (cid === dashboardState.highlightedCourseId && dashboardState.highlightedCourseMeta) {
+      return _normalizeCourseMeta(dashboardState.highlightedCourseMeta, cid);
+    }
+
+    if (cid === dashboardState.highlightedCourseId && dashboardState.highlightedCourseLabel) {
+      return _normalizeCourseMeta({ label: dashboardState.highlightedCourseLabel }, cid);
+    }
+
+    const globalMeta = root && root.blueprint && root.blueprint.metadata;
+    if (globalMeta && typeof globalMeta === "object" && String(root.currentCourseId || "") === cid) {
+      return _normalizeCourseMeta(globalMeta, cid);
+    }
+
+    return _normalizeCourseMeta(null, cid);
+  }
+
+  function _buildScopeBannerHtml(banner) {
+    if (!banner || typeof banner !== "object") return "";
+    const isSingle = Boolean(banner.isSingleCourse);
+    const hasHighlightedToggle = Boolean(banner.showToggle && banner.highlightedCourseId);
+    const hlCode = banner.highlightedShortCode || banner.highlightedCourseId || "Course";
+
+    const pillText = isSingle
+      ? (banner.isHighlightedActive
+        ? `📌 Highlighted Course: ${banner.courseDisplayLabel}`
+        : `📌 Selected Course: ${banner.courseDisplayLabel}`)
+      : "🌐 Program / All Courses Aggregate";
+
+    const helperText = isSingle
+      ? "Showing outcome metrics for the selected single course only."
+      : `Aggregated across ${banner.courseCount} ${banner.courseCount === 1 ? "course" : "courses"}${banner.programLabel ? ` (${banner.programLabel})` : ""}.`;
+
+    const sectionTag = isSingle && banner.courseSection
+      ? `<span class="go-scope-section-tag">Section: ${escHtml(banner.courseSection)}</span>`
+      : "";
+
+    const toggleHtml = hasHighlightedToggle ? `
+      <div class="go-scope-toggle" role="group" aria-label="Grade outcomes scope toggle">
+        <button type="button" class="go-scope-toggle-btn ${banner.isHighlightedActive ? "is-active" : ""}" data-go-scope="highlighted" aria-pressed="${banner.isHighlightedActive ? "true" : "false"}">📌 Highlighted Course (${escHtml(hlCode)})</button>
+        <button type="button" class="go-scope-toggle-btn ${!isSingle ? "is-active" : ""}" data-go-scope="aggregate" aria-pressed="${!isSingle ? "true" : "false"}">🌐 Program / All Courses Aggregate</button>
+      </div>
+    ` : "";
+
+    return `
+      <div class="go-scope-bar ${isSingle ? "go-scope-bar--single" : "go-scope-bar--aggregate"}" data-go-scope-mode="${isSingle ? "single" : "aggregate"}">
+        <div class="go-scope-info">
+          <div class="go-scope-title-row">
+            <span class="go-scope-pill">${escHtml(pillText)}</span>
+            ${sectionTag}
+          </div>
+          <div class="go-scope-helper">${escHtml(helperText)}</div>
+        </div>
+        ${toggleHtml}
+      </div>
+    `;
+  }
+
+  function setHighlightedCourse(courseId, meta) {
+    const cid = String(courseId || "").trim();
+    dashboardState.highlightedCourseId = cid;
+    dashboardState._lastGlobalCourseId = _getGlobalCourseId();
+
+    let normMeta = null;
+    if (cid) {
+      if (meta && typeof meta === "object") {
+        normMeta = _normalizeCourseMeta(meta, cid);
+      } else if (typeof meta === "string" && meta.trim()) {
+        normMeta = _normalizeCourseMeta({ label: meta.trim() }, cid);
+      } else {
+        const bpMeta = root && root.blueprint && root.blueprint.metadata;
+        if (bpMeta && typeof bpMeta === "object") {
+          normMeta = _normalizeCourseMeta(bpMeta, cid);
+        } else {
+          normMeta = _normalizeCourseMeta(null, cid);
+        }
+      }
+      dashboardState.highlightedCourseMeta = normMeta;
+      dashboardState.highlightedCourseLabel = normMeta.display_label;
+      dashboardState.scopeMode = "highlighted";
+      dashboardState.courseId = cid;
+    } else {
+      dashboardState.highlightedCourseMeta = null;
+      dashboardState.highlightedCourseLabel = "";
+      dashboardState.scopeMode = "aggregate";
+      dashboardState.courseId = "";
+    }
+
+    if (meta && typeof meta === "object" && meta.autoLoad === true) {
+      loadDashboardWidget({
+        highlightedCourseId: cid,
+        highlightedCourseMeta: normMeta,
+        preferHighlighted: Boolean(cid),
+        scopeMode: cid ? "highlighted" : "aggregate"
+      });
+    }
+
+    return {
+      highlightedCourseId: dashboardState.highlightedCourseId,
+      highlightedCourseLabel: dashboardState.highlightedCourseLabel,
+      scopeMode: dashboardState.scopeMode,
+      courseId: dashboardState.courseId
+    };
+  }
+
+  function _bindMountScopeEvents(mountEl) {
+    if (!mountEl || typeof mountEl.addEventListener !== "function") return;
+    if (boundScopeMounts && boundScopeMounts.has(mountEl)) return;
+    if (mountEl._goScopeBound) return;
+    if (boundScopeMounts) boundScopeMounts.add(mountEl);
+    mountEl._goScopeBound = true;
+
+    mountEl.addEventListener("click", function (ev) {
+      const target = ev && ev.target;
+      if (!target) return;
+      let btn = null;
+      if (typeof target.closest === "function") {
+        btn = target.closest("[data-go-scope]");
+      } else if (typeof target.getAttribute === "function" && target.getAttribute("data-go-scope")) {
+        btn = target;
+      }
+      if (!btn || typeof btn.getAttribute !== "function") return;
+      const mode = String(btn.getAttribute("data-go-scope") || "").trim();
+      if (mode === "highlighted" && dashboardState.highlightedCourseId) {
+        loadDashboardWidget({
+          scopeMode: "highlighted",
+          course_id: dashboardState.highlightedCourseId,
+          preferHighlighted: true
+        });
+      } else if (mode === "aggregate") {
+        loadDashboardWidget({
+          scopeMode: "aggregate",
+          course_id: ""
+        });
+      }
+    });
+  }
+
   function _bindDashboardFilterEvents() {
     const doc = getDoc();
     if (!doc || typeof doc.getElementById !== "function") return;
     const progSel = doc.getElementById("dashGradeProgramFilter");
     const courseSel = doc.getElementById("dashGradeCourseFilter");
 
-    if (progSel && (!progSel.dataset || progSel.dataset.goBound !== "1")) {
+    if (progSel && !progSel._goBound && (!progSel.dataset || progSel.dataset.goBound !== "1")) {
       if (progSel.dataset) progSel.dataset.goBound = "1";
-      progSel.addEventListener("change", function () {
-        loadDashboardWidget({ program: progSel.value || "", course_id: "" });
-      });
+      progSel._goBound = true;
+      if (typeof progSel.addEventListener === "function") {
+        progSel.addEventListener("change", function () {
+          const nextProg = progSel.value || "";
+          if (dashboardState.scopeMode === "highlighted" && dashboardState.highlightedCourseId) {
+            loadDashboardWidget({
+              program: nextProg,
+              highlightedCourseId: dashboardState.highlightedCourseId,
+              preferHighlighted: true
+            });
+          } else {
+            loadDashboardWidget({ program: nextProg, course_id: "", scopeMode: "aggregate" });
+          }
+        });
+      }
     }
-    if (courseSel && (!courseSel.dataset || courseSel.dataset.goBound !== "1")) {
+    if (courseSel && !courseSel._goBound && (!courseSel.dataset || courseSel.dataset.goBound !== "1")) {
       if (courseSel.dataset) courseSel.dataset.goBound = "1";
-      courseSel.addEventListener("change", function () {
-        loadDashboardWidget({ course_id: courseSel.value || "" });
-      });
+      courseSel._goBound = true;
+      if (typeof courseSel.addEventListener === "function") {
+        courseSel.addEventListener("change", function () {
+          const val = String(courseSel.value || "");
+          if (!val) {
+            loadDashboardWidget({ course_id: "", scopeMode: "aggregate" });
+          } else {
+            loadDashboardWidget({
+              course_id: val,
+              scopeMode: val === dashboardState.highlightedCourseId ? "highlighted" : "single"
+            });
+          }
+        });
+      }
     }
   }
 
@@ -722,15 +1007,58 @@
     if (!mountEl) return null;
 
     _bindDashboardFilterEvents();
+    _bindMountScopeEvents(mountEl);
 
     const options = opts && typeof opts === "object" ? opts : {};
     if (options.program !== undefined) {
       dashboardState.program = String(options.program || "");
     }
-    if (options.course_id !== undefined) {
-      dashboardState.courseId = String(options.course_id || "");
-    } else if (options.courseId !== undefined) {
-      dashboardState.courseId = String(options.courseId || "");
+
+    const prevHighlightedId = dashboardState.highlightedCourseId;
+    const resolvedHighlight = _resolveHighlightedCourseId(options);
+    dashboardState.highlightedCourseId = resolvedHighlight;
+    if (resolvedHighlight && (options.highlightedCourseMeta || options.highlighted_course_meta || options.highlightedCourseLabel || options.highlighted_course_label)) {
+      const hm = _findCourseMeta(resolvedHighlight, options, null);
+      dashboardState.highlightedCourseMeta = hm;
+      dashboardState.highlightedCourseLabel = hm.display_label;
+    } else if (!resolvedHighlight) {
+      dashboardState.highlightedCourseMeta = null;
+      dashboardState.highlightedCourseLabel = "";
+    } else if (resolvedHighlight !== prevHighlightedId) {
+      const hm = _findCourseMeta(resolvedHighlight, options, null);
+      dashboardState.highlightedCourseMeta = hm;
+      dashboardState.highlightedCourseLabel = hm.display_label;
+    }
+
+    const hasExplicitCourseOpt = options.course_id !== undefined || options.courseId !== undefined;
+    if (options.scopeMode === "aggregate") {
+      dashboardState.scopeMode = "aggregate";
+      dashboardState.courseId = hasExplicitCourseOpt
+        ? String((options.course_id !== undefined ? options.course_id : options.courseId) || "").trim()
+        : "";
+    } else if (options.preferHighlighted === true || options.scopeMode === "highlighted") {
+      if (resolvedHighlight) {
+        dashboardState.scopeMode = "highlighted";
+        dashboardState.courseId = resolvedHighlight;
+      } else {
+        dashboardState.scopeMode = "aggregate";
+        dashboardState.courseId = "";
+      }
+    } else if (hasExplicitCourseOpt) {
+      const explicitCid = String((options.course_id !== undefined ? options.course_id : options.courseId) || "").trim();
+      dashboardState.courseId = explicitCid;
+      if (!explicitCid) {
+        dashboardState.scopeMode = "aggregate";
+      } else if (resolvedHighlight && explicitCid === resolvedHighlight) {
+        dashboardState.scopeMode = "highlighted";
+      } else {
+        dashboardState.scopeMode = "single";
+      }
+    } else if (resolvedHighlight && dashboardState.scopeMode !== "aggregate") {
+      dashboardState.scopeMode = "highlighted";
+      dashboardState.courseId = resolvedHighlight;
+    } else if (!resolvedHighlight && !dashboardState.courseId) {
+      dashboardState.scopeMode = "aggregate";
     }
 
     const params = new URLSearchParams();
@@ -762,18 +1090,29 @@
         throw new Error((json && json.error) || "Failed to load grade outcomes");
       }
 
+      const courses = Array.isArray(json.available_courses) ? json.available_courses : null;
+      if (courses && dashboardState.courseId) {
+        const hasCurrent = courses.some(function (c) { return String(c.id || c.course_id || "") === dashboardState.courseId; });
+        if (!hasCurrent) {
+          dashboardState.courseId = "";
+          dashboardState.scopeMode = "aggregate";
+          if (courses.length > 0 && !options._fallbackAttempted) {
+            dashboardState.inFlightKey = null;
+            return await loadDashboardWidget(Object.assign({}, options, {
+              course_id: "",
+              scopeMode: "aggregate",
+              _fallbackAttempted: true
+            }));
+          }
+        }
+      }
+
       dashboardState.lastData = json;
       const scope = json.scope || {};
 
-      const scopeBadge = doc.getElementById("dashGradeScopeBadge");
-      if (scopeBadge) {
-        const badgeLabel = [scope.role_badge, scope.scope_label].filter(Boolean).join(" · ") || "Scoped View";
-        scopeBadge.textContent = badgeLabel;
-      }
-
       const progWrap = doc.getElementById("dashGradeProgramFilterWrap");
       const progSel = doc.getElementById("dashGradeProgramFilter");
-      if (progWrap) {
+      if (progWrap && progWrap.style) {
         progWrap.style.display = scope.can_select_program ? "inline-flex" : "none";
       }
       if (progSel && scope.can_select_program) {
@@ -792,13 +1131,11 @@
         dashboardState.program = scope.locked_program ? String(scope.locked_program) : "";
       }
 
+      const availList = courses || [];
       const courseSel = doc.getElementById("dashGradeCourseFilter");
       if (courseSel) {
-        const courses = Array.isArray(json.available_courses) ? json.available_courses : [];
-        const hasCurrent = courses.some(function (c) { return String(c.id || "") === dashboardState.courseId; });
-        if (!hasCurrent) dashboardState.courseId = "";
-        courseSel.innerHTML = `<option value="">All Scoped Courses (${courses.length})</option>` + courses.map(function (c) {
-          const cid = String(c.id || "");
+        courseSel.innerHTML = `<option value="">All Scoped Courses (${availList.length})</option>` + availList.map(function (c) {
+          const cid = String(c.id || c.course_id || "");
           const labelParts = [c.course_code || cid];
           if (c.section) labelParts.push(`(${c.section})`);
           if (c.course_title) labelParts.push(`— ${c.course_title}`);
@@ -807,8 +1144,58 @@
         courseSel.value = dashboardState.courseId;
       }
 
+      const highlightInScope = Boolean(
+        dashboardState.highlightedCourseId &&
+        (!courses || courses.some(function (c) {
+          return String(c.id || c.course_id || "") === dashboardState.highlightedCourseId;
+        }))
+      );
+
+      const hlMeta = highlightInScope ? _findCourseMeta(dashboardState.highlightedCourseId, options, json) : null;
+      if (hlMeta) {
+        dashboardState.highlightedCourseMeta = hlMeta;
+        dashboardState.highlightedCourseLabel = hlMeta.display_label;
+      }
+
+      const isSingleCourse = Boolean(dashboardState.courseId);
+      const activeMeta = isSingleCourse ? _findCourseMeta(dashboardState.courseId, options, json) : null;
+      const isHighlightedActive = Boolean(
+        isSingleCourse &&
+        dashboardState.highlightedCourseId &&
+        dashboardState.courseId === dashboardState.highlightedCourseId
+      );
+
+      const summaryObj = json.summary && typeof json.summary === "object" ? json.summary : {};
+      const aggCourseCount = Number.isFinite(Number(summaryObj.courses_count))
+        ? Number(summaryObj.courses_count)
+        : (Array.isArray(json.courses_breakdown) && json.courses_breakdown.length > 0
+          ? json.courses_breakdown.length
+          : availList.length);
+
+      const scopeBadge = doc.getElementById("dashGradeScopeBadge");
+      if (scopeBadge) {
+        const modeTag = isSingleCourse
+          ? `📌 ${activeMeta.short_code}${activeMeta.section ? ` (${activeMeta.section})` : ""}`
+          : `🌐 Aggregate (${aggCourseCount} ${aggCourseCount === 1 ? "course" : "courses"})`;
+        const badgeLabel = [scope.role_badge, modeTag].filter(Boolean).join(" · ") || scope.scope_label || "Scoped View";
+        scopeBadge.textContent = badgeLabel;
+      }
+
+      const scopeBanner = {
+        isSingleCourse: isSingleCourse,
+        isHighlightedActive: isHighlightedActive,
+        showToggle: highlightInScope,
+        highlightedCourseId: highlightInScope ? dashboardState.highlightedCourseId : "",
+        highlightedShortCode: hlMeta ? hlMeta.short_code : "",
+        courseDisplayLabel: activeMeta ? activeMeta.display_label : "",
+        courseSection: activeMeta ? activeMeta.section : "",
+        courseCount: aggCourseCount,
+        programLabel: scope.scope_label || (dashboardState.program && dashboardState.program !== "ALL" ? dashboardState.program : "")
+      };
+
       renderSummaryAndBarChart(mountEl, json, {
         showHeader: false,
+        scopeBanner: scopeBanner,
         emptyMessage: "No student grade records matched the selected scope filters."
       });
       return json;
@@ -833,6 +1220,11 @@
     buildBarChartSvg: buildBarChartSvg,
     renderSummaryAndBarChart: renderSummaryAndBarChart,
     renderClassRecordPanel: renderClassRecordPanel,
+    setHighlightedCourse: setHighlightedCourse,
+    getDashboardState: function () {
+      return Object.assign({}, dashboardState);
+    },
+    _resolveHighlightedCourseId: _resolveHighlightedCourseId,
     loadDashboardWidget: loadDashboardWidget
   };
 });

@@ -5,6 +5,7 @@ import syllabus_workflow
 import class_record_workflow
 import clo_report_workflow
 import clo_narrative_engine
+import cqi_archive
 import oversight_report_generator
 
 from syllabus_evaluation_form import (
@@ -166,11 +167,11 @@ def faculty_tools_required(fn):
 
 @app.before_request
 def _block_student_grade_outcomes_dashboard():
-    if request.path == "/api/dashboard/grade-outcomes":
+    if request.path == "/api/dashboard/grade-outcomes" or request.path.startswith("/api/cqi/archives"):
         user = current_user()
         if user and str(user.get("role") or "").strip().lower() == "student":
             if not auth.is_session_idle_expired():
-                return jsonify({"error": "Forbidden: Grade outcome dashboards are for Faculty and Academic Leadership."}), 403
+                return jsonify({"error": "Forbidden: Academic analytics and CQI archives are for Faculty and Academic Leadership."}), 403
     return None
 
 
@@ -823,6 +824,30 @@ def check_syllabus_approved_for_step(doc, step_num=2):
     return None
 
 
+def _resolve_authoritative_clo_export_doc(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Loads authoritative workflow/clo_report_workflow state from storage when a course_id is present."""
+    raw_doc = data.get("doc")
+    doc = copy.deepcopy(raw_doc) if isinstance(raw_doc, dict) else {}
+    resolved_cid = str(
+        data.get("course_id")
+        or doc.get("id")
+        or doc.get("course_id")
+        or ""
+    ).strip()
+    if resolved_cid:
+        course_doc = courses_store.find_course(resolved_cid)
+        if isinstance(course_doc, dict):
+            if not doc:
+                return course_doc
+            if "workflow" in course_doc:
+                doc["workflow"] = copy.deepcopy(course_doc["workflow"])
+            if "clo_report_workflow" in course_doc:
+                doc["clo_report_workflow"] = copy.deepcopy(course_doc["clo_report_workflow"])
+            else:
+                doc.pop("clo_report_workflow", None)
+    return doc
+
+
 @app.route("/api/export-clo-report-pdf", methods=["POST"])
 @faculty_tools_required
 def api_export_clo_report_pdf():
@@ -831,12 +856,7 @@ def api_export_clo_report_pdf():
         return jsonify({"error": "Missing syllabus blueprint data."}), 400
 
     bp = SyllabusBlueprint.from_dict(data["blueprint"])
-    doc = data.get("doc") or {}
-    course_id = data.get("course_id")
-    if course_id and not doc:
-        course_doc = courses_store.find_course(course_id)
-        if course_doc:
-            doc = course_doc
+    doc = _resolve_authoritative_clo_export_doc(data)
 
     if doc:
         err = check_syllabus_approved_for_step(doc, 6)
@@ -868,12 +888,7 @@ def api_export_clo_report_excel():
         return jsonify({"error": "Missing syllabus blueprint data."}), 400
 
     bp = SyllabusBlueprint.from_dict(data["blueprint"])
-    doc = data.get("doc") or {}
-    course_id = data.get("course_id")
-    if course_id and not doc:
-        course_doc = courses_store.find_course(course_id)
-        if course_doc:
-            doc = course_doc
+    doc = _resolve_authoritative_clo_export_doc(data)
 
     if doc:
         err = check_syllabus_approved_for_step(doc, 6)
@@ -5668,6 +5683,7 @@ def api_review_course_clo_report(course_id):
         ccode = str(doc.get("course_code") or meta.get("course_code") or "Course")
         actor_uname = user.get("username") or ""
         actor_name = user.get("full_name") or actor_uname or "Reviewer"
+        archived_cycle = None
         if decision == "return":
             user_notifications.notify_users(
                 authors,
@@ -5695,11 +5711,15 @@ def api_review_course_clo_report(course_id):
                 doc=doc,
                 exclude_actor=True,
             )
+            archived_cycle = cqi_archive.maybe_archive_completed_cycle(doc)
+            if archived_cycle:
+                _notify_cqi_cycle_archived(archived_cycle, doc=doc, actor=user)
             msg = f"CLO Report approved and locked. ({clo_view['status_label']})"
         return jsonify({
             "success": True,
             "message": msg,
             "clo_report_workflow": clo_view,
+            "archived_cqi_cycle": archived_cycle,
         })
     except clo_report_workflow.CLOReportWorkflowError as e:
         err_str = str(e)
@@ -5993,6 +6013,30 @@ def api_dashboard_grade_outcomes():
             program_filter=program_filter,
             course_filter=course_filter,
         )
+        scope = payload.setdefault("scope", {})
+        selected_cid = str((payload.get("filters") or {}).get("course_id") or "ALL").strip()
+        is_single = bool(selected_cid and selected_cid.upper() != "ALL")
+        scope["is_single_course"] = is_single
+        if is_single:
+            matched_course = next(
+                (
+                    c
+                    for c in (payload.get("available_courses") or [])
+                    if str(c.get("course_id") or c.get("id") or "") == selected_cid
+                ),
+                None,
+            )
+            if not matched_course and payload.get("courses_breakdown"):
+                matched_course = payload["courses_breakdown"][0]
+            scope["course_id"] = selected_cid
+            scope["course_code"] = (matched_course or {}).get("course_code", "")
+            scope["course_title"] = (matched_course or {}).get("course_title", "")
+            scope["section"] = (matched_course or {}).get("section", "")
+        else:
+            scope.setdefault("course_id", "ALL")
+            scope.setdefault("course_code", "")
+            scope.setdefault("course_title", "")
+            scope.setdefault("section", "")
         return jsonify(payload)
     except Exception as exc:
         app.logger.exception("Grade outcomes dashboard failed: %s", exc)
@@ -7730,10 +7774,331 @@ def api_review_submitted_cqi_plan(course_id):
     except Exception:
         pass
 
+    archived_cycle = None
+    if action in ("approve", "close", "verify") and doc:
+        archived_cycle = cqi_archive.maybe_archive_completed_cycle(doc, cqi_plan=updated)
+        if archived_cycle:
+            _notify_cqi_cycle_archived(archived_cycle, doc=doc, actor=user)
+
     return jsonify({
         "success": True,
         "cqi_plan_record": updated,
+        "archived_cqi_cycle": archived_cycle,
         "message": f"CQI Plan updated ({updated['status']}) — Revisit Date: {updated.get('revisit_date')}.",
+    })
+
+
+def _notify_cqi_cycle_archived(
+    archived_cycle: Dict[str, Any],
+    doc: Optional[Dict[str, Any]] = None,
+    actor: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Notifies course authors and reviewers once when a completed CQI cycle is archived."""
+    try:
+        aid = str(archived_cycle.get("archive_id") or "").strip()
+        cid = str(archived_cycle.get("course_id") or "").strip()
+        ccode = str(archived_cycle.get("course_code") or "Course").strip()
+        ctitle = str(archived_cycle.get("course_title") or "").strip()
+        prog = str(archived_cycle.get("program") or "EE").strip()
+        due_date = str(archived_cycle.get("revisit_due_date") or "").strip()
+
+        recipients: List[Any] = []
+        if archived_cycle.get("faculty_username"):
+            recipients.append(archived_cycle["faculty_username"])
+        if isinstance(doc, dict):
+            recipients.extend(user_notifications.resolve_course_author_usernames(doc))
+        recipients.extend(
+            user_notifications.resolve_oversight_usernames(
+                doc=doc,
+                roles=("program_head", "qa_head"),
+                program_code=prog,
+            )
+        )
+        if isinstance(actor, dict) and actor.get("username"):
+            recipients.append(actor["username"])
+
+        actor_uname = str((actor or {}).get("username") or "").strip()
+        actor_name = str((actor or {}).get("full_name") or actor_uname or "System").strip()
+        user_notifications.notify_users(
+            recipients,
+            event_type="cqi_cycle_archived",
+            title=f"CQI Cycle Archived: {ccode}",
+            message=(
+                f"Both CLO Assessment Report and CQI Plan are approved for {ccode}. "
+                f"Baseline metrics archived; 1-Year Revisit scheduled for {due_date}."
+            ),
+            course_id=cid,
+            course_code=ccode,
+            course_title=ctitle,
+            target_ribbon="syllabus",
+            target_tab="tab-cqi",
+            actor_username=actor_uname,
+            actor_name=actor_name,
+            dedupe_key=f"cqi_cycle_archived_{aid}",
+            doc=doc,
+        )
+    except Exception:
+        pass
+
+
+def _user_can_access_cqi_archive(
+    user: Optional[Dict[str, Any]],
+    archive_rec: Dict[str, Any],
+    course_doc: Optional[Dict[str, Any]] = None,
+    require_write: bool = False,
+) -> bool:
+    """Checks RBAC visibility/editability for an archived CQI cycle."""
+    if not isinstance(user, dict) or not isinstance(archive_rec, dict):
+        return False
+    role = str(user.get("role") or "").strip().lower()
+    if role == "student":
+        return False
+    wf_roles = {str(r).strip().lower() for r in (user.get("workflow_roles") or []) if str(r).strip()}
+    if role:
+        wf_roles.add(role)
+
+    is_admin = (role == "admin")
+    is_college_oversight = is_admin or bool(wf_roles.intersection({"qa_head", "associate_dean", "dean"}))
+    if not require_write and "staff" in wf_roles:
+        is_college_oversight = True
+    if is_college_oversight:
+        return True
+
+    uname_low = str(user.get("username") or "").strip().lower()
+    arch_fac_low = str(archive_rec.get("faculty_username") or "").strip().lower()
+    if uname_low and arch_fac_low and uname_low == arch_fac_low:
+        return True
+
+    if isinstance(course_doc, dict):
+        owner_low = str(course_doc.get("owner") or "").strip().lower()
+        if uname_low and owner_low and uname_low == owner_low:
+            return True
+        authors = courses_store.get_doc_authors(course_doc)
+        if any(str(a.get("username") or "").strip().lower() == uname_low for a in authors):
+            return True
+
+    if "program_head" in wf_roles:
+        user_progs = {
+            cqi_archive.normalize_program_code(p)
+            for p in (user.get("program_codes") or [])
+            if str(p).strip()
+        }
+        arch_prog = cqi_archive.normalize_program_code(archive_rec.get("program") or "EE")
+        if not user_progs or "*" in user_progs or arch_prog in user_progs:
+            return True
+
+    return False
+
+
+@app.route("/api/cqi/archives", methods=["GET"])
+def api_get_cqi_archives():
+    """Lists RBAC-scoped archived CQI cycles enriched with 1-year revisit due status."""
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+    if str(user.get("role") or "").strip().lower() == "student":
+        return jsonify({"error": "Forbidden"}), 403
+
+    import db_persistence
+
+    program_flt = request.args.get("program", "").strip()
+    course_code_flt = request.args.get("course_code", "").strip()
+    notify_raw = request.args.get("notify", "1").strip().lower()
+    should_notify = notify_raw not in ("0", "false", "no")
+
+    all_archives = db_persistence.list_archived_cqi_cycles_db(
+        program=program_flt or None,
+        course_code=course_code_flt or None,
+    )
+    all_courses = courses_store.list_all_workflow_courses()
+    course_by_id = {
+        str(c.get("id") or c.get("course_id") or "").strip(): c
+        for c in all_courses
+        if isinstance(c, dict)
+    }
+
+    visible: List[Dict[str, Any]] = []
+    for arch in all_archives:
+        cid = str(arch.get("course_id") or "").strip()
+        if not _user_can_access_cqi_archive(user, arch, course_doc=course_by_id.get(cid), require_write=False):
+            continue
+        visible.append(cqi_archive.evaluate_archive_revisit_due(arch, all_courses=all_courses))
+
+    if should_notify and visible:
+        cqi_archive.dispatch_due_revisit_notifications(visible, all_courses)
+
+    due_count = sum(1 for a in visible if a.get("is_revisit_due"))
+    return jsonify({
+        "success": True,
+        "archives": visible,
+        "total_count": len(visible),
+        "due_count": due_count,
+    })
+
+
+@app.route("/api/courses/<course_id>/cqi/revisit-comparison", methods=["GET"])
+def api_get_course_cqi_revisit_comparison(course_id):
+    """Returns side-by-side Baseline vs. Current Offering CLO attainment & CQI action status."""
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+    if str(user.get("role") or "").strip().lower() == "student":
+        return jsonify({"error": "Forbidden"}), 403
+
+    import db_persistence
+
+    archive_id = request.args.get("archive_id", "").strip()
+    current_doc = courses_store.find_course(course_id)
+
+    arch: Optional[Dict[str, Any]] = None
+    if archive_id:
+        arch = db_persistence.get_archived_cqi_cycle_db(archive_id)
+    if arch is None:
+        arch = db_persistence.get_archived_cqi_cycle_by_course_db(course_id)
+    if arch is None and isinstance(current_doc, dict):
+        bp = current_doc.get("blueprint") if isinstance(current_doc.get("blueprint"), dict) else {}
+        meta = bp.get("metadata") if isinstance(bp.get("metadata"), dict) else {}
+        ccode = str(current_doc.get("course_code") or meta.get("course_code") or "").strip()
+        if ccode:
+            candidates = db_persistence.list_archived_cqi_cycles_db(course_code=ccode)
+            if candidates:
+                other = next((a for a in candidates if str(a.get("course_id") or "") != str(course_id)), None)
+                arch = other or candidates[0]
+
+    if not arch:
+        return jsonify({"error": "No archived CQI cycle found for this course.", "has_archive": False}), 404
+
+    archived_doc = courses_store.find_course(str(arch.get("course_id") or "")) if arch.get("course_id") else None
+    if not (
+        _user_can_access_cqi_archive(user, arch, course_doc=archived_doc or current_doc, require_write=False)
+        or (current_doc and _user_can_access_cqi_archive(user, arch, course_doc=current_doc, require_write=False))
+    ):
+        return jsonify({"error": "Forbidden: you do not have access to this CQI archive."}), 403
+
+    all_courses = courses_store.list_all_workflow_courses()
+    eval_info = cqi_archive.evaluate_archive_revisit_due(arch, all_courses=all_courses)
+
+    comparison_doc = current_doc
+    if (
+        (not current_doc or str(current_doc.get("id") or current_doc.get("course_id") or "") == str(arch.get("course_id") or ""))
+        and eval_info.get("reoffering_course_id")
+    ):
+        reoffer_doc = courses_store.find_course(eval_info["reoffering_course_id"])
+        if reoffer_doc:
+            comparison_doc = reoffer_doc
+
+    comp = cqi_archive.build_revisit_comparison(arch, current_course_doc=comparison_doc)
+    return jsonify({
+        "success": True,
+        **comp,
+        "is_revisit_due": eval_info["is_revisit_due"],
+        "revisit_trigger_reason": eval_info["revisit_trigger_reason"],
+        "days_until_due": eval_info["days_until_due"],
+    })
+
+
+@app.route("/api/cqi/archives/<archive_id>/revisit", methods=["PUT"])
+def api_update_cqi_archive_revisit(archive_id):
+    """Validates and saves 1-Year CQI revisit action implementation statuses & effectiveness summary."""
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+    if str(user.get("role") or "").strip().lower() == "student":
+        return jsonify({"error": "Forbidden"}), 403
+
+    import db_persistence
+
+    arch = db_persistence.get_archived_cqi_cycle_db(archive_id)
+    if not arch:
+        return jsonify({"error": f"Archived CQI cycle '{archive_id}' not found."}), 404
+
+    course_doc = courses_store.find_course(str(arch.get("course_id") or "")) if arch.get("course_id") else None
+    if not _user_can_access_cqi_archive(user, arch, course_doc=course_doc, require_write=True):
+        return jsonify({"error": "Forbidden: you are not authorized to evaluate this CQI revisit."}), 403
+
+    payload = request.get_json(silent=True) or {}
+    existing_actions = copy.deepcopy(arch.get("recommended_actions") or [])
+    actions_in = payload.get("recommended_actions")
+    if actions_in is not None:
+        if not isinstance(actions_in, list):
+            return jsonify({"error": "recommended_actions must be a list."}), 400
+        by_id = {str(a.get("action_id") or ""): a for a in existing_actions if isinstance(a, dict) and a.get("action_id")}
+        merged_actions: List[Dict[str, Any]] = []
+        seen_ids = set()
+        for idx, item in enumerate(actions_in):
+            if not isinstance(item, dict):
+                return jsonify({"error": "Each recommended_actions entry must be an object."}), 400
+            impl_status = str(item.get("implementation_status") or "Pending").strip()
+            if impl_status not in cqi_archive.VALID_ACTION_IMPLEMENTATION_STATUSES:
+                return jsonify({
+                    "error": (
+                        f"Invalid implementation_status '{impl_status}'. "
+                        f"Allowed: {sorted(cqi_archive.VALID_ACTION_IMPLEMENTATION_STATUSES)}"
+                    )
+                }), 400
+            aid = str(item.get("action_id") or f"act_{idx + 1}").strip()
+            base_item = dict(by_id.get(aid) or (existing_actions[idx] if idx < len(existing_actions) else {}))
+            base_item["action_id"] = aid
+            if "clo_id" in item and not base_item.get("clo_id"):
+                base_item["clo_id"] = str(item.get("clo_id") or "ALL").strip()
+            if "planned_action" in item and not base_item.get("planned_action"):
+                base_item["planned_action"] = str(item.get("planned_action") or "").strip()
+            if "target_outcome" in item and not base_item.get("target_outcome"):
+                base_item["target_outcome"] = str(item.get("target_outcome") or "").strip()
+            base_item["implementation_status"] = impl_status
+            if "effectiveness_notes" in item:
+                base_item["effectiveness_notes"] = str(item.get("effectiveness_notes") or "").strip()
+            else:
+                base_item.setdefault("effectiveness_notes", "")
+            seen_ids.add(aid)
+            merged_actions.append(base_item)
+        for ex in existing_actions:
+            if isinstance(ex, dict) and str(ex.get("action_id") or "") not in seen_ids:
+                merged_actions.append(ex)
+    else:
+        merged_actions = existing_actions
+
+    overall_summary = (
+        str(payload.get("overall_effectiveness_summary") or "").strip()
+        if "overall_effectiveness_summary" in payload
+        else str(arch.get("overall_effectiveness_summary") or "")
+    )
+
+    if "overall_revisit_status" in payload and payload.get("overall_revisit_status") is not None:
+        overall_status = str(payload.get("overall_revisit_status") or "").strip()
+        if overall_status not in cqi_archive.VALID_OVERALL_REVISIT_STATUSES:
+            return jsonify({
+                "error": (
+                    f"Invalid overall_revisit_status '{overall_status}'. "
+                    f"Allowed: {sorted(cqi_archive.VALID_OVERALL_REVISIT_STATUSES)}"
+                )
+            }), 400
+    else:
+        if merged_actions and all(a.get("implementation_status") != "Pending" for a in merged_actions):
+            overall_status = "Completed"
+        elif any(a.get("implementation_status") != "Pending" for a in merged_actions) or bool(overall_summary):
+            overall_status = "In Progress"
+        else:
+            overall_status = str(arch.get("overall_revisit_status") or "Pending")
+
+    now_ts = time_utils.now_iso()
+    updated = db_persistence.update_archived_cqi_revisit_db(
+        archive_id,
+        {
+            "recommended_actions": merged_actions,
+            "overall_revisit_status": overall_status,
+            "overall_effectiveness_summary": overall_summary,
+            "revisit_evaluated_by": user.get("username") or "",
+            "revisit_evaluated_at": now_ts,
+        },
+    )
+    if not updated:
+        return jsonify({"error": f"Archived CQI cycle '{archive_id}' not found."}), 404
+
+    return jsonify({
+        "success": True,
+        "archive": updated,
+        "message": "1-Year CQI Revisit evaluation saved.",
     })
 
 

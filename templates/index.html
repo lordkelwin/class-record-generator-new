@@ -654,9 +654,17 @@
     /* PGO Assessment Interactive Flowchart & Matrix */
     .pgo-flow-wrap { position: relative; overflow-x: auto; padding: 10px 4px; }
     .pgo-flow-map { position: relative; display: grid; grid-template-columns: 1.05fr 1.05fr 1.1fr; gap: 76px; min-width: 780px; padding: 10px 6px; }
+    .pgo-flow-map.has-expanded { grid-template-columns: 1fr 1.05fr 1.05fr 1.1fr; gap: 58px; min-width: 1020px; }
     .pgo-flow-map svg.pgo-flow-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 0; }
     .pgo-flow-col { display: flex; flex-direction: column; gap: 12px; justify-content: flex-start; position: relative; z-index: 1; }
     .pgo-flow-col-title { text-align: center; font-size: 0.74rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; color: #334155; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 6px; padding: 5px 8px; margin-bottom: 4px; }
+    .pgo-flow-toolbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .pgo-flow-tool-btn {
+      font-size: 0.72rem; font-weight: 700; padding: 4px 10px; border-radius: 6px;
+      border: 1px solid #cbd5e1; background: #ffffff; color: #1e293b; cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+    .pgo-flow-tool-btn:hover { background: #f1f5f9; border-color: #94a3b8; }
     .pgo-flow-node {
       border-radius: 9px; padding: 10px 12px; font-size: 0.77rem; line-height: 1.38; cursor: pointer;
       border: 1.5px solid #cbd5e1; background: #ffffff;
@@ -664,13 +672,38 @@
     }
     .pgo-flow-node:hover { box-shadow: 0 6px 16px rgba(15, 23, 42, 0.14); transform: translateY(-1px); }
     .pgo-flow-node.cclo { border-color: #64748b; background: #f8fafc; }
+    .pgo-flow-node.course-consolidated { border-color: #475569; background: #f8fafc; }
+    .pgo-flow-node.course-consolidated.is-expanded { border-color: #2563eb; box-shadow: 0 4px 14px rgba(37, 99, 235, 0.16); }
+    .pgo-flow-node.clo-subnode { border-color: #64748b; background: #f8fafc; border-left: 4px solid #64748b; padding: 8px 10px; }
     .pgo-flow-node.pi { border-color: #2563eb; background: #eff6ff; }
     .pgo-flow-node.pgo { border-color: #7f1d1d; background: #fef2f2; }
-    .pgo-flow-node.attained { border-left: 5px solid #15803d; background: #f0fdf4; border-color: #16a34a; }
-    .pgo-flow-node.below-target { border-left: 5px solid #dc2626; background: #fff5f5; border-color: #ef4444; }
+    .pgo-flow-node.attained,
+    .pgo-flow-node.course-consolidated.attained,
+    .pgo-flow-node.clo-subnode.attained { border-left: 5px solid #15803d; background: #f0fdf4; border-color: #16a34a; }
+    .pgo-flow-node.below-target,
+    .pgo-flow-node.course-consolidated.below-target,
+    .pgo-flow-node.clo-subnode.below-target { border-left: 5px solid #dc2626; background: #fff5f5; border-color: #ef4444; }
     .pgo-flow-node.pending { border-left: 5px solid #94a3b8; }
     .pgo-flow-node.dim { opacity: 0.22; }
     .pgo-flow-node.hl { box-shadow: 0 6px 18px rgba(37, 99, 235, 0.24); transform: translateY(-2px); outline: 2px solid #2563eb; }
+    .pgo-node-title { font-weight: 800; font-size: 0.81rem; color: #0f172a; }
+    .pgo-flow-node.pi .pgo-node-title { color: #1d4ed8; }
+    .pgo-flow-node.pgo .pgo-node-title { color: #7f1d1d; font-size: 0.84rem; }
+    .pgo-node-sub { font-size: 0.71rem; color: #475569; margin: 2px 0 4px; }
+    .pgo-node-hint-pill { background: #f1f5f9; color: #334155; font-size: 0.65rem; }
+    .pgo-clo-count-pill {
+      display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px;
+      font-size: 0.67rem; font-weight: 800; background: #e0e7ff; color: #1e40af;
+      border: 1px solid #c7d2fe; white-space: nowrap;
+    }
+    .pgo-expand-toggle-btn {
+      display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 6px;
+      font-size: 0.68rem; font-weight: 700; cursor: pointer;
+      background: #ffffff; color: #1d4ed8; border: 1px solid #93c5fd;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+    .pgo-expand-toggle-btn:hover { background: #eff6ff; border-color: #3b82f6; color: #1e3a8a; }
+    .pgo-expand-toggle-btn.is-expanded { background: #dbeafe; border-color: #2563eb; color: #1e3a8a; }
     .pgo-flow-svg path { fill: none; stroke: #94a3b8; stroke-width: 2; transition: opacity 0.16s ease, stroke-width 0.16s ease; }
     .pgo-flow-svg path.ied-I { stroke: #3b82f6; }
     .pgo-flow-svg path.ied-E { stroke: #8b5cf6; }
@@ -681,6 +714,30 @@
     .ied-pill.ied-I { background: #dbeafe; color: #1d4ed8; border: 1px solid #93c5fd; }
     .ied-pill.ied-E { background: #ede9fe; color: #6d28d9; border: 1px solid #c4b5fd; }
     .ied-pill.ied-D { background: #d1fae5; color: #047857; border: 1px solid #6ee7b7; }
+    [data-theme="dark"] #pgoFlowchartCard { border-color: var(--usep-border, #334155) !important; }
+    [data-theme="dark"] #pgoFlowchartCard h3 { color: var(--usep-text, #f8fafc) !important; }
+    [data-theme="dark"] #pgoFlowchartCard p { color: var(--usep-text-secondary, #cbd5e1) !important; }
+    [data-theme="dark"] .pgo-flow-tool-btn { background: var(--usep-surface-elevated, #273549); border-color: var(--usep-border-strong, #475569); color: var(--usep-text, #f8fafc); }
+    [data-theme="dark"] .pgo-flow-tool-btn:hover { background: #334155; border-color: #60a5fa; }
+    [data-theme="dark"] .pgo-flow-node.course-consolidated,
+    [data-theme="dark"] .pgo-flow-node.clo-subnode { background: var(--usep-surface-subtle, #162032); border-color: var(--usep-border-strong, #475569); color: var(--usep-text, #f8fafc); }
+    [data-theme="dark"] .pgo-flow-node.course-consolidated.attained,
+    [data-theme="dark"] .pgo-flow-node.clo-subnode.attained { background: rgba(16, 185, 129, 0.16); border-color: #34d399; }
+    [data-theme="dark"] .pgo-flow-node.course-consolidated.below-target,
+    [data-theme="dark"] .pgo-flow-node.clo-subnode.below-target { background: rgba(244, 63, 94, 0.16); border-color: #fb7185; }
+    [data-theme="dark"] .pgo-flow-node.course-consolidated.is-expanded { border-color: #60a5fa; box-shadow: 0 4px 16px rgba(59, 130, 246, 0.25); }
+    [data-theme="dark"] .pgo-node-title { color: #f8fafc; }
+    [data-theme="dark"] .pgo-flow-node.pi .pgo-node-title { color: #93c5fd; }
+    [data-theme="dark"] .pgo-flow-node.pgo .pgo-node-title { color: #fda4af; }
+    [data-theme="dark"] .pgo-node-sub { color: #cbd5e1; }
+    [data-theme="dark"] .pgo-node-hint-pill { background: #273549; color: #e2e8f0; }
+    [data-theme="dark"] .pgo-clo-count-pill { background: rgba(59, 130, 246, 0.22); color: #bfdbfe; border-color: rgba(96, 165, 250, 0.45); }
+    [data-theme="dark"] .pgo-expand-toggle-btn { background: #1e293b; color: #93c5fd; border-color: #3b82f6; }
+    [data-theme="dark"] .pgo-expand-toggle-btn:hover,
+    [data-theme="dark"] .pgo-expand-toggle-btn.is-expanded { background: rgba(37, 99, 235, 0.28); color: #dbeafe; border-color: #60a5fa; }
+    [data-theme="dark"] .ied-pill.ied-I { background: rgba(59, 130, 246, 0.22); color: #93c5fd; border-color: rgba(96, 165, 250, 0.45); }
+    [data-theme="dark"] .ied-pill.ied-E { background: rgba(139, 92, 246, 0.22); color: #c4b5fd; border-color: rgba(167, 139, 250, 0.45); }
+    [data-theme="dark"] .ied-pill.ied-D { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; border-color: rgba(52, 211, 153, 0.45); }
     #pgoNodeTooltip {
       position: fixed; z-index: 99990; display: none; max-width: 320px; pointer-events: none;
       background: #0f172a; color: #f8fafc; border-radius: 10px; padding: 10px 13px; font-size: 0.77rem;
@@ -700,7 +757,7 @@
     .pgo-dir-pgo-row:last-child { border-bottom: none; }
     .pgo-dir-pi-list { margin: 6px 0 0 12px; padding-left: 12px; border-left: 2px solid #93c5fd; display: flex; flex-direction: column; gap: 5px; }
     .pgo-dir-pi-item { font-size: 0.77rem; color: #334155; display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
-    @media (max-width: 900px) { .pgo-flow-map { grid-template-columns: 1fr; gap: 16px; min-width: 0; } .pgo-flow-map svg.pgo-flow-svg { display: none; } }
+    @media (max-width: 900px) { .pgo-flow-map, .pgo-flow-map.has-expanded { grid-template-columns: 1fr; gap: 16px; min-width: 0; } .pgo-flow-map svg.pgo-flow-svg { display: none; } }
 
     /* ======================================================================
        MULTI-SUBJECT SIDEBAR & APP SHELL (Grouped by School Year & Semester)
@@ -3557,6 +3614,9 @@
       <div id="dashGradeOutcomesMount"></div>
     </div>
 
+    <!-- 1-YEAR CQI REVISIT BANNER & ARCHIVED CYCLES TRACKER -->
+    <div id="dashCqiRevisitMount" style="margin-bottom:18px;"></div>
+
     <!-- A. Student scores in every assessment -->
     <div class="card">
       <div class="card-header">
@@ -5223,6 +5283,9 @@
         <div id="cqiProgramHeadRemarksBanner" style="display:none; margin-top:10px; padding:8px 12px; border-radius:8px; background:rgba(15,23,42,0.3); font-size:0.8rem; color:#fef3c7;"></div>
       </div>
 
+      <!-- 1-Year CQI Revisit & Comparison Mount -->
+      <div id="cqiRevisitComparisonMount" style="margin-top:16px;"></div>
+
       <!-- 3-Source Correlation Table -->
       <div class="card">
         <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
@@ -5546,6 +5609,10 @@
           </p>
         </div>
         <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+          <div class="pgo-flow-toolbar" style="margin-right:4px;">
+            <button type="button" id="btnPgoExpandAllClos" class="btn btn-light btn-sm pgo-flow-tool-btn" onclick="expandAllPgoCourseNodes()" title="Expand all courses to inspect individual CLO nodes">▸ Expand All CLOs</button>
+            <button type="button" id="btnPgoCollapseAllClos" class="btn btn-light btn-sm pgo-flow-tool-btn" onclick="collapseAllPgoCourseNodes()" title="Collapse all courses into unified course nodes">▾ Collapse All</button>
+          </div>
           <span class="ied-pill ied-I">I · Introductory</span>
           <span class="ied-pill ied-E">E · Enabling</span>
           <span class="ied-pill ied-D">D · Demonstrative</span>
@@ -7587,7 +7654,26 @@
     if (isActive("tab-cqi")) {
       if (typeof loadCourseExitSurveySummary === "function") loadCourseExitSurveySummary();
       if (typeof loadCourseCqiPlanState === "function") loadCourseCqiPlanState();
+      if (courseId) {
+        window.CqiRevisitUI?.renderCourseRevisitPanel?.(courseId, "cqiRevisitComparisonMount");
+      }
     }
+  }
+
+  function getActiveHighlightedCourseMeta() {
+    const cid = currentCourseId || "";
+    if (!cid) return null;
+    const listMeta = Array.isArray(allCoursesList) ? allCoursesList.find(c => c.id === cid) : null;
+    const bpMeta = (blueprint && blueprint.metadata) ? blueprint.metadata : {};
+    const cObj = currentCourse || {};
+    return {
+      id: cid,
+      course_id: cid,
+      course_code: cObj.course_code || bpMeta.course_code || (listMeta && listMeta.course_code) || "",
+      course_title: cObj.course_title || bpMeta.course_title || (listMeta && listMeta.course_title) || "",
+      section: cObj.section || bpMeta.section || (listMeta && listMeta.section) || "",
+      program: cObj.program || bpMeta.program || (listMeta && listMeta.program) || ""
+    };
   }
 
   function hydrateCourseWorkspace(courseId, data) {
@@ -7610,6 +7696,9 @@
 
     updateActiveSubjectBar();
     updateDashboardCourseSelectors();
+    if (window.GradeOutcomesUI && typeof window.GradeOutcomesUI.setHighlightedCourse === "function") {
+      window.GradeOutcomesUI.setHighlightedCourse(courseId || "", getActiveHighlightedCourseMeta());
+    }
 
     try { renderAll(); } catch (err) { console.error("renderAll failed:", err); }
     try { syncMetaFromInputs(false); } catch (err) {}
@@ -8814,7 +8903,14 @@
         requestAnimationFrame(drawAlignLines);
       }
       if (window.GradeOutcomesUI && typeof window.GradeOutcomesUI.loadDashboardWidget === 'function') {
-        window.GradeOutcomesUI.loadDashboardWidget();
+        const hlMeta = getActiveHighlightedCourseMeta();
+        if (typeof window.GradeOutcomesUI.setHighlightedCourse === 'function') {
+          window.GradeOutcomesUI.setHighlightedCourse(currentCourseId || "", hlMeta);
+        }
+        window.GradeOutcomesUI.loadDashboardWidget({
+          highlightedCourseId: currentCourseId || "",
+          highlightedCourseMeta: hlMeta
+        });
       }
     } else if (window.IgaCdioDashboards && typeof window.IgaCdioDashboards.onActivate === 'function') {
       window.IgaCdioDashboards.onActivate(v);
@@ -14924,6 +15020,9 @@
     if (document.getElementById("tab-cqi")?.classList.contains("active")) {
       if (typeof loadCourseExitSurveySummary === "function") loadCourseExitSurveySummary();
       if (typeof loadCourseCqiPlanState === "function") loadCourseCqiPlanState();
+      if (currentCourseId) {
+        window.CqiRevisitUI?.renderCourseRevisitPanel?.(currentCourseId, "cqiRevisitComparisonMount");
+      }
     }
 
     const tbody = document.getElementById("cqiIndicatorsBody");
@@ -16614,8 +16713,16 @@
       window.GradeOutcomesUI &&
       typeof window.GradeOutcomesUI.loadDashboardWidget === "function"
     ) {
-      window.GradeOutcomesUI.loadDashboardWidget();
+      const hlMeta = getActiveHighlightedCourseMeta();
+      if (typeof window.GradeOutcomesUI.setHighlightedCourse === "function") {
+        window.GradeOutcomesUI.setHighlightedCourse(currentCourseId || "", hlMeta);
+      }
+      window.GradeOutcomesUI.loadDashboardWidget({
+        highlightedCourseId: currentCourseId || "",
+        highlightedCourseMeta: hlMeta
+      });
     }
+    window.CqiRevisitUI?.loadDashboardBanner?.("dashCqiRevisitMount");
 
     if (!blueprint) {
       const dt = document.getElementById("dashTitle"); if (dt) dt.textContent = "Class Dashboard — No Subject Selected";
@@ -28116,6 +28223,8 @@ let _pgoReportData = null;
 let _pgoSearchTimer = null;
 let _pgoFlowGraph = { down: {}, up: {}, edges: [], nodesByKey: {} };
 let _pgoActiveDrilldownRows = [];
+window._pgoExpandedCourses = window._pgoExpandedCourses instanceof Set ? window._pgoExpandedCourses : new Set();
+window._lastPgoFlowData = null;
 
 function initPgoAssessmentTab() {
   loadPgoAssessmentData(false);
@@ -28292,30 +28401,257 @@ function renderPgoAssessmentView(data) {
   try { renderPgoProgramDirectory(data); } catch (e) { console.error("renderPgoProgramDirectory error:", e); }
 }
 
+function _escapeJsSingleQuote(val) {
+  return String(val || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+}
+
+function buildPgoConsolidatedCourseGroups(fc) {
+  const ccloNodes = Array.isArray(fc?.course_clo_nodes) ? fc.course_clo_nodes : [];
+  const rawEdges = Array.isArray(fc?.edges) ? fc.edges : [];
+  const groupsMap = new Map();
+  const iedOrder = { I: 0, E: 1, D: 2 };
+
+  ccloNodes.forEach(n => {
+    const groupKey = String(n.course_id || `${n.course_code || ""}||${n.section || ""}`);
+    if (!groupsMap.has(groupKey)) {
+      groupsMap.set(groupKey, []);
+    }
+    groupsMap.get(groupKey).push(n);
+  });
+
+  const groups = [];
+  groupsMap.forEach((clos, groupKey) => {
+    const first = clos[0] || {};
+    const iedSet = new Set();
+    const piSet = new Set();
+    const pgoSet = new Set();
+    let assessedSum = 0;
+    let attainedSum = 0;
+    let weightedGradeSum = 0;
+    let gradeWeightSum = 0;
+    let pctSum = 0;
+    let pctCnt = 0;
+    let enrolledMax = 0;
+    let hasScores = false;
+
+    clos.forEach(n => {
+      (n.ied_levels || []).forEach(lvl => { if (lvl) iedSet.add(lvl); });
+      (n.aligned_pis || []).forEach(pi => { if (pi) piSet.add(pi); });
+      rawEdges.forEach(e => {
+        if (e.from === n.node_key && typeof e.to === "string" && e.to.startsWith("pi:")) {
+          piSet.add(e.to.slice(3));
+        }
+      });
+      (n.aligned_pgos || []).forEach(pgo => { if (pgo) pgoSet.add(pgo); });
+
+      const assessed = Number(n.assessed_students_count || 0);
+      const attained = Number(n.attained_students_count || 0);
+      assessedSum += assessed;
+      attainedSum += attained;
+      enrolledMax = Math.max(enrolledMax, Number(n.enrolled_students_count || 0));
+      if (n.has_scores || assessed > 0) hasScores = true;
+
+      if (n.avg_grade !== null && n.avg_grade !== undefined && !isNaN(Number(n.avg_grade))) {
+        const w = assessed > 0 ? assessed : 1;
+        weightedGradeSum += Number(n.avg_grade) * w;
+        gradeWeightSum += w;
+      }
+      if (n.attainment_rate_pct !== null && n.attainment_rate_pct !== undefined && !isNaN(Number(n.attainment_rate_pct))) {
+        pctSum += Number(n.attainment_rate_pct);
+        pctCnt += 1;
+      }
+    });
+
+    const sortedIed = Array.from(iedSet).sort((a, b) => {
+      const oa = Object.prototype.hasOwnProperty.call(iedOrder, a) ? iedOrder[a] : 99;
+      const ob = Object.prototype.hasOwnProperty.call(iedOrder, b) ? iedOrder[b] : 99;
+      return oa !== ob ? oa - ob : String(a).localeCompare(String(b));
+    });
+
+    const avgGrade = gradeWeightSum > 0 ? Math.round((weightedGradeSum / gradeWeightSum) * 100) / 100 : null;
+    const attainmentPct = assessedSum > 0
+      ? Math.round((attainedSum / assessedSum) * 1000) / 10
+      : (pctCnt > 0 ? Math.round((pctSum / pctCnt) * 10) / 10 : null);
+
+    groups.push({
+      node_key: `course:${groupKey}`,
+      node_type: "course",
+      group_key: groupKey,
+      course_id: first.course_id || groupKey,
+      course_code: first.course_code || "",
+      course_title: first.course_title || "",
+      section: first.section || "",
+      clo_count: clos.length,
+      clo_nodes: clos,
+      ied_levels: sortedIed,
+      aligned_pis: Array.from(piSet),
+      aligned_pgos: Array.from(pgoSet),
+      has_scores: hasScores || assessedSum > 0,
+      assessed_students_count: assessedSum,
+      attained_students_count: attainedSum,
+      enrolled_students_count: enrolledMax,
+      avg_grade: avgGrade,
+      attainment_rate_pct: attainmentPct,
+    });
+  });
+
+  return groups;
+}
+window.buildPgoConsolidatedCourseGroups = buildPgoConsolidatedCourseGroups;
+
+function togglePgoCourseExpand(groupKey) {
+  if (!groupKey) return;
+  if (!(window._pgoExpandedCourses instanceof Set)) {
+    window._pgoExpandedCourses = new Set();
+  }
+  const key = String(groupKey);
+  if (window._pgoExpandedCourses.has(key)) {
+    window._pgoExpandedCourses.delete(key);
+  } else {
+    window._pgoExpandedCourses.add(key);
+  }
+  clearPgoFlowHighlight();
+  if (window._lastPgoFlowData) {
+    renderPgoFlowchart(window._lastPgoFlowData);
+  }
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(drawPgoFlowchartLines);
+  }
+}
+window.togglePgoCourseExpand = togglePgoCourseExpand;
+
+function expandAllPgoCourseNodes() {
+  if (!(window._pgoExpandedCourses instanceof Set)) {
+    window._pgoExpandedCourses = new Set();
+  }
+  const data = window._lastPgoFlowData;
+  const groups = data ? buildPgoConsolidatedCourseGroups(data.flowchart || {}) : [];
+  groups.forEach(g => window._pgoExpandedCourses.add(g.group_key));
+  clearPgoFlowHighlight();
+  if (data) {
+    renderPgoFlowchart(data);
+  }
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(drawPgoFlowchartLines);
+  }
+}
+window.expandAllPgoCourseNodes = expandAllPgoCourseNodes;
+
+function collapseAllPgoCourseNodes() {
+  window._pgoExpandedCourses = new Set();
+  clearPgoFlowHighlight();
+  if (window._lastPgoFlowData) {
+    renderPgoFlowchart(window._lastPgoFlowData);
+  }
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(drawPgoFlowchartLines);
+  }
+}
+window.collapseAllPgoCourseNodes = collapseAllPgoCourseNodes;
+
 function renderPgoFlowchart(data) {
   const mapEl = document.getElementById("pgoFlowchartMap");
   if (!mapEl) return;
-  const fc = data.flowchart || {};
+  window._lastPgoFlowData = data;
+  if (!(window._pgoExpandedCourses instanceof Set)) {
+    window._pgoExpandedCourses = new Set();
+  }
+
+  const fc = (data && data.flowchart) ? data.flowchart : {};
   const ccloNodes = fc.course_clo_nodes || [];
   const piNodes = fc.pi_nodes || [];
   const pgoNodes = fc.pgo_nodes || [];
-  const edges = fc.edges || [];
+  const rawEdges = fc.edges || [];
 
   if (!ccloNodes.length && !pgoNodes.length) {
+    mapEl.classList.remove("has-expanded");
     mapEl.innerHTML = `<div style="grid-column:1 / -1; text-align:center; padding:32px; color:#64748b;">No aligned Courses, CLOs, PIs, or PGOs match the active filter.</div>`;
     return;
   }
 
-  // Build graph traversal index for hover highlighting & live tooltips
+  const courseGroups = buildPgoConsolidatedCourseGroups(fc);
+  const expandedSet = window._pgoExpandedCourses;
+  const hasAnyExpanded = courseGroups.some(g => expandedSet.has(g.group_key));
+  mapEl.classList.toggle("has-expanded", hasAnyExpanded);
+
+  // Build active graph edges and traversal index for consolidated/expanded view
   const down = {}, up = {}, nodesByKey = {};
-  edges.forEach(e => {
+  const activeEdges = [];
+  const edgeSeen = new Set();
+  const addEdge = (edgeObj) => {
+    if (!edgeObj || !edgeObj.from || !edgeObj.to) return;
+    const ek = `${edgeObj.from}->${edgeObj.to}`;
+    if (edgeSeen.has(ek)) return;
+    edgeSeen.add(ek);
+    activeEdges.push(edgeObj);
+  };
+
+  const expandedCloNodes = [];
+  courseGroups.forEach(g => {
+    nodesByKey[g.node_key] = g;
+    const isExpanded = expandedSet.has(g.group_key);
+    if (isExpanded) {
+      g.clo_nodes.forEach(cn => {
+        expandedCloNodes.push(cn);
+        nodesByKey[cn.node_key] = cn;
+        addEdge({
+          from: g.node_key,
+          to: cn.node_key,
+          type: "course-clo",
+          ied: (cn.ied_levels && cn.ied_levels[0]) || (g.ied_levels && g.ied_levels[0]) || "I",
+        });
+        const cloEdges = rawEdges.filter(e => e.from === cn.node_key);
+        if (cloEdges.length) {
+          cloEdges.forEach(e => addEdge(e));
+        } else {
+          (cn.aligned_pis || []).forEach(piId => {
+            addEdge({
+              from: cn.node_key,
+              to: `pi:${piId}`,
+              type: "clo-pi",
+              ied: (cn.ied_levels && cn.ied_levels[0]) || "I",
+            });
+          });
+        }
+      });
+    } else {
+      g.clo_nodes.forEach(cn => {
+        rawEdges.forEach(e => {
+          if (e.from === cn.node_key) {
+            addEdge({
+              from: g.node_key,
+              to: e.to,
+              type: "course-pi",
+              ied: e.ied || (cn.ied_levels && cn.ied_levels[0]) || (g.ied_levels && g.ied_levels[0]) || "I",
+              ied_label: e.ied_label,
+            });
+          }
+        });
+      });
+      (g.aligned_pis || []).forEach(piId => {
+        addEdge({
+          from: g.node_key,
+          to: `pi:${piId}`,
+          type: "course-pi",
+          ied: (g.ied_levels && g.ied_levels[0]) || "I",
+        });
+      });
+    }
+  });
+
+  rawEdges.forEach(e => {
+    if (e.type === "pi-pgo" || (typeof e.from === "string" && e.from.startsWith("pi:"))) {
+      addEdge(e);
+    }
+  });
+
+  activeEdges.forEach(e => {
     (down[e.from] = down[e.from] || []).push(e.to);
     (up[e.to] = up[e.to] || []).push(e.from);
   });
-  ccloNodes.forEach(n => { nodesByKey[n.node_key] = n; });
   piNodes.forEach(n => { nodesByKey[n.node_key] = n; });
   pgoNodes.forEach(n => { nodesByKey[n.node_key] = n; });
-  _pgoFlowGraph = { down, up, edges, nodesByKey };
+  _pgoFlowGraph = { down, up, edges: activeEdges, nodesByKey };
 
   const _statusClass = (n) => {
     if (!n.assessed_students_count) return "pending";
@@ -28332,46 +28668,84 @@ function renderPgoFlowchart(data) {
   const _nodeHandlers = (type, key) =>
     `data-key="${escapeHtml(key)}" onmouseenter="highlightPgoFlowNode(this.dataset.key, event)" onmousemove="movePgoTooltip(event)" onmouseleave="clearPgoFlowHighlight()" onclick="openPgoNodeDrilldown('${escapeHtml(type)}', this.dataset.key)"`;
 
+  const courseColHtml = courseGroups.map(g => {
+    const isExpanded = expandedSet.has(g.group_key);
+    const titlePart = g.course_title ? `${g.course_title.slice(0, 62)}${g.course_title.length > 62 ? "…" : ""}` : "";
+    const secPart = g.section ? `Sec ${g.section}` : "";
+    const subLine = [titlePart, secPart].filter(Boolean).join(" · ") || "Consolidated Course";
+    const cloLabel = `${g.clo_count} ${g.clo_count === 1 ? "CLO" : "CLOs"}`;
+    const toggleLabel = isExpanded ? "▾ Collapse" : "▸ Expand CLOs";
+    const safeGroupArg = _escapeJsSingleQuote(g.group_key);
+
+    return `
+      <div class="pgo-flow-node cclo course-consolidated ${isExpanded ? 'is-expanded' : ''} ${_statusClass(g)}" ${_nodeHandlers('course', g.node_key)}>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+          <strong class="pgo-node-title">${escapeHtml(g.course_code || g.course_id)}</strong>
+          <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
+            <span class="pgo-clo-count-pill">${escapeHtml(cloLabel)}</span>
+            ${_iedBadges(g.ied_levels)}
+          </div>
+        </div>
+        <div class="pgo-node-sub">${escapeHtml(subLine)}</div>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-top:4px;">
+          <div style="display:flex; gap:4px; flex-wrap:wrap; align-items:center;">${_metricPill(g)}</div>
+          <button type="button" class="pgo-expand-toggle-btn ${isExpanded ? 'is-expanded' : ''}" onclick="event.stopPropagation(); togglePgoCourseExpand('${escapeHtml(safeGroupArg)}')">${toggleLabel}</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  const expandedColHtml = hasAnyExpanded ? `
+    <div class="pgo-flow-col">
+      <div class="pgo-flow-col-title">2. Expanded CLOs</div>
+      ${expandedCloNodes.map(n => `
+        <div class="pgo-flow-node cclo clo-subnode ${_statusClass(n)}" ${_nodeHandlers('course_clo', n.node_key)}>
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <strong class="pgo-node-title">${escapeHtml(n.course_code)} · ${escapeHtml(n.clo_id)}</strong>
+            <div>${_iedBadges(n.ied_levels)}</div>
+          </div>
+          <div class="pgo-node-sub">${escapeHtml(n.section)} · ${escapeHtml((n.clo_description || n.course_title || '').slice(0, 72))}${(n.clo_description || '').length > 72 ? '…' : ''}</div>
+          <div style="display:flex; gap:4px; flex-wrap:wrap; align-items:center;">${_metricPill(n)}</div>
+        </div>
+      `).join("")}
+    </div>
+  ` : "";
+
+  const piColTitle = hasAnyExpanded ? "3. Performance Indicators (PI)" : "2. Performance Indicators (PI)";
+  const pgoColTitle = hasAnyExpanded ? "4. Program Graduate Outcomes (PGO)" : "3. Program Graduate Outcomes (PGO)";
+
   mapEl.innerHTML = `
     <svg class="pgo-flow-svg" id="pgoFlowchartSvg"></svg>
     <div class="pgo-flow-col">
-      <div class="pgo-flow-col-title">1. Courses &amp; CLOs (Class Record)</div>
-      ${ccloNodes.map(n => `
-        <div class="pgo-flow-node cclo ${_statusClass(n)}" ${_nodeHandlers('course_clo', n.node_key)}>
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-            <strong style="color:#0f172a; font-size:0.81rem;">${escapeHtml(n.course_code)} · ${escapeHtml(n.clo_id)}</strong>
-            <div>${_iedBadges(n.ied_levels)}</div>
-          </div>
-          <div style="font-size:0.71rem; color:#475569; margin:2px 0 4px;">${escapeHtml(n.section)} · ${escapeHtml((n.clo_description || n.course_title || '').slice(0, 72))}${(n.clo_description || '').length > 72 ? '…' : ''}</div>
-          <div style="display:flex; gap:4px; flex-wrap:wrap; align-items:center;">${_metricPill(n)}</div>
-        </div>
-      `).join("")}
+      <div class="pgo-flow-col-title">1. Courses</div>
+      ${courseColHtml}
     </div>
+    ${expandedColHtml}
     <div class="pgo-flow-col">
-      <div class="pgo-flow-col-title">2. Performance Indicators (PI)</div>
+      <div class="pgo-flow-col-title">${piColTitle}</div>
       ${piNodes.map(n => `
         <div class="pgo-flow-node pi ${_statusClass(n)}" ${_nodeHandlers('pi', n.node_key)}>
           <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-            <strong style="color:#1d4ed8; font-size:0.81rem;">PI ${escapeHtml(n.pi_id)} (${escapeHtml(n.pgo_label)})</strong>
+            <strong class="pgo-node-title">PI ${escapeHtml(n.pi_id)} (${escapeHtml(n.pgo_label)})</strong>
             <div>${_iedBadges(n.ied_levels)}</div>
           </div>
-          <div style="font-size:0.71rem; color:#334155; margin:2px 0 4px;">${escapeHtml((n.description || '').slice(0, 82))}${(n.description || '').length > 82 ? '…' : ''}</div>
+          <div class="pgo-node-sub">${escapeHtml((n.description || '').slice(0, 82))}${(n.description || '').length > 82 ? '…' : ''}</div>
           <div style="display:flex; gap:4px; flex-wrap:wrap; align-items:center;">${_metricPill(n)}</div>
         </div>
       `).join("")}
     </div>
     <div class="pgo-flow-col">
-      <div class="pgo-flow-col-title">3. Program Graduate Outcomes (PGO)</div>
+      <div class="pgo-flow-col-title">${pgoColTitle}</div>
       ${pgoNodes.map(n => `
         <div class="pgo-flow-node pgo ${_statusClass(n)}" ${_nodeHandlers('pgo', n.node_key)}>
           <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-            <strong style="color:#7f1d1d; font-size:0.84rem;">${escapeHtml(n.pgo_label.toUpperCase())}: ${escapeHtml(n.keyword)}</strong>
+            <strong class="pgo-node-title">${escapeHtml(n.pgo_label.toUpperCase())}: ${escapeHtml(n.keyword)}</strong>
             <div>${_iedBadges(n.ied_levels)}</div>
           </div>
-          <div style="font-size:0.71rem; color:#334155; margin:2px 0 5px;">${escapeHtml((n.description || '').slice(0, 88))}${(n.description || '').length > 88 ? '…' : ''}</div>
+          <div class="pgo-node-sub">${escapeHtml((n.description || '').slice(0, 88))}${(n.description || '').length > 88 ? '…' : ''}</div>
           <div style="display:flex; gap:4px; flex-wrap:wrap; align-items:center;">
             ${_metricPill(n)}
-            <span class="badge" style="background:#f1f5f9; color:#334155; font-size:0.65rem;">Click for ID #s ➔</span>
+            <span class="badge pgo-node-hint-pill">Click for ID #s ➔</span>
           </div>
         </div>
       `).join("")}
@@ -28384,6 +28758,7 @@ function renderPgoFlowchart(data) {
     requestAnimationFrame(drawPgoFlowchartLines);
   }
 }
+window.renderPgoFlowchart = renderPgoFlowchart;
 
 function drawPgoFlowchartLines() {
   const mapEl = document.getElementById("pgoFlowchartMap");
@@ -28418,6 +28793,7 @@ function drawPgoFlowchartLines() {
       d="M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}" />`;
   }).join("");
 }
+window.drawPgoFlowchartLines = drawPgoFlowchartLines;
 
 function movePgoTooltip(evt) {
   const tip = document.getElementById("pgoNodeTooltip");
@@ -28467,7 +28843,12 @@ function highlightPgoFlowNode(key, evt) {
   if (node && tip) {
     let title = "";
     let coursesInfo = "";
-    if (node.node_type === "course_clo") {
+    if (node.node_type === "course") {
+      title = `${node.course_code}${node.section ? " (" + node.section + ")" : ""} · ${node.clo_count} ${node.clo_count === 1 ? "CLO" : "CLOs"}`;
+      const cloNames = (node.clo_nodes || []).map(c => c.clo_id).filter(Boolean).join(", ") || "—";
+      const piNames = (node.aligned_pis || []).join(", ") || "—";
+      coursesInfo = `Aligned CLOs: ${cloNames} ➔ PIs: ${piNames}`;
+    } else if (node.node_type === "course_clo") {
       title = `${node.course_code} · ${node.clo_id} (${node.section})`;
       coursesInfo = `Aligned PIs: ${(node.aligned_pis || []).join(", ") || "—"} ➔ PGOs: ${(node.aligned_pgos || []).map(p => "PGO " + p).join(", ")}`;
     } else if (node.node_type === "pi") {
@@ -28667,7 +29048,8 @@ function renderPgoStudentMatrix(pgos, studentsMatrix, cohorts) {
 
 function openPgoNodeDrilldown(nodeType, nodeKey) {
   clearPgoFlowHighlight();
-  if (!_pgoReportData) return;
+  const activeReportData = _pgoReportData || window._lastPgoFlowData;
+  if (!activeReportData) return;
 
   let title = "";
   let subtitle = "";
@@ -28675,20 +29057,53 @@ function openPgoNodeDrilldown(nodeType, nodeKey) {
 
   if (nodeType === "pgo") {
     const pid = nodeKey.replace(/^pgo:/, "");
-    const pgo = (_pgoReportData.pgos || []).find(p => p.pgo_id === pid);
+    const pgo = (activeReportData.pgos || []).find(p => p.pgo_id === pid);
     if (!pgo) return;
     title = `${(pgo.pgo_label || "").toUpperCase()}: ${pgo.keyword || ""}`;
     subtitle = pgo.description || "Student ID # breakdown across all aligned CLOs & PIs";
     rows = _flattenStudentIdsForModal(pgo.student_ids || [], "pgo");
   } else if (nodeType === "pi") {
     const piId = nodeKey.replace(/^pi:/, "");
-    const pi = (_pgoReportData.pis || []).find(p => p.pi_id === piId);
+    const pi = (activeReportData.pis || []).find(p => p.pi_id === piId);
     if (!pi) return;
     title = `Performance Indicator ${pi.pi_id} (${pi.pgo_label})`;
     subtitle = pi.description || "Student ID # breakdown for this Performance Indicator";
     rows = _flattenStudentIdsForModal(pi.student_ids || [], "pi");
+  } else if (nodeType === "course") {
+    let cgrp = (_pgoFlowGraph.nodesByKey || {})[nodeKey];
+    if (!cgrp && activeReportData && activeReportData.flowchart) {
+      cgrp = buildPgoConsolidatedCourseGroups(activeReportData.flowchart).find(g => g.node_key === nodeKey);
+    }
+    if (!cgrp) return;
+    title = `${cgrp.course_code}${cgrp.section ? " (" + cgrp.section + ")" : ""} — ${cgrp.clo_count} ${cgrp.clo_count === 1 ? "CLO" : "CLOs"}`;
+    subtitle = cgrp.course_title
+      ? `${cgrp.course_title} · Student ID # breakdown across ${cgrp.clo_count} aligned CLO(s)`
+      : `Student ID # breakdown across ${cgrp.clo_count} aligned CLO(s)`;
+    rows = [];
+    (cgrp.clo_nodes || []).forEach(cnode => {
+      (cnode.student_ids || []).forEach(s => {
+        rows.push({
+          student_id: s.student_id,
+          name: s.name,
+          cohort: s.cohort,
+          course_code: s.course_code || cnode.course_code,
+          section: s.section || cnode.section,
+          clo_id: s.clo_id || cnode.clo_id,
+          pgo_label: (cnode.aligned_pgos || []).map(p => "PGO " + p).join(", "),
+          pi_id: (cnode.aligned_pis || []).join(", "),
+          ied: (cnode.ied_levels || []).join("/"),
+          per_sa_clo: s.per_sa_clo || {},
+          clo_final_grade: s.clo_final_grade,
+          current_assessed_grade: s.current_assessed_grade,
+          target_score_pct: s.target_score_pct,
+          attained: s.attained,
+          has_scores: s.has_scores,
+          agg_grade: s.clo_final_grade,
+        });
+      });
+    });
   } else if (nodeType === "course_clo") {
-    const cnode = (_pgoReportData.flowchart?.course_clo_nodes || []).find(n => n.node_key === nodeKey);
+    const cnode = (activeReportData.flowchart?.course_clo_nodes || []).find(n => n.node_key === nodeKey);
     if (!cnode) return;
     title = `${cnode.course_code} (${cnode.section}) · ${cnode.clo_id}`;
     subtitle = cnode.clo_description || cnode.course_title || "";
@@ -31792,6 +32207,7 @@ bindGridKeyboardNavigation(document);
 <div id="liveToastContainer"></div>
 <script src="/static/clo_report_manager.js"></script>
 <script src="/static/grade_outcomes_charts.js"></script>
+<script src="/static/cqi_revisit_manager.js"></script>
 <script src="/static/session_monitor.js"></script>
 <script src="{{ url_for('static', filename='cdio_iga_report.js') }}"></script>
 <script src="{{ url_for('static', filename='curriculum_cdio_map.js') }}"></script>

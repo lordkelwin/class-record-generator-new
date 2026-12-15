@@ -288,6 +288,38 @@ def init_db() -> None:
             )
         """)
 
+        # 12. Archived Completed CQI Cycles & 1-Year Revisit Tracking table
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS archived_cqi_cycles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                archive_id TEXT UNIQUE NOT NULL,
+                course_id TEXT UNIQUE NOT NULL,
+                course_code TEXT NOT NULL,
+                course_title TEXT,
+                program TEXT,
+                section TEXT,
+                academic_year TEXT,
+                semester TEXT,
+                faculty_username TEXT,
+                faculty_name TEXT,
+                clo_report_approved_at TEXT,
+                clo_report_approved_by TEXT,
+                cqi_plan_approved_at TEXT,
+                cqi_plan_approved_by TEXT,
+                archived_at TEXT NOT NULL,
+                revisit_due_at TEXT NOT NULL,
+                revisit_due_date TEXT NOT NULL,
+                baseline_clo_metrics_json TEXT NOT NULL,
+                recommended_actions_json TEXT NOT NULL,
+                overall_revisit_status TEXT NOT NULL DEFAULT 'Pending',
+                overall_effectiveness_summary TEXT DEFAULT '',
+                revisit_reminder_sent_at TEXT,
+                revisit_evaluated_by TEXT,
+                revisit_evaluated_at TEXT,
+                updated_at TEXT
+            )
+        """)
+
         # Create helpful indexes
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cr_owner ON course_records(owner);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cr_code ON course_records(course_code);")
@@ -299,6 +331,8 @@ def init_db() -> None:
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cqi_status_sem ON cqi_plans(status, semester_ay);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_un_recipient_created ON user_notifications(recipient_username, created_at DESC);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_un_dedupe ON user_notifications(recipient_username, dedupe_key);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_acc_code_ay ON archived_cqi_cycles(course_code, academic_year);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_acc_prog_status ON archived_cqi_cycles(program, overall_revisit_status);")
 
         # Dynamic schema migrations
         try:
@@ -2043,5 +2077,255 @@ def mark_all_user_notifications_read_in_db(recipient_username: str) -> int:
         )
         conn.commit()
         return int(cur.rowcount or 0)
+    finally:
+        conn.close()
+
+
+# ==============================================================================
+# ARCHIVED CQI CYCLES & 1-YEAR REVISIT PERSISTENCE
+# ==============================================================================
+
+def _normalize_archive_program(prog: Any) -> str:
+    p = str(prog or "").strip().upper()
+    if p.startswith("BS") and len(p) > 2 and p not in ("BSGEO",):
+        return p[2:]
+    return p
+
+
+def _normalize_archive_course_code(code: Any) -> str:
+    return re.sub(r"\s+", " ", str(code or "").strip().upper())
+
+
+def _row_to_archived_cqi_dict(r: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": r["id"],
+        "archive_id": r["archive_id"],
+        "course_id": r["course_id"],
+        "course_code": r["course_code"] or "",
+        "course_title": r["course_title"] or "",
+        "program": r["program"] or "",
+        "section": r["section"] or "",
+        "academic_year": r["academic_year"] or "",
+        "semester": r["semester"] or "",
+        "faculty_username": r["faculty_username"] or "",
+        "faculty_name": r["faculty_name"] or r["faculty_username"] or "",
+        "clo_report_approved_at": r["clo_report_approved_at"],
+        "clo_report_approved_by": r["clo_report_approved_by"],
+        "cqi_plan_approved_at": r["cqi_plan_approved_at"],
+        "cqi_plan_approved_by": r["cqi_plan_approved_by"],
+        "archived_at": r["archived_at"] or "",
+        "revisit_due_at": r["revisit_due_at"] or "",
+        "revisit_due_date": r["revisit_due_date"] or "",
+        "baseline_clo_metrics": json.loads(r["baseline_clo_metrics_json"] or "[]"),
+        "recommended_actions": json.loads(r["recommended_actions_json"] or "[]"),
+        "overall_revisit_status": r["overall_revisit_status"] or "Pending",
+        "overall_effectiveness_summary": r["overall_effectiveness_summary"] or "",
+        "revisit_reminder_sent_at": r["revisit_reminder_sent_at"],
+        "revisit_evaluated_by": r["revisit_evaluated_by"],
+        "revisit_evaluated_at": r["revisit_evaluated_at"],
+        "updated_at": r["updated_at"] or "",
+    }
+
+
+def save_archived_cqi_cycle_db(archive_data: Dict[str, Any]) -> Dict[str, Any]:
+    """Persists an archived completed CQI cycle (deterministic archive_id='arch_<course_id>')."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.save_archived_cqi_cycle_db(archive_data)
+    init_db()
+    cid = str(archive_data.get("course_id") or "").strip()
+    aid = str(archive_data.get("archive_id") or (f"arch_{cid}" if cid else "")).strip()
+    if not aid or not cid:
+        raise ValueError("archive_id and course_id are required to save an archived CQI cycle.")
+
+    now_ts = time_utils.now_iso()
+    archived_at = str(archive_data.get("archived_at") or now_ts).strip()
+    revisit_due_at = str(archive_data.get("revisit_due_at") or "").strip()
+    revisit_due_date = str(archive_data.get("revisit_due_date") or (revisit_due_at[:10] if revisit_due_at else "")).strip()
+
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO archived_cqi_cycles (
+                archive_id, course_id, course_code, course_title, program, section,
+                academic_year, semester, faculty_username, faculty_name,
+                clo_report_approved_at, clo_report_approved_by,
+                cqi_plan_approved_at, cqi_plan_approved_by,
+                archived_at, revisit_due_at, revisit_due_date,
+                baseline_clo_metrics_json, recommended_actions_json,
+                overall_revisit_status, overall_effectiveness_summary,
+                revisit_reminder_sent_at, revisit_evaluated_by, revisit_evaluated_at,
+                updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(archive_id) DO UPDATE SET
+                course_code = excluded.course_code,
+                course_title = excluded.course_title,
+                program = excluded.program,
+                section = excluded.section,
+                academic_year = excluded.academic_year,
+                semester = excluded.semester,
+                faculty_username = excluded.faculty_username,
+                faculty_name = excluded.faculty_name,
+                clo_report_approved_at = COALESCE(excluded.clo_report_approved_at, archived_cqi_cycles.clo_report_approved_at),
+                clo_report_approved_by = COALESCE(excluded.clo_report_approved_by, archived_cqi_cycles.clo_report_approved_by),
+                cqi_plan_approved_at = COALESCE(excluded.cqi_plan_approved_at, archived_cqi_cycles.cqi_plan_approved_at),
+                cqi_plan_approved_by = COALESCE(excluded.cqi_plan_approved_by, archived_cqi_cycles.cqi_plan_approved_by),
+                recommended_actions_json = excluded.recommended_actions_json,
+                overall_revisit_status = excluded.overall_revisit_status,
+                overall_effectiveness_summary = excluded.overall_effectiveness_summary,
+                revisit_reminder_sent_at = COALESCE(excluded.revisit_reminder_sent_at, archived_cqi_cycles.revisit_reminder_sent_at),
+                revisit_evaluated_by = COALESCE(excluded.revisit_evaluated_by, archived_cqi_cycles.revisit_evaluated_by),
+                revisit_evaluated_at = COALESCE(excluded.revisit_evaluated_at, archived_cqi_cycles.revisit_evaluated_at),
+                updated_at = excluded.updated_at
+            """,
+            (
+                aid,
+                cid,
+                str(archive_data.get("course_code") or "").strip(),
+                str(archive_data.get("course_title") or "").strip(),
+                str(archive_data.get("program") or "").strip(),
+                str(archive_data.get("section") or "").strip(),
+                str(archive_data.get("academic_year") or "").strip(),
+                str(archive_data.get("semester") or "").strip(),
+                str(archive_data.get("faculty_username") or "").strip(),
+                str(archive_data.get("faculty_name") or "").strip(),
+                archive_data.get("clo_report_approved_at"),
+                archive_data.get("clo_report_approved_by"),
+                archive_data.get("cqi_plan_approved_at"),
+                archive_data.get("cqi_plan_approved_by"),
+                archived_at,
+                revisit_due_at,
+                revisit_due_date,
+                json.dumps(archive_data.get("baseline_clo_metrics") or [], ensure_ascii=False),
+                json.dumps(archive_data.get("recommended_actions") or [], ensure_ascii=False),
+                str(archive_data.get("overall_revisit_status") or "Pending"),
+                str(archive_data.get("overall_effectiveness_summary") or ""),
+                archive_data.get("revisit_reminder_sent_at"),
+                archive_data.get("revisit_evaluated_by"),
+                archive_data.get("revisit_evaluated_at"),
+                now_ts,
+            ),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM archived_cqi_cycles WHERE archive_id = ?", (aid,)).fetchone()
+        return _row_to_archived_cqi_dict(row) if row else dict(archive_data, archive_id=aid)
+    finally:
+        conn.close()
+
+
+def get_archived_cqi_cycle_db(archive_id: str) -> Optional[Dict[str, Any]]:
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.get_archived_cqi_cycle_db(archive_id)
+    aid = str(archive_id or "").strip()
+    if not aid:
+        return None
+    init_db()
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT * FROM archived_cqi_cycles WHERE archive_id = ?", (aid,)).fetchone()
+        return _row_to_archived_cqi_dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def get_archived_cqi_cycle_by_course_db(course_id: str) -> Optional[Dict[str, Any]]:
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.get_archived_cqi_cycle_by_course_db(course_id)
+    cid = str(course_id or "").strip()
+    if not cid:
+        return None
+    init_db()
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT * FROM archived_cqi_cycles WHERE course_id = ?", (cid,)).fetchone()
+        return _row_to_archived_cqi_dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def list_archived_cqi_cycles_db(
+    program: Optional[str] = None,
+    course_code: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.list_archived_cqi_cycles_db(program=program, course_code=course_code)
+    init_db()
+    conn = get_db_connection()
+    try:
+        rows = conn.execute("SELECT * FROM archived_cqi_cycles ORDER BY archived_at DESC, id DESC").fetchall()
+        items = [_row_to_archived_cqi_dict(r) for r in rows]
+    finally:
+        conn.close()
+
+    prog_flt = _normalize_archive_program(program) if program and str(program).strip().upper() != "ALL" else ""
+    code_flt = _normalize_archive_course_code(course_code) if course_code and str(course_code).strip() else ""
+    if prog_flt:
+        items = [it for it in items if _normalize_archive_program(it.get("program")) == prog_flt]
+    if code_flt:
+        items = [it for it in items if _normalize_archive_course_code(it.get("course_code")) == code_flt]
+    return items
+
+
+def update_archived_cqi_revisit_db(
+    archive_id: str,
+    updates: Optional[Dict[str, Any]] = None,
+    **kwargs: Any,
+) -> Optional[Dict[str, Any]]:
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.update_archived_cqi_revisit_db(archive_id, updates=updates, **kwargs)
+    aid = str(archive_id or "").strip()
+    if not aid:
+        return None
+    merged_updates: Dict[str, Any] = {}
+    if isinstance(updates, dict):
+        merged_updates.update(updates)
+    merged_updates.update(kwargs)
+
+    init_db()
+    now_ts = time_utils.now_iso()
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT * FROM archived_cqi_cycles WHERE archive_id = ?", (aid,)).fetchone()
+        if not row:
+            return None
+        current = _row_to_archived_cqi_dict(row)
+        rec_actions = merged_updates.get("recommended_actions", current["recommended_actions"])
+        overall_status = merged_updates.get("overall_revisit_status", current["overall_revisit_status"])
+        overall_summary = merged_updates.get("overall_effectiveness_summary", current["overall_effectiveness_summary"])
+        reminder_sent_at = merged_updates.get("revisit_reminder_sent_at", current["revisit_reminder_sent_at"])
+        evaluated_by = merged_updates.get("revisit_evaluated_by", current["revisit_evaluated_by"])
+        evaluated_at = merged_updates.get("revisit_evaluated_at", current["revisit_evaluated_at"])
+
+        conn.execute(
+            """
+            UPDATE archived_cqi_cycles
+               SET recommended_actions_json = ?,
+                   overall_revisit_status = ?,
+                   overall_effectiveness_summary = ?,
+                   revisit_reminder_sent_at = ?,
+                   revisit_evaluated_by = ?,
+                   revisit_evaluated_at = ?,
+                   updated_at = ?
+             WHERE archive_id = ?
+            """,
+            (
+                json.dumps(rec_actions if isinstance(rec_actions, list) else [], ensure_ascii=False),
+                str(overall_status or "Pending"),
+                str(overall_summary or ""),
+                reminder_sent_at,
+                evaluated_by,
+                evaluated_at,
+                now_ts,
+                aid,
+            ),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM archived_cqi_cycles WHERE archive_id = ?", (aid,)).fetchone()
+        return _row_to_archived_cqi_dict(updated) if updated else None
     finally:
         conn.close()

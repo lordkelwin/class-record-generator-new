@@ -16,6 +16,7 @@ Features:
   - Dynamic table height & text wrap optimization to maximize space and avoid wastage
 """
 
+import base64
 import io
 import os
 import re
@@ -33,6 +34,7 @@ from clo_report_pdf_generator import (
     _compute_clo_report_metrics,
     _format_program_short,
     _format_units_short,
+    _resolve_clo_signatories,
     _short_sa_component_label,
     DEFAULT_ASSESSMENT_PLAN_CELL_TEXT,
 )
@@ -54,6 +56,29 @@ FILL_CAP_DATA = PatternFill(start_color="FFF2CC", end_color="FFF2CC", fill_type=
 FILL_EVAL_HDR_DARK = PatternFill(start_color="6AA84F", end_color="6AA84F", fill_type="solid")  # Green dark
 FILL_EVAL_HDR_LIGHT = PatternFill(start_color="93C47D", end_color="93C47D", fill_type="solid")  # Green light
 FILL_EVAL_DATA = PatternFill(start_color="D9EAD3", end_color="D9EAD3", fill_type="solid")  # Light green
+
+
+def _embed_sig_image_bytesio(ws: Any, sig_data: str, anchor: str) -> None:
+    """Embeds a base64 data URL or file path signature image into Excel using BytesIO."""
+    if not sig_data or not isinstance(sig_data, str):
+        return
+    try:
+        if sig_data.startswith("data:image") and "," in sig_data:
+            _, b64_data = sig_data.split(",", 1)
+            raw_bytes = base64.b64decode(b64_data)
+        elif os.path.exists(sig_data):
+            with open(sig_data, "rb") as f:
+                raw_bytes = f.read()
+        else:
+            return
+        if not raw_bytes:
+            return
+        img = Image(io.BytesIO(raw_bytes))
+        img.width = 95
+        img.height = 28
+        ws.add_image(img, anchor)
+    except Exception:
+        pass
 
 
 def _apply_box_border(ws: Any, min_col: int, min_row: int, max_col: int, max_row: int, fill: Optional[PatternFill] = None) -> None:
@@ -506,6 +531,8 @@ def generate_clo_evaluation_excel_bytes(
 
     # 7. Signatories Block (Rows 33 to 37 style)
     # Left box (Faculty) in A:B, Right box (Program Head) in D:G
+    sig_info = _resolve_clo_signatories(doc, meta, faculty_name)
+
     sig_r1 = cur_row
     sig_r2 = cur_row + 1
     sig_r3 = cur_row + 2
@@ -513,7 +540,7 @@ def generate_clo_evaluation_excel_bytes(
     sig_r5 = cur_row + 4
 
     ws.row_dimensions[sig_r1].height = 16.0
-    ws.row_dimensions[sig_r2].height = 14.0
+    ws.row_dimensions[sig_r2].height = 22.0 if (sig_info["faculty_sig_data"] or (sig_info["is_approved"] and sig_info["reviewer_sig_data"])) else 14.0
     ws.row_dimensions[sig_r3].height = 18.0
     ws.row_dimensions[sig_r4].height = 16.0
     ws.row_dimensions[sig_r5].height = 20.0
@@ -532,9 +559,15 @@ def generate_clo_evaluation_excel_bytes(
     c_sig_r.font = Font(name="Arial", size=10, bold=False, color="000000")
     c_sig_r.alignment = Alignment(horizontal="left", vertical="center")
 
-    # Faculty Name & Program Head Name
-    faculty_sig_name = faculty_name.upper() if faculty_name else "FACULTY NAME"
-    prog_head_name = (doc.get("program_head") or meta.program_head or "PROGRAM HEAD").strip().upper()
+    # Optional digital e-signatures (reviewer strictly gated on clo_report_workflow approval)
+    if sig_info["faculty_sig_data"]:
+        _embed_sig_image_bytesio(ws, sig_info["faculty_sig_data"], f"A{sig_r2}")
+    if sig_info["is_approved"] and sig_info["reviewer_sig_data"]:
+        _embed_sig_image_bytesio(ws, sig_info["reviewer_sig_data"], f"D{sig_r2}")
+
+    # Faculty Name & Reviewer / Program Head Name
+    faculty_sig_name = sig_info["faculty_name"]
+    prog_head_name = sig_info["reviewer_name"]
 
     ws.merge_cells(f"A{sig_r3}:B{sig_r3}")
     ws.merge_cells(f"D{sig_r3}:{last_col_let}{sig_r3}")
@@ -546,26 +579,25 @@ def generate_clo_evaluation_excel_bytes(
     c_ph.font = Font(name="Arial", size=10, bold=True, color="000000")
     c_ph.alignment = Alignment(horizontal="center", vertical="center")
 
-    # Title: "Faculty" and "Program Head"
+    # Title: "Faculty" and "Program Head" / "Associate Dean"
     ws.merge_cells(f"A{sig_r4}:B{sig_r4}")
     ws.merge_cells(f"D{sig_r4}:{last_col_let}{sig_r4}")
-    c_ft = ws.cell(row=sig_r4, column=1, value="Faculty")
+    c_ft = ws.cell(row=sig_r4, column=1, value=sig_info["faculty_role"])
     c_ft.font = Font(name="Arial", size=10, bold=False, color="000000")
     c_ft.alignment = Alignment(horizontal="center", vertical="center")
 
-    c_pt = ws.cell(row=sig_r4, column=4, value="Program Head")
+    c_pt = ws.cell(row=sig_r4, column=4, value=sig_info["reviewer_role"])
     c_pt.font = Font(name="Arial", size=10, bold=False, color="000000")
     c_pt.alignment = Alignment(horizontal="center", vertical="center")
 
-    # Date
-    date_display = f"Date: {time_utils.now_str('%B %d, %Y')}"
+    # Date (Reviewer date is strictly blank "Date:" until clo_report_workflow is approved)
     ws.merge_cells(f"A{sig_r5}:B{sig_r5}")
     ws.merge_cells(f"D{sig_r5}:{last_col_let}{sig_r5}")
-    c_fd = ws.cell(row=sig_r5, column=1, value=date_display)
+    c_fd = ws.cell(row=sig_r5, column=1, value=sig_info["faculty_date_str"])
     c_fd.font = Font(name="Arial", size=10, bold=False, color="000000")
     c_fd.alignment = Alignment(horizontal="left", vertical="center")
 
-    c_pd = ws.cell(row=sig_r5, column=4, value=date_display)
+    c_pd = ws.cell(row=sig_r5, column=4, value=sig_info["reviewer_date_str"])
     c_pd.font = Font(name="Arial", size=10, bold=False, color="000000")
     c_pd.alignment = Alignment(horizontal="left", vertical="center")
 

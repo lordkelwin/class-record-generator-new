@@ -8,6 +8,7 @@ Maps every operation from db_persistence.py onto Cloud Firestore collections:
   - courses            (doc ID: course_id)
   - survey_responses   (doc ID: {subject_id}__{student_id})
   - cqi_plans          (doc ID: course_id)
+  - archived_cqi_cycles (doc ID: archive_id)
   - curriculum_master  (doc ID: bsee)
 """
 
@@ -40,6 +41,7 @@ _USERS_CACHE: Optional[Tuple[float, int, Dict[str, Dict[str, Any]]]] = None
 _STUDENTS_CACHE: Optional[Tuple[float, int, Dict[str, Dict[str, Any]]]] = None
 _COURSES_CACHE: Dict[str, Tuple[float, int, Dict[str, Any]]] = {}
 _NOTIFS_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
+_ARCHIVED_CQI_CACHE: Optional[Tuple[float, int, List[Dict[str, Any]]]] = None
 _COURSE_CHUNK_META: Dict[str, int] = {}
 
 
@@ -80,12 +82,20 @@ def invalidate_notifications_cache(recipient_username: Optional[str] = None) -> 
                 _NOTIFS_CACHE.pop(uname, None)
 
 
+def invalidate_archived_cqi_cache() -> None:
+    """Clears the in-memory archived CQI cycles TTL cache."""
+    global _ARCHIVED_CQI_CACHE
+    with _CACHE_LOCK:
+        _ARCHIVED_CQI_CACHE = None
+
+
 def invalidate_all_caches() -> None:
     """Clears all Firestore in-memory TTL caches."""
-    global _USERS_CACHE, _STUDENTS_CACHE
+    global _USERS_CACHE, _STUDENTS_CACHE, _ARCHIVED_CQI_CACHE
     with _CACHE_LOCK:
         _USERS_CACHE = None
         _STUDENTS_CACHE = None
+        _ARCHIVED_CQI_CACHE = None
         _COURSES_CACHE.clear()
         _NOTIFS_CACHE.clear()
         _COURSE_CHUNK_META.clear()
@@ -1500,3 +1510,167 @@ def delete_active_session(account_key: str, session_id: str) -> bool:
     existed = ref.get().exists
     ref.delete()
     return bool(existed)
+
+
+# ==============================================================================
+# ARCHIVED CQI CYCLES & 1-YEAR REVISIT (Firestore collection: archived_cqi_cycles)
+# ==============================================================================
+
+def _normalize_archive_program(prog: Any) -> str:
+    p = str(prog or "").strip().upper()
+    if p.startswith("BS") and len(p) > 2 and p not in ("BSGEO",):
+        return p[2:]
+    return p
+
+
+def _normalize_archive_course_code(code: Any) -> str:
+    return re.sub(r"\s+", " ", str(code or "").strip().upper())
+
+
+def _get_archived_cqi_cached_or_stream(db: Any) -> List[Dict[str, Any]]:
+    global _ARCHIVED_CQI_CACHE
+    db_ident = id(db)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        if _ARCHIVED_CQI_CACHE is not None:
+            exp, cached_db_id, cached_rows = _ARCHIVED_CQI_CACHE
+            if cached_db_id == db_ident and exp > now:
+                return copy.deepcopy(cached_rows)
+
+    rows: List[Dict[str, Any]] = []
+    for snap in db.collection("archived_cqi_cycles").stream():
+        if not snap.exists:
+            continue
+        data = snap.to_dict() or {}
+        if not data.get("archive_id"):
+            data["archive_id"] = snap.id
+        rows.append(data)
+    rows.sort(key=lambda r: str(r.get("archived_at") or ""), reverse=True)
+    with _CACHE_LOCK:
+        _ARCHIVED_CQI_CACHE = (time.monotonic() + DEFAULT_CACHE_TTL_SECONDS, db_ident, copy.deepcopy(rows))
+    return rows
+
+
+def save_archived_cqi_cycle_db(archive_data: Dict[str, Any]) -> Dict[str, Any]:
+    cid = str(archive_data.get("course_id") or "").strip()
+    aid = str(archive_data.get("archive_id") or (f"arch_{cid}" if cid else "")).strip()
+    if not aid or not cid:
+        raise ValueError("archive_id and course_id are required to save an archived CQI cycle.")
+
+    db = _get_db()
+    ref = db.collection("archived_cqi_cycles").document(_safe_doc_id(aid))
+    snap = ref.get()
+    existing = snap.to_dict() if snap.exists else {}
+    now_ts = time_utils.now_iso()
+    archived_at = str(archive_data.get("archived_at") or existing.get("archived_at") or now_ts).strip()
+    revisit_due_at = str(archive_data.get("revisit_due_at") or existing.get("revisit_due_at") or "").strip()
+    revisit_due_date = str(
+        archive_data.get("revisit_due_date")
+        or existing.get("revisit_due_date")
+        or (revisit_due_at[:10] if revisit_due_at else "")
+    ).strip()
+
+    merged = dict(existing or {})
+    merged.update({
+        "archive_id": aid,
+        "course_id": cid,
+        "course_code": str(archive_data.get("course_code") or "").strip(),
+        "course_title": str(archive_data.get("course_title") or "").strip(),
+        "program": str(archive_data.get("program") or "").strip(),
+        "section": str(archive_data.get("section") or "").strip(),
+        "academic_year": str(archive_data.get("academic_year") or "").strip(),
+        "semester": str(archive_data.get("semester") or "").strip(),
+        "faculty_username": str(archive_data.get("faculty_username") or "").strip(),
+        "faculty_name": str(archive_data.get("faculty_name") or "").strip(),
+        "clo_report_approved_at": archive_data.get("clo_report_approved_at", existing.get("clo_report_approved_at")),
+        "clo_report_approved_by": archive_data.get("clo_report_approved_by", existing.get("clo_report_approved_by")),
+        "cqi_plan_approved_at": archive_data.get("cqi_plan_approved_at", existing.get("cqi_plan_approved_at")),
+        "cqi_plan_approved_by": archive_data.get("cqi_plan_approved_by", existing.get("cqi_plan_approved_by")),
+        "archived_at": archived_at,
+        "revisit_due_at": revisit_due_at,
+        "revisit_due_date": revisit_due_date,
+        "baseline_clo_metrics": existing.get("baseline_clo_metrics") if existing.get("baseline_clo_metrics") else (archive_data.get("baseline_clo_metrics") or []),
+        "recommended_actions": archive_data.get("recommended_actions") if archive_data.get("recommended_actions") is not None else (existing.get("recommended_actions") or []),
+        "overall_revisit_status": str(archive_data.get("overall_revisit_status") or existing.get("overall_revisit_status") or "Pending"),
+        "overall_effectiveness_summary": str(archive_data.get("overall_effectiveness_summary") if archive_data.get("overall_effectiveness_summary") is not None else (existing.get("overall_effectiveness_summary") or "")),
+        "revisit_reminder_sent_at": archive_data.get("revisit_reminder_sent_at", existing.get("revisit_reminder_sent_at")),
+        "revisit_evaluated_by": archive_data.get("revisit_evaluated_by", existing.get("revisit_evaluated_by")),
+        "revisit_evaluated_at": archive_data.get("revisit_evaluated_at", existing.get("revisit_evaluated_at")),
+        "updated_at": now_ts,
+    })
+    ref.set(merged)
+    invalidate_archived_cqi_cache()
+    return merged
+
+
+def get_archived_cqi_cycle_db(archive_id: str) -> Optional[Dict[str, Any]]:
+    aid = str(archive_id or "").strip()
+    if not aid:
+        return None
+    db = _get_db()
+    snap = db.collection("archived_cqi_cycles").document(_safe_doc_id(aid)).get()
+    return snap.to_dict() if snap.exists else None
+
+
+def get_archived_cqi_cycle_by_course_db(course_id: str) -> Optional[Dict[str, Any]]:
+    cid = str(course_id or "").strip()
+    if not cid:
+        return None
+    direct = get_archived_cqi_cycle_db(f"arch_{cid}")
+    if direct:
+        return direct
+    db = _get_db()
+    for row in _get_archived_cqi_cached_or_stream(db):
+        if str(row.get("course_id") or "").strip() == cid:
+            return row
+    return None
+
+
+def list_archived_cqi_cycles_db(
+    program: Optional[str] = None,
+    course_code: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    db = _get_db()
+    items = _get_archived_cqi_cached_or_stream(db)
+    prog_flt = _normalize_archive_program(program) if program and str(program).strip().upper() != "ALL" else ""
+    code_flt = _normalize_archive_course_code(course_code) if course_code and str(course_code).strip() else ""
+    if prog_flt:
+        items = [it for it in items if _normalize_archive_program(it.get("program")) == prog_flt]
+    if code_flt:
+        items = [it for it in items if _normalize_archive_course_code(it.get("course_code")) == code_flt]
+    return items
+
+
+def update_archived_cqi_revisit_db(
+    archive_id: str,
+    updates: Optional[Dict[str, Any]] = None,
+    **kwargs: Any,
+) -> Optional[Dict[str, Any]]:
+    aid = str(archive_id or "").strip()
+    if not aid:
+        return None
+    merged_updates: Dict[str, Any] = {}
+    if isinstance(updates, dict):
+        merged_updates.update(updates)
+    merged_updates.update(kwargs)
+
+    db = _get_db()
+    ref = db.collection("archived_cqi_cycles").document(_safe_doc_id(aid))
+    snap = ref.get()
+    if not snap.exists:
+        return None
+    row = snap.to_dict() or {}
+    for key in (
+        "recommended_actions",
+        "overall_revisit_status",
+        "overall_effectiveness_summary",
+        "revisit_reminder_sent_at",
+        "revisit_evaluated_by",
+        "revisit_evaluated_at",
+    ):
+        if key in merged_updates:
+            row[key] = merged_updates[key]
+    row["updated_at"] = time_utils.now_iso()
+    ref.set(row)
+    invalidate_archived_cqi_cache()
+    return row
