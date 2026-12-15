@@ -404,6 +404,7 @@ def _resolve_clo_signatories(
     rev_role_title = "Program Head"
     rev_sig_data = ""
     rev_date_str = "Date:"
+    rev_remarks = ""
 
     if is_approved and clo_wf is not None:
         reviewer_roles = {"program_head", "associate_dean", "dean", "admin"}
@@ -443,6 +444,22 @@ def _resolve_clo_signatories(
             rev_date_str = f"Date: {app_date_fmt}" if app_date_fmt else "Date:"
         else:
             rev_date_str = "Date:"
+
+        rev_remarks = str(
+            clo_wf.get("remarks")
+            or clo_wf.get("approval_remarks")
+            or rev_sig_obj.get("remarks")
+            or ""
+        ).strip()
+        if not rev_remarks:
+            for h_item in reversed(clo_wf.get("history") or []):
+                if not isinstance(h_item, dict):
+                    continue
+                h_act = str(h_item.get("action") or "").strip().lower()
+                h_rem = str(h_item.get("remarks") or "").strip()
+                if h_rem and ("approv" in h_act or "endors" in h_act):
+                    rev_remarks = h_rem
+                    break
     else:
         rev_display_name = (
             doc.get("program_head")
@@ -465,6 +482,7 @@ def _resolve_clo_signatories(
         "reviewer_sig_data": rev_sig_data,
         "reviewer_role": rev_role_title,
         "reviewer_date_str": rev_date_str,
+        "reviewer_remarks": rev_remarks,
     }
 
 
@@ -908,11 +926,43 @@ def generate_clo_report_pdf_bytes(
         pdf.set_xy(right_sig_x, date_y)
         pdf.cell(sig_w, 3.8, _clean_pdf_text(sig_info["reviewer_date_str"], has_ttf), border=0, align="L")
 
-        # Actions Needed bordered rectangular boxes
-        box_y = date_y + 5.2
-        box_h = 18.0
+        # Actions Needed / Action Taken bordered rectangular boxes
+        import clo_narrative_engine
+
+        failed_actions = clo_narrative_engine.resolve_failed_clo_actions_for_export(doc or blueprint.to_dict())
+        reviewer_remarks = str(sig_info.get("reviewer_remarks") or "").strip() if sig_info.get("is_approved") else ""
+
         left_box_w = 87.0
         right_box_w = usable_w - left_box_w  # 87.0 mm
+
+        left_header = "Actions Needed / Action Taken:" if failed_actions else "Actions Needed:"
+        left_body = _clean_pdf_text(
+            "\n".join(f"• {cid}: {txt}" for cid, txt in failed_actions),
+            has_ttf,
+        ) if failed_actions else ""
+
+        right_header = "Actions Needed:"
+        right_body = _clean_pdf_text(reviewer_remarks, has_ttf) if reviewer_remarks else ""
+
+        line_h = 3.5
+        pdf.set_font(fn, "", 7.5)
+        left_lines = (
+            pdf.multi_cell(left_box_w - 3.0, line_h, left_body, dry_run=True, output="LINES")
+            if left_body else []
+        )
+        right_lines = (
+            pdf.multi_cell(right_box_w - 3.0, line_h, right_body, dry_run=True, output="LINES")
+            if right_body else []
+        )
+        body_lines = max(len(left_lines), len(right_lines))
+        box_h = max(18.0, 5.6 + body_lines * line_h + 2.0)
+
+        box_y = date_y + 5.2
+        pdf.set_y(box_y)
+        if pdf.get_y() + box_h > y_max:
+            pdf.add_page()
+            pdf.set_y(16.0)
+            box_y = 16.0
 
         pdf.set_draw_color(0, 0, 0)
         pdf.set_line_width(0.25)
@@ -921,9 +971,17 @@ def generate_clo_report_pdf_bytes(
 
         pdf.set_font(fn, "B", 8.0)
         pdf.set_xy(left_m + 1.5, box_y + 1.2)
-        pdf.cell(50.0, 3.6, "Actions Needed:", border=0, align="L")
+        pdf.cell(left_box_w - 3.0, 3.6, left_header, border=0, align="L")
         pdf.set_xy(left_m + left_box_w + 1.5, box_y + 1.2)
-        pdf.cell(50.0, 3.6, "Actions Needed:", border=0, align="L")
+        pdf.cell(right_box_w - 3.0, 3.6, right_header, border=0, align="L")
+
+        pdf.set_font(fn, "", 7.5)
+        if left_body:
+            pdf.set_xy(left_m + 1.5, box_y + 5.2)
+            pdf.multi_cell(left_box_w - 3.0, line_h, left_body, border=0, align="L")
+        if right_body:
+            pdf.set_xy(left_m + left_box_w + 1.5, box_y + 5.2)
+            pdf.multi_cell(right_box_w - 3.0, line_h, right_body, border=0, align="L")
 
         return bytes(pdf.output())
     finally:

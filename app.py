@@ -4666,7 +4666,12 @@ def student_google_login():
 
     email = str(claims.get("email") or "").strip().lower()
     email_verified = bool(claims.get("email_verified", False))
-    if not email_verified or not email.endswith("@usep.edu.ph"):
+    is_allowed_domain = (
+        auth._is_allowed_usep_email(email)
+        if hasattr(auth, "_is_allowed_usep_email")
+        else (email.rsplit("@", 1)[-1] == "usep.edu.ph" if "@" in email else False)
+    )
+    if not email_verified or not is_allowed_domain or not email.split("@", 1)[0]:
         return jsonify({"error": "Only official @usep.edu.ph institutional Google accounts are permitted."}), 403
 
     profile = _find_student_profile_by_email(email)
@@ -5205,6 +5210,49 @@ def api_request_class_record_revision(course_id):
 # CLO ASSESSMENT REPORT (FM-USeP-MID-10) AUTO-SYNC, PERSISTENCE & WORKFLOW
 # =========================================================================
 
+def _normalize_clo_report_state(
+    clo_rep: Any,
+    co_ids: Optional[List[str]] = None,
+    default_last_synced_at: str = "",
+) -> Dict[str, Any]:
+    """Normalizes `blueprint['clo_report']` state so remarks, actions needed, and action taken maps are always well-formed."""
+    out = copy.deepcopy(clo_rep) if isinstance(clo_rep, dict) else {}
+    remarks_by_clo = copy.deepcopy(out.get("remarks_by_clo")) if isinstance(out.get("remarks_by_clo"), dict) else {}
+    actions_by_clo = copy.deepcopy(out.get("actions_needed_by_clo")) if isinstance(out.get("actions_needed_by_clo"), dict) else {}
+    action_taken_by_clo = copy.deepcopy(out.get("action_taken_by_clo")) if isinstance(out.get("action_taken_by_clo"), dict) else {}
+    target_overrides = copy.deepcopy(out.get("target_overrides")) if isinstance(out.get("target_overrides"), dict) else {}
+    auto_by_clo = copy.deepcopy(out.get("auto_generated_by_clo")) if isinstance(out.get("auto_generated_by_clo"), dict) else {}
+
+    per_clo = out.get("per_clo")
+    if isinstance(per_clo, dict):
+        for cid, entry in per_clo.items():
+            if not isinstance(entry, dict):
+                continue
+            if cid not in remarks_by_clo and entry.get("remarks") is not None:
+                remarks_by_clo[cid] = str(entry.get("remarks") or "")
+            if cid not in actions_by_clo and entry.get("actions_needed") is not None:
+                actions_by_clo[cid] = str(entry.get("actions_needed") or "")
+            if cid not in action_taken_by_clo and entry.get("action_taken") is not None:
+                action_taken_by_clo[cid] = str(entry.get("action_taken") or "")
+
+    for co_id in (co_ids or []):
+        if not co_id:
+            continue
+        remarks_by_clo.setdefault(co_id, "")
+        actions_by_clo.setdefault(co_id, "")
+        action_taken_by_clo.setdefault(co_id, "")
+
+    out["remarks_by_clo"] = remarks_by_clo
+    out["actions_needed_by_clo"] = actions_by_clo
+    out["action_taken_by_clo"] = action_taken_by_clo
+    out["general_remarks"] = str(out.get("general_remarks") or "")
+    out["target_overrides"] = target_overrides
+    out["auto_generated_by_clo"] = auto_by_clo
+    out["updated_at"] = str(out.get("updated_at") or "")
+    out["last_synced_at"] = str(out.get("last_synced_at") or default_last_synced_at or "")
+    return out
+
+
 def _build_synced_clo_report_payload(
     doc: Dict[str, Any],
     force_sync: bool = False,
@@ -5349,35 +5397,34 @@ def _build_synced_clo_report_payload(
                 "clo_plans": clo_plans,
             })
 
-    existing_clo_rep = bp.get("clo_report")
-    clo_rep = copy.deepcopy(existing_clo_rep) if isinstance(existing_clo_rep, dict) else {}
-    remarks_by_clo = clo_rep.get("remarks_by_clo") if isinstance(clo_rep.get("remarks_by_clo"), dict) else {}
-    actions_by_clo = clo_rep.get("actions_needed_by_clo") if isinstance(clo_rep.get("actions_needed_by_clo"), dict) else {}
-    target_overrides = clo_rep.get("target_overrides") if isinstance(clo_rep.get("target_overrides"), dict) else {}
-    auto_by_clo = clo_rep.get("auto_generated_by_clo") if isinstance(clo_rep.get("auto_generated_by_clo"), dict) else {}
-    for co_id in co_ids:
-        remarks_by_clo.setdefault(co_id, "")
-        actions_by_clo.setdefault(co_id, "")
-
     now_iso = time_utils.now_iso()
+    existing_clo_rep = bp.get("clo_report")
+    clo_rep = _normalize_clo_report_state(existing_clo_rep, co_ids=co_ids, default_last_synced_at=now_iso)
+    remarks_by_clo = clo_rep["remarks_by_clo"]
+    actions_by_clo = clo_rep["actions_needed_by_clo"]
+    action_taken_by_clo = clo_rep["action_taken_by_clo"]
+    auto_by_clo = clo_rep["auto_generated_by_clo"]
+
     clo_rep_out = {
         **clo_rep,
-        "remarks_by_clo": remarks_by_clo,
-        "actions_needed_by_clo": actions_by_clo,
-        "general_remarks": str(clo_rep.get("general_remarks") or ""),
-        "target_overrides": target_overrides,
-        "auto_generated_by_clo": auto_by_clo,
-        "updated_at": str(clo_rep.get("updated_at") or ""),
         "last_synced_at": now_iso if (force_sync or not clo_rep.get("last_synced_at")) else str(clo_rep.get("last_synced_at")),
     }
 
     current_sig = clo_narrative_engine.compute_score_signature(bp)
     clo_metrics, sa_rows, overall_weighted = clo_narrative_engine.compute_clo_metrics(bp)
 
+    has_missing_failed_action_taken = any(
+        m.get("has_scores")
+        and not m.get("attained")
+        and not str(action_taken_by_clo.get(m.get("co_id") or "") or "").strip()
+        and auto_by_clo.get(m.get("co_id") or "") is not False
+        for m in clo_metrics
+    )
     narratives_empty = bool(co_ids) and (
         not any(str(remarks_by_clo.get(c) or "").strip() for c in co_ids)
         or not any(str(actions_by_clo.get(c) or "").strip() for c in co_ids)
         or not str(clo_rep_out.get("general_remarks") or "").strip()
+        or has_missing_failed_action_taken
     )
     sig_changed = bool(co_ids) and (str(clo_rep.get("score_signature") or "") != current_sig)
     is_locked = clo_report_workflow.is_clo_report_locked(doc) if isinstance(doc, dict) else False
@@ -5400,6 +5447,24 @@ def _build_synced_clo_report_payload(
         )
         clo_rep_out["remarks_by_clo"] = gen_res["remarks_by_clo"]
         clo_rep_out["actions_needed_by_clo"] = gen_res["actions_needed_by_clo"]
+        gen_action_taken = gen_res.get("action_taken_by_clo")
+        if isinstance(gen_action_taken, dict):
+            clo_rep_out["action_taken_by_clo"] = copy.deepcopy(gen_action_taken)
+        else:
+            existing_at = clo_rep_out.get("action_taken_by_clo") or {}
+            auto_map = gen_res.get("auto_generated_by_clo") or {}
+            metrics_by_id = {str(m.get("co_id") or "").strip(): m for m in (gen_res.get("clo_metrics") or [])}
+            fallback_at: Dict[str, str] = {}
+            for cid in co_ids:
+                m = metrics_by_id.get(cid, {})
+                is_failed = bool(m.get("has_scores") and not m.get("attained"))
+                if not regenerate_narratives and auto_map.get(cid) is False:
+                    fallback_at[cid] = str(existing_at.get(cid) or "")
+                elif is_failed:
+                    fallback_at[cid] = str(gen_res["actions_needed_by_clo"].get(cid) or existing_at.get(cid) or "")
+                else:
+                    fallback_at[cid] = str(existing_at.get(cid) or "") if auto_map.get(cid) is False else ""
+            clo_rep_out["action_taken_by_clo"] = fallback_at
         clo_rep_out["general_remarks"] = gen_res["general_remarks"]
         clo_rep_out["auto_generated_by_clo"] = gen_res["auto_generated_by_clo"]
         clo_rep_out["auto_generated_general_remarks"] = gen_res["auto_generated_general_remarks"]
@@ -5415,6 +5480,8 @@ def _build_synced_clo_report_payload(
         narratives_updated = True
     elif not clo_rep_out.get("score_signature"):
         clo_rep_out["score_signature"] = current_sig
+
+    clo_rep_out = _normalize_clo_report_state(clo_rep_out, co_ids=co_ids, default_last_synced_at=now_iso)
 
     return {
         "course_outcomes": outcomes,
@@ -5535,13 +5602,15 @@ def api_sync_course_clo_report(course_id):
 
     updated_bp = updated.get("blueprint") or {}
     updated_meta = updated_bp.get("metadata") or {}
+    synced_co_ids = [str(co.get("co_id") or "").strip() for co in (synced.get("synced_outcomes") or []) if isinstance(co, dict)]
+    clo_rep_resp = _normalize_clo_report_state(updated_bp.get("clo_report") or synced["clo_report"], co_ids=synced_co_ids)
     clo_view = clo_report_workflow.public_clo_report_workflow_view(updated, user)
     wf = updated.get("workflow") or {}
     return jsonify({
         "success": True,
         "course_id": updated.get("id") or course_id,
         "course_assessment_plan": updated_meta.get("course_assessment_plan") or synced["course_assessment_plan"],
-        "clo_report": updated_bp.get("clo_report") or synced["clo_report"],
+        "clo_report": clo_rep_resp,
         "clo_report_workflow": clo_view,
         "synced_outcomes": synced["synced_outcomes"],
         "synced_assessments": synced["synced_assessments"],
@@ -5578,6 +5647,7 @@ def api_save_course_clo_report(course_id):
     for k in (
         "remarks_by_clo",
         "actions_needed_by_clo",
+        "action_taken_by_clo",
         "general_remarks",
         "target_overrides",
         "last_synced_at",
@@ -5587,6 +5657,23 @@ def api_save_course_clo_report(course_id):
     ):
         if k in data:
             clo_patch[k] = data[k]
+
+    existing_bp = doc.get("blueprint") if isinstance(doc.get("blueprint"), dict) else {}
+    existing_clo_rep = existing_bp.get("clo_report") if isinstance(existing_bp.get("clo_report"), dict) else {}
+    existing_at = existing_clo_rep.get("action_taken_by_clo") if isinstance(existing_clo_rep.get("action_taken_by_clo"), dict) else {}
+    if isinstance(clo_patch.get("action_taken_by_clo"), dict):
+        incoming_at = clo_patch["action_taken_by_clo"]
+        merged_at = copy.deepcopy(existing_at)
+        explicit_auto = clo_patch.get("auto_generated_by_clo") if isinstance(clo_patch.get("auto_generated_by_clo"), dict) else {}
+        auto_patch = dict(explicit_auto)
+        for co_k, new_val in incoming_at.items():
+            clean_val = "" if new_val is None else str(new_val)
+            merged_at[co_k] = clean_val
+            if co_k not in explicit_auto and clean_val.strip() != str(existing_at.get(co_k) or "").strip():
+                auto_patch[co_k] = False
+        clo_patch["action_taken_by_clo"] = merged_at
+        if auto_patch:
+            clo_patch["auto_generated_by_clo"] = auto_patch
 
     delta_payload: Dict[str, Any] = {}
     if clo_patch:
@@ -5603,11 +5690,17 @@ def api_save_course_clo_report(course_id):
 
     updated_bp = updated.get("blueprint") or {}
     updated_meta = updated_bp.get("metadata") or {}
+    updated_co_ids = [
+        str(co.get("co_id") or "").strip()
+        for co in (updated_bp.get("course_outcomes") or [])
+        if isinstance(co, dict)
+    ]
+    clo_rep_resp = _normalize_clo_report_state(updated_bp.get("clo_report") or {}, co_ids=updated_co_ids)
     clo_view = clo_report_workflow.public_clo_report_workflow_view(updated, user)
     return jsonify({
         "success": True,
         "course_id": updated.get("id") or course_id,
-        "clo_report": updated_bp.get("clo_report") or {},
+        "clo_report": clo_rep_resp,
         "course_assessment_plan": updated_meta.get("course_assessment_plan") or [],
         "clo_report_workflow": clo_view,
         "updated_at": updated.get("updated_at"),

@@ -606,23 +606,47 @@ def generate_clo_evaluation_excel_bytes(
     ws.row_dimensions[cur_row].height = 10.0
     cur_row += 1
 
-    # 8. Actions Needed Boxes (Optimized height ~ 70pt)
+    # 8. Actions Needed / Action Taken Boxes (Optimized height ~ 70pt+)
+    import clo_narrative_engine
+
+    failed_actions = clo_narrative_engine.resolve_failed_clo_actions_for_export(doc or blueprint.to_dict())
+    reviewer_remarks = str(sig_info.get("reviewer_remarks") or "").strip() if sig_info.get("is_approved") else ""
+
+    if failed_actions:
+        left_act_val = "Actions Needed / Action Taken:\n" + "\n".join(
+            f"• {cid}: {txt}" for cid, txt in failed_actions
+        )
+    else:
+        left_act_val = "Actions Needed:"
+
+    if reviewer_remarks:
+        right_act_val = f"Actions Needed:\n{reviewer_remarks}"
+    else:
+        right_act_val = "Actions Needed:"
+
     act_row = cur_row
-    ws.row_dimensions[act_row].height = 70.0
+    if failed_actions or reviewer_remarks:
+        est_lines = max(
+            _estimate_text_lines(left_act_val, col_chars=44),
+            _estimate_text_lines(right_act_val, col_chars=58),
+        )
+        ws.row_dimensions[act_row].height = max(70.0, est_lines * 14.5 + 16.0)
+    else:
+        ws.row_dimensions[act_row].height = 70.0
 
     # Left: A to C
     ws.merge_cells(f"A{act_row}:C{act_row}")
     _apply_box_border(ws, 1, act_row, 3, act_row, fill=FILL_WHITE)
-    c_act1 = ws.cell(row=act_row, column=1, value="Actions Needed:")
+    c_act1 = ws.cell(row=act_row, column=1, value=left_act_val)
     c_act1.font = Font(name="Arial", size=9.5, bold=False, color="000000")
-    c_act1.alignment = Alignment(horizontal="left", vertical="top")
+    c_act1.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
 
     # Right: D to last column
     ws.merge_cells(f"D{act_row}:{last_col_let}{act_row}")
     _apply_box_border(ws, 4, act_row, last_col_idx, act_row, fill=FILL_WHITE)
-    c_act2 = ws.cell(row=act_row, column=4, value="Actions Needed:")
+    c_act2 = ws.cell(row=act_row, column=4, value=right_act_val)
     c_act2.font = Font(name="Arial", size=9.5, bold=False, color="000000")
-    c_act2.alignment = Alignment(horizontal="left", vertical="top")
+    c_act2.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
 
     # 9. Page Setup: Fit to 1 Page Wide, Portrait, A4
     ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT

@@ -129,6 +129,7 @@
     if (!bp) return {
       remarks_by_clo: {},
       actions_needed_by_clo: {},
+      action_taken_by_clo: {},
       general_remarks: "",
       target_overrides: {},
       auto_generated_by_clo: {},
@@ -145,6 +146,9 @@
     if (!r.actions_needed_by_clo || typeof r.actions_needed_by_clo !== "object") {
       r.actions_needed_by_clo = {};
     }
+    if (!r.action_taken_by_clo || typeof r.action_taken_by_clo !== "object") {
+      r.action_taken_by_clo = {};
+    }
     if (r.per_clo && typeof r.per_clo === "object") {
       Object.keys(r.per_clo).forEach((coId) => {
         const entry = r.per_clo[coId] || {};
@@ -153,6 +157,9 @@
         }
         if (r.actions_needed_by_clo[coId] === undefined && entry.actions_needed !== undefined) {
           r.actions_needed_by_clo[coId] = entry.actions_needed;
+        }
+        if (r.action_taken_by_clo[coId] === undefined && entry.action_taken !== undefined) {
+          r.action_taken_by_clo[coId] = entry.action_taken;
         }
       });
     }
@@ -403,7 +410,8 @@
       report && (
         (report.general_remarks && report.general_remarks.trim()) ||
         Object.values(report.remarks_by_clo || {}).some((v) => String(v || "").trim()) ||
-        Object.values(report.actions_needed_by_clo || {}).some((v) => String(v || "").trim())
+        Object.values(report.actions_needed_by_clo || {}).some((v) => String(v || "").trim()) ||
+        Object.values(report.action_taken_by_clo || {}).some((v) => String(v || "").trim())
       )
     );
 
@@ -428,7 +436,7 @@
     };
   }
 
-  function getCloAutoPillMeta(coId, report, remarkVal, actionVal) {
+  function getCloAutoPillMeta(coId, report, remarkVal, actionVal, actionTakenVal) {
     const flag = report && report.auto_generated_by_clo ? report.auto_generated_by_clo[coId] : undefined;
     if (flag === true) {
       return {
@@ -437,7 +445,7 @@
         style: "background:var(--usep-info-bg, #eff6ff); color:var(--usep-info-dark, #1e3a8a); border:1px solid var(--usep-info-border, #bfdbfe);"
       };
     }
-    if (flag === false && (String(remarkVal || "").trim() || String(actionVal || "").trim())) {
+    if (flag === false && (String(remarkVal || "").trim() || String(actionVal || "").trim() || String(actionTakenVal || "").trim())) {
       return {
         visible: true,
         label: "✏️ Faculty Edited",
@@ -447,17 +455,86 @@
     return { visible: false, label: "", style: "" };
   }
 
+  function isCloFailedStandard(coId, metric, ach) {
+    const hasScores = Boolean((metric && metric.has_scores) || (ach && ach.achPct !== null && ach.achPct !== undefined));
+    if (!hasScores) return false;
+    const isAttained = (metric && metric.has_scores) ? Boolean(metric.attained) : Boolean(ach && ach.passed);
+    return !isAttained;
+  }
+
+  function buildDeterministicActionTakenFallback(co, metric, ach) {
+    const coId = (co && co.co_id) || (metric && metric.co_id) || "CLO";
+    const rawDesc = String((co && co.description) || (metric && metric.description) || coId).replace(/\s+/g, " ").trim();
+    const descShort = rawDesc.length <= 85 ? rawDesc : rawDesc.slice(0, 82).trimEnd() + "...";
+    const passPct = metric && metric.pass_pct !== undefined ? Number(metric.pass_pct) : (ach && ach.achPct !== null ? Number(ach.achPct) : 0);
+    const targetPct = metric && metric.target_class_pass_pct !== undefined ? Number(metric.target_class_pass_pct) : (ach ? Number(ach.targetPct || 50) : 50);
+    const weakestLabel = (metric && metric.weakest_sa_label) || "aligned summative assessments";
+    if (metric && metric.has_scores) {
+      const wAvg = Number(metric.weighted_avg_pct || 0).toFixed(2);
+      const failed = Number(metric.failed_count || 0);
+      const total = Number(metric.total_students || 0);
+      const tgtScore = Number(metric.target_score_pct || 75).toFixed(0);
+      return (
+        `Conducted targeted remediation and guided problem-solving drills for ${coId} (${descShort}) ` +
+        `after ${passPct.toFixed(1)}% attainment fell below the ${targetPct.toFixed(0)}% target ` +
+        `(Weighted Average: ${wAvg}%; ${failed}/${total} student(s) below ${tgtScore}% Base-50); ` +
+        `reviewed annotated exemplars and deployed practice exercises targeting ${weakestLabel}.`
+      );
+    }
+    return (
+      `Conducted targeted remediation and guided problem-solving drills for ${coId} (${descShort}) ` +
+      `after ${passPct.toFixed(1)}% attainment fell below the ${targetPct.toFixed(0)}% target; ` +
+      `reviewed annotated exemplars and deployed targeted practice exercises.`
+    );
+  }
+
+  function enhanceCoToolTableWithActionTaken(outcomes, report, achMap) {
+    if (typeof document === "undefined") return;
+    const coToolEl = document.getElementById("coToolBody");
+    if (!coToolEl) return;
+    const rows = coToolEl.querySelectorAll("tr");
+    rows.forEach((tr, idx) => {
+      const tds = tr.querySelectorAll("td");
+      if (!tds.length) return;
+      const lastTd = tds[tds.length - 1];
+      lastTd.querySelectorAll("[data-clo-action-preview]").forEach((el) => el.remove());
+
+      const firstText = (tds[0].textContent || "").trim();
+      const co = (outcomes || []).find((o) => String(o.co_id || "").trim().toUpperCase() === firstText.toUpperCase())
+        || (outcomes || [])[idx];
+      if (!co || !co.co_id) return;
+      const coId = co.co_id;
+      const metric = getMetricForClo(coId);
+      const ach = achMap ? achMap[coId] : null;
+      if (!isCloFailedStandard(coId, metric, ach)) return;
+
+      const rawAction = String(
+        (report.action_taken_by_clo && report.action_taken_by_clo[coId])
+        || (report.actions_needed_by_clo && report.actions_needed_by_clo[coId])
+        || ""
+      ).trim();
+      if (!rawAction) return;
+      const preview = rawAction.length <= 140 ? rawAction : rawAction.slice(0, 137).trimEnd() + "...";
+      const box = document.createElement("div");
+      box.setAttribute("data-clo-action-preview", coId);
+      box.style.cssText = "margin-top:4px; text-align:left; font-size:0.7rem; line-height:1.28; padding:4px 6px; border-radius:6px; background:var(--usep-danger-bg, #fee2e2); color:var(--usep-danger-dark, #991b1b); border:1px solid var(--usep-danger-border, #fecaca);";
+      box.innerHTML = `<strong>Action Taken:</strong> ${esc(preview)}`;
+      lastTd.appendChild(box);
+    });
+  }
+
   function updateCloPillDom(coId, isAuto) {
     if (!coId || typeof document === "undefined") return;
     const report = ensureCloReportData();
     const remarkVal = report.remarks_by_clo[coId] || "";
     const actionVal = report.actions_needed_by_clo[coId] || "";
+    const actionTakenVal = (report.action_taken_by_clo && report.action_taken_by_clo[coId]) || "";
     const escapedId = (typeof CSS !== "undefined" && CSS && typeof CSS.escape === "function")
       ? CSS.escape(coId)
       : String(coId).replace(/["\\]/g, "\\$&");
     const pill = document.querySelector(`[data-clo-auto-pill="${escapedId}"]`);
     if (!pill) return;
-    const meta = getCloAutoPillMeta(coId, report, remarkVal, actionVal);
+    const meta = getCloAutoPillMeta(coId, report, remarkVal, actionVal, actionTakenVal);
     if (!meta.visible) {
       pill.style.display = "none";
       pill.textContent = "";
@@ -514,19 +591,34 @@
       } else {
         tbody.innerHTML = outcomes.map((co) => {
           const coId = co.co_id || "";
+          const metric = getMetricForClo(coId);
+          const ach = achMap[coId];
+          const isFailed = isCloFailedStandard(coId, metric, ach);
+
           const remarkVal = report.remarks_by_clo[coId] || "";
           const actionVal = report.actions_needed_by_clo[coId] || "";
-          const ach = achMap[coId];
+          if (isFailed && !String(report.action_taken_by_clo[coId] || "").trim() && report.auto_generated_by_clo[coId] !== false) {
+            report.action_taken_by_clo[coId] = buildDeterministicActionTakenFallback(co, metric, ach);
+          }
+          const hasExplicitActionTaken = Object.prototype.hasOwnProperty.call(report.action_taken_by_clo, coId);
+          const actionTakenVal = hasExplicitActionTaken
+            ? (report.action_taken_by_clo[coId] || "")
+            : (isFailed ? actionVal : "");
+
           let achBadge = `<span style="font-size:0.72rem; color:var(--usep-muted, #64748b);">Pending scores</span>`;
           if (ach && ach.achPct !== null) {
             const bg = ach.passed ? "var(--usep-success-bg, #dcfce7)" : "var(--usep-danger-bg, #fee2e2)";
             const fg = ach.passed ? "var(--usep-success-dark, #166534)" : "var(--usep-danger-dark, #991b1b)";
             achBadge = `<span class="badge" style="background:${bg}; color:${fg}; font-weight:700; font-size:0.72rem;">${ach.achPct.toFixed(1)}% (${ach.passed ? "PASSED" : "FAILED"})</span>`;
           }
-          const pillMeta = getCloAutoPillMeta(coId, report, remarkVal, actionVal);
+          const pillMeta = getCloAutoPillMeta(coId, report, remarkVal, actionVal, actionTakenVal);
           const pillHtml = pillMeta.visible
             ? `<span data-clo-auto-pill="${esc(coId)}" class="badge" style="${pillMeta.style} display:inline-block; font-weight:700; font-size:0.66rem; padding:2px 7px; border-radius:999px; margin-top:4px;">${esc(pillMeta.label)}</span>`
             : `<span data-clo-auto-pill="${esc(coId)}" class="badge" style="display:none;"></span>`;
+          const failedActionPillHtml = isFailed
+            ? `<span data-clo-failed-action-pill="${esc(coId)}" class="badge" style="background:var(--usep-danger-bg, #fee2e2); color:var(--usep-danger-dark, #991b1b); border:1px solid var(--usep-danger-border, #fecaca); display:inline-block; font-weight:700; font-size:0.65rem; padding:2px 7px; border-radius:999px; margin-bottom:4px;">Auto-Generated Action Taken (Failed Standard)</span>`
+            : "";
+
           return `
             <tr style="border-bottom:1px solid var(--usep-border-subtle, #e2e8f0);">
               <td style="vertical-align:top; min-width:130px;">
@@ -538,20 +630,34 @@
                 ${esc(co.description || "—")}
               </td>
               <td style="vertical-align:top; min-width:220px;">
-                <textarea rows="2"
+                <textarea rows="3"
                           data-clo-remark="${esc(coId)}"
                           placeholder="Enter interpretation / remarks for ${esc(coId)}..."
                           oninput="CloReportManager.updateCloRemark('${esc(coId)}', this.value)"
                           onchange="CloReportManager.updateCloRemark('${esc(coId)}', this.value)"
                           style="width:100%; font-size:0.78rem; padding:6px 8px; border-radius:6px; border:1px solid var(--usep-border, #cbd5e1); background:var(--usep-surface-subtle, #f8fafc); color:var(--usep-text, #0f172a); resize:vertical;">${esc(remarkVal)}</textarea>
               </td>
-              <td style="vertical-align:top; min-width:220px;">
+              <td style="vertical-align:top; min-width:240px;">
                 <textarea rows="2"
                           data-clo-action="${esc(coId)}"
                           placeholder="Enter actions needed / CQI recommendations for ${esc(coId)}..."
                           oninput="CloReportManager.updateCloActionNeeded('${esc(coId)}', this.value)"
                           onchange="CloReportManager.updateCloActionNeeded('${esc(coId)}', this.value)"
                           style="width:100%; font-size:0.78rem; padding:6px 8px; border-radius:6px; border:1px solid var(--usep-border, #cbd5e1); background:var(--usep-surface-subtle, #f8fafc); color:var(--usep-text, #0f172a); resize:vertical;">${esc(actionVal)}</textarea>
+                <div style="margin-top:6px;">
+                  <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px; margin-bottom:3px;">
+                    <label style="font-size:0.71rem; font-weight:700; color:var(--usep-text, #0f172a); margin:0;">
+                      Action Taken (Auto-populated when CLO fails target):
+                    </label>
+                    ${failedActionPillHtml}
+                  </div>
+                  <textarea rows="2"
+                            data-clo-action-taken="${esc(coId)}"
+                            placeholder="Enter Action Taken for ${esc(coId)} (auto-populated when CLO fails target)..."
+                            oninput="CloReportManager.updateCloActionTaken('${esc(coId)}', this.value)"
+                            onchange="CloReportManager.updateCloActionTaken('${esc(coId)}', this.value)"
+                            style="width:100%; font-size:0.78rem; padding:6px 8px; border-radius:6px; border:1px solid ${isFailed ? "var(--usep-danger-border, #fecaca)" : "var(--usep-border, #cbd5e1)"}; background:var(--usep-surface-subtle, #f8fafc); color:var(--usep-text, #0f172a); resize:vertical;">${esc(actionTakenVal)}</textarea>
+                </div>
               </td>
             </tr>
           `;
@@ -559,6 +665,7 @@
       }
     }
 
+    enhanceCoToolTableWithActionTaken(outcomes, report, achMap);
     applyLockState();
   }
 
@@ -577,6 +684,30 @@
     report.actions_needed_by_clo[coId] = value;
     report.auto_generated_by_clo[coId] = false;
     updateCloPillDom(coId, false);
+    scheduleSave();
+  }
+
+  function updateCloActionTaken(coId, value) {
+    if (!coId) return;
+    const report = ensureCloReportData();
+    report.action_taken_by_clo[coId] = value;
+    const metric = getMetricForClo(coId);
+    const ach = computeCloAchievementMap()[coId];
+    if (isCloFailedStandard(coId, metric, ach)) {
+      report.actions_needed_by_clo[coId] = value;
+      if (typeof document !== "undefined") {
+        const escapedId = (typeof CSS !== "undefined" && CSS && typeof CSS.escape === "function")
+          ? CSS.escape(coId)
+          : String(coId).replace(/["\\]/g, "\\$&");
+        const actEl = document.querySelector(`[data-clo-action="${escapedId}"]`);
+        if (actEl && document.activeElement !== actEl && actEl.value !== value) {
+          actEl.value = value;
+        }
+      }
+    }
+    report.auto_generated_by_clo[coId] = false;
+    updateCloPillDom(coId, false);
+    enhanceCoToolTableWithActionTaken((globalScope.blueprint && globalScope.blueprint.course_outcomes) || [], report, computeCloAchievementMap());
     scheduleSave();
   }
 
@@ -1387,6 +1518,7 @@
     closeActionModal,
     updateCloRemark,
     updateCloActionNeeded,
+    updateCloActionTaken,
     updateGeneralRemarks,
     renderWorkflowBar,
     renderNarratives,

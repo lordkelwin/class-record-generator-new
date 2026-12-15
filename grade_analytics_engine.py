@@ -99,7 +99,21 @@ def summarize_course_grade_outcomes(doc: Dict[str, Any]) -> Dict[str, Any]:
     passing_pct = float(meta.get("passing_percentage") or 75.0)
     ttable = models.build_transmutation_table(passing_pct)
 
+    cid = str(doc.get("id") or doc.get("course_id") or "")
+    course_code = str(doc.get("course_code") or meta.get("course_code") or "").strip()
+    course_title = str(doc.get("course_title") or meta.get("course_title") or "").strip()
+    section = str(doc.get("section") or meta.get("section") or "").strip()
+    semester_ay = str(doc.get("semester_ay") or meta.get("semester_ay") or "").strip()
+    instructor = str(
+        meta.get("faculty_name")
+        or doc.get("faculty_name")
+        or doc.get("instructor")
+        or doc.get("owner")
+        or ""
+    ).strip()
+
     bracket_counts: Dict[str, int] = {b: 0 for b in TRANSMUTED_BRACKETS}
+    students_by_bracket: Dict[str, List[Dict[str, Any]]] = {b: [] for b in TRANSMUTED_BRACKETS}
     outcome_counts: Dict[str, int] = {
         "passed": 0,
         "failed": 0,
@@ -113,20 +127,31 @@ def summarize_course_grade_outcomes(doc: Dict[str, Any]) -> Dict[str, Any]:
         group = BRACKET_GROUP_MAP[bracket]
         bracket_counts[bracket] += 1
         outcome_counts[group] += 1
+        remark = (
+            "Passed"
+            if group == "passed"
+            else ("Failed" if group == "failed" else ("Incomplete" if group == "incomplete" else "Dropped"))
+        )
+        students_by_bracket[bracket].append({
+            "student_id": str(st.get("student_id") or "").strip(),
+            "name": str(st.get("name") or st.get("full_name") or "").strip(),
+            "course_id": cid,
+            "course_code": course_code,
+            "course_title": course_title,
+            "section": section,
+            "afg": computed.get("afg"),
+            "afg_rounded": computed.get("afg_rounded"),
+            "transmuted_grade": bracket,
+            "remark": remark,
+            "outcome_category": group,
+        })
+
+    for b in TRANSMUTED_BRACKETS:
+        students_by_bracket[b].sort(
+            key=lambda s: (str(s.get("name") or "").lower(), str(s.get("student_id") or ""))
+        )
 
     total = len(students)
-    cid = str(doc.get("id") or doc.get("course_id") or "")
-    course_code = str(doc.get("course_code") or meta.get("course_code") or "").strip()
-    course_title = str(doc.get("course_title") or meta.get("course_title") or "").strip()
-    section = str(doc.get("section") or meta.get("section") or "").strip()
-    semester_ay = str(doc.get("semester_ay") or meta.get("semester_ay") or "").strip()
-    instructor = str(
-        meta.get("faculty_name")
-        or doc.get("faculty_name")
-        or doc.get("instructor")
-        or doc.get("owner")
-        or ""
-    ).strip()
 
     return {
         "course_id": cid,
@@ -143,6 +168,7 @@ def summarize_course_grade_outcomes(doc: Dict[str, Any]) -> Dict[str, Any]:
         "incomplete": {"count": outcome_counts["incomplete"], "pct": _pct(outcome_counts["incomplete"], total)},
         "distribution": _build_distribution(bracket_counts, total),
         "bracket_counts": dict(bracket_counts),
+        "students_by_bracket": students_by_bracket,
     }
 
 
@@ -198,6 +224,7 @@ def build_grade_outcomes_dashboard(
     ]
 
     agg_brackets: Dict[str, int] = {b: 0 for b in TRANSMUTED_BRACKETS}
+    agg_students_by_bracket: Dict[str, List[Dict[str, Any]]] = {b: [] for b in TRANSMUTED_BRACKETS}
     agg_outcomes: Dict[str, int] = {
         "passed": 0,
         "failed": 0,
@@ -213,8 +240,20 @@ def build_grade_outcomes_dashboard(
         total_students += csum["total_students"]
         for key in ("passed", "failed", "dropped", "incomplete"):
             agg_outcomes[key] += csum[key]["count"]
+        csum_roster = csum.get("students_by_bracket") or {}
         for b in TRANSMUTED_BRACKETS:
             agg_brackets[b] += csum["bracket_counts"].get(b, 0)
+            agg_students_by_bracket[b].extend(csum_roster.get(b) or [])
+
+    for b in TRANSMUTED_BRACKETS:
+        agg_students_by_bracket[b].sort(
+            key=lambda s: (
+                str(s.get("course_code") or ""),
+                str(s.get("section") or ""),
+                str(s.get("name") or "").lower(),
+                str(s.get("student_id") or ""),
+            )
+        )
 
     public_scope = {k: v for k, v in scope.items() if k != "allowed_programs_canon"}
 
@@ -236,5 +275,6 @@ def build_grade_outcomes_dashboard(
             "incomplete": {"count": agg_outcomes["incomplete"], "pct": _pct(agg_outcomes["incomplete"], total_students)},
         },
         "distribution": _build_distribution(agg_brackets, total_students),
+        "students_by_bracket": agg_students_by_bracket,
         "courses_breakdown": courses_breakdown,
     }

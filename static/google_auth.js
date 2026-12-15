@@ -110,8 +110,59 @@
 
   function getFirebaseConfig() {
     const win = getWin();
-    const cfg = (win && win.FIREBASE_WEB_CONFIG) || (win && win.__FIREBASE_CONFIG__) || {};
-    return cfg && cfg.apiKey ? cfg : null;
+    const primary = win && win.FIREBASE_WEB_CONFIG;
+    const fallback = win && win.__FIREBASE_CONFIG__;
+    const raw =
+      primary && typeof primary === "object" && Object.keys(primary).length
+        ? primary
+        : fallback && typeof fallback === "object"
+          ? fallback
+          : {};
+    if (!raw || typeof raw !== "object") return null;
+    const apiKey = String(raw.apiKey || "").trim();
+    const projectId = String(raw.projectId || "").trim();
+    let authDomain = String(raw.authDomain || "").trim();
+    if (!authDomain && projectId) {
+      authDomain = `${projectId}.firebaseapp.com`;
+    }
+    if (!apiKey || !projectId || !authDomain) {
+      return null;
+    }
+    return Object.assign({}, raw, {
+      apiKey: apiKey,
+      projectId: projectId,
+      authDomain: authDomain,
+    });
+  }
+
+  function formatAuthErrorMessage(err) {
+    let code = err && err.code ? String(err.code).trim() : "";
+    const rawMsg = err && err.message ? String(err.message).trim() : "";
+    if (!code && rawMsg) {
+      const m = rawMsg.match(/\(?(auth\/[a-z0-9-]+)\)?/i);
+      if (m && m[1]) {
+        code = m[1].toLowerCase();
+      }
+    }
+    if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+      return "";
+    }
+    if (code === "auth/configuration-not-found") {
+      return "Google Sign-In is not configured on this Firebase project yet (auth/configuration-not-found). Please enable Google Sign-In in Firebase Console → Authentication → Sign-in method, or sign in with your institutional credentials above.";
+    }
+    if (code === "auth/operation-not-allowed") {
+      return "Google Sign-In provider is currently disabled in Firebase Authentication. Please enable the Google provider in Firebase Console → Authentication → Sign-in method, or sign in with your credentials above.";
+    }
+    if (code === "auth/unauthorized-domain") {
+      return "This domain is not authorized for Google Sign-In (auth/unauthorized-domain). Add this host under Firebase Console → Authentication → Settings → Authorized domains.";
+    }
+    if (code === "auth/popup-blocked") {
+      return "Your browser blocked the Google Sign-In popup. Please allow popups for this site and try again.";
+    }
+    if (code === "auth/network-request-failed") {
+      return "Network error while contacting Google Sign-In. Please check your internet connection and try again.";
+    }
+    return rawMsg || "Google Sign-In failed. Please try again.";
   }
 
   function resolveCsrfToken() {
@@ -228,21 +279,22 @@
       return { success: false, error: errMsg };
     } catch (err) {
       const code = (err && err.code) || "";
-      if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+      const friendly = formatAuthErrorMessage(err);
+      if (
+        code === "auth/popup-closed-by-user" ||
+        code === "auth/cancelled-popup-request" ||
+        friendly === ""
+      ) {
         showError("");
         return { success: false, cancelled: true };
       }
-      if (code === "auth/popup-blocked") {
-        showError("Your browser blocked the Google Sign-In popup. Please allow popups for this site and try again.");
-      } else {
-        showError((err && err.message) || "Google Sign-In failed. Please try again.");
-      }
+      showError(friendly);
       if (authInstance) {
         try {
           await authInstance.signOut();
         } catch (_) {}
       }
-      return { success: false, error: (err && err.message) || "Google Sign-In failed" };
+      return { success: false, error: friendly };
     } finally {
       if (triggerBtn) {
         triggerBtn.disabled = false;
@@ -279,6 +331,8 @@
 
   return {
     isAllowedUsepEmail: isAllowedUsepEmail,
+    getFirebaseConfig: getFirebaseConfig,
+    formatAuthErrorMessage: formatAuthErrorMessage,
     loadFirebaseAuthCompat: loadFirebaseAuthCompat,
     signInWithUSePGoogle: signInWithUSePGoogle,
     bindGoogleButtons: bindGoogleButtons,

@@ -7,8 +7,8 @@ Course Learning Outcome (CLO) Evaluation Reports (FM-USeP-MID-10).
 Analyzes `course_outcomes` alongside live Class Record `students` and `categories`
 to compute per-CLO attainment metrics, detect score changes via deterministic
 `score_signature` hashing, generate concrete `remarks_by_clo`,
-`actions_needed_by_clo`, and `general_remarks`, and optionally polish narratives
-via Gemini 2.5 Flash when `use_ai=True` and `GEMINI_API_KEY` is configured.
+`actions_needed_by_clo`, `action_taken_by_clo`, and `general_remarks`, and optionally
+polish narratives via Gemini 2.5 Flash when `use_ai=True` and `GEMINI_API_KEY` is configured.
 """
 
 import copy
@@ -47,12 +47,26 @@ def _normalize_pct_threshold(val: Any, default: float) -> float:
     return round(num, 2)
 
 
-def _extract_blueprint(doc_or_bp: Dict[str, Any]) -> Dict[str, Any]:
+def _extract_blueprint(doc_or_bp: Any) -> Dict[str, Any]:
+    if hasattr(doc_or_bp, "to_dict") and callable(doc_or_bp.to_dict):
+        doc_or_bp = doc_or_bp.to_dict()
     if not isinstance(doc_or_bp, dict):
         return {}
     if isinstance(doc_or_bp.get("blueprint"), dict):
         return doc_or_bp["blueprint"]
     return doc_or_bp
+
+
+def _lookup_clo_text(mapping: Any, co_id: str) -> str:
+    if not isinstance(mapping, dict) or not co_id:
+        return ""
+    if co_id in mapping and mapping[co_id] is not None:
+        return str(mapping[co_id]).strip()
+    co_up = co_id.strip().upper()
+    for k, v in mapping.items():
+        if str(k or "").strip().upper() == co_up and v is not None:
+            return str(v).strip()
+    return ""
 
 
 def _parse_aligned_clos(co_id_str: Any) -> List[str]:
@@ -377,13 +391,19 @@ def _truncate_phrase(text: str, max_len: int = 90) -> str:
 
 def _build_deterministic_narratives(
     clo_metrics: List[Dict[str, Any]],
-) -> Tuple[Dict[str, str], Dict[str, str], str]:
-    """Generates concrete, data-driven per-CLO remarks, actions needed, and general remarks."""
+) -> Tuple[Dict[str, str], Dict[str, str], Dict[str, str], str]:
+    """Generates concrete, data-driven per-CLO remarks, actions needed, failed-CLO action taken, and general remarks."""
     remarks_by_clo: Dict[str, str] = {}
     actions_by_clo: Dict[str, str] = {}
+    action_taken_by_clo: Dict[str, str] = {}
 
     if not clo_metrics:
-        return remarks_by_clo, actions_by_clo, "No Course Learning Outcomes are currently defined for this course."
+        return (
+            remarks_by_clo,
+            actions_by_clo,
+            action_taken_by_clo,
+            "No Course Learning Outcomes are currently defined for this course.",
+        )
 
     for m in clo_metrics:
         co_id = m["co_id"]
@@ -410,6 +430,7 @@ def _build_deterministic_narratives(
                 f"Encode student summative assessment scores in Step 4 (Class Record) aligned to {co_id}{pgo_hint} "
                 f"to compute live attainment and identify targeted remediation needs."
             )
+            action_taken_by_clo[co_id] = ""
             continue
 
         if m["attained"]:
@@ -435,6 +456,7 @@ def _build_deterministic_narratives(
                     f"Sustain current instructional delivery and rubric-aligned assessment practices for {co_id}{pgo_hint}; "
                     f"integrate higher-order engineering design/case-study enrichment activities."
                 )
+            action_taken_by_clo[co_id] = ""
         else:
             remarks_by_clo[co_id] = (
                 f"NOT ATTAINED: {pass_pct:.1f}% ({passed}/{total} students) achieved >= {tgt_score:.0f}% Base-50, "
@@ -445,6 +467,12 @@ def _build_deterministic_narratives(
                 f"Implement targeted remediation and guided problem-solving drills for {co_id} ({desc_short}); "
                 f"strengthen rubric scaffolding with annotated worked exemplars and add formative checkpoints "
                 f"prior to {weakest_name} to assist the {failed} below-target student(s)."
+            )
+            action_taken_by_clo[co_id] = (
+                f"Conducted targeted remediation and guided problem-solving drills for {co_id} ({desc_short}) "
+                f"after {pass_pct:.1f}% attainment fell below the {tgt_class:.0f}% target "
+                f"(Weighted Average: {weighted_avg:.2f}%; {failed}/{total} student(s) below {tgt_score:.0f}% Base-50); "
+                f"reviewed annotated exemplars and deployed practice exercises targeting {weakest_label}."
             )
 
     scored_clos = [m for m in clo_metrics if m["has_scores"]]
@@ -479,7 +507,7 @@ def _build_deterministic_narratives(
                 f"sustain formative feedback and targeted enrichment."
             )
 
-    return remarks_by_clo, actions_by_clo, general_remarks
+    return remarks_by_clo, actions_by_clo, action_taken_by_clo, general_remarks
 
 
 def _call_gemini_for_clo_narratives(
@@ -489,7 +517,7 @@ def _call_gemini_for_clo_narratives(
 ) -> Optional[Dict[str, Any]]:
     """
     Calls Gemini 2.5 Flash with structured CLO metrics requesting strict JSON:
-    { "remarks_by_clo": {...}, "actions_needed_by_clo": {...}, "general_remarks": "..." }.
+    { "remarks_by_clo": {...}, "actions_needed_by_clo": {...}, "action_taken_by_clo": {...}, "general_remarks": "..." }.
     Returns parsed dict on success, or None on error/timeout.
     """
     if not api_key or not clo_metrics:
@@ -520,13 +548,17 @@ def _call_gemini_for_clo_narratives(
     prompt = (
         "You are an Outcome-Based Education (OBE) assessment specialist at the University of Southeastern Philippines (USeP).\n"
         "Based strictly on the verified Class Record attainment metrics below, write concise, evidence-based "
-        "CLO Evaluation Remarks, concrete Actions Needed, and Overall General Remarks.\n"
+        "CLO Evaluation Remarks, concrete Actions Needed, Action Taken for any failed CLO, and Overall General Remarks.\n"
         "Rules:\n"
         "- Cite the exact attainment status (ATTAINED or NOT ATTAINED), pass_pct%, passed/total student counts, "
         "target_class_pass_pct%, weighted_avg_pct%, and weakest summative component when applicable.\n"
+        "- For every CLO with attained == false and scored_students > 0, populate action_taken_by_clo[co_id] with a "
+        "concrete, course-specific Action Taken intervention (1-2 sentences referencing the CLO outcome, actual vs. "
+        "target attainment, failed/total count, and weakest summative component). For attained or unscored CLOs, set "
+        "action_taken_by_clo[co_id] to \"\".\n"
         "- Keep each remark and action concise (1-2 clear academic sentences).\n"
         "- Return ONLY valid JSON with exact keys: remarks_by_clo (object keyed by co_id), "
-        "actions_needed_by_clo (object keyed by co_id), general_remarks (string).\n\n"
+        "actions_needed_by_clo (object keyed by co_id), action_taken_by_clo (object keyed by co_id), general_remarks (string).\n\n"
         f"Course Context & Metrics JSON:\n{json.dumps({'course': course_meta, 'clo_metrics': compact_metrics}, ensure_ascii=False)}"
     )
 
@@ -571,8 +603,8 @@ def generate_clo_narratives(
 ) -> Dict[str, Any]:
     """
     Computes CLO metrics and generates/updates `remarks_by_clo`, `actions_needed_by_clo`,
-    and `general_remarks` while respecting `auto_generated_by_clo` flags when
-    `force_regenerate=False`.
+    `action_taken_by_clo`, and `general_remarks` while respecting `auto_generated_by_clo`
+    flags when `force_regenerate=False`.
     """
     bp = _extract_blueprint(doc_or_bp)
     meta = bp.get("metadata") if isinstance(bp.get("metadata"), dict) else {}
@@ -580,13 +612,15 @@ def generate_clo_narratives(
 
     existing_remarks = existing_rep.get("remarks_by_clo") if isinstance(existing_rep.get("remarks_by_clo"), dict) else {}
     existing_actions = existing_rep.get("actions_needed_by_clo") if isinstance(existing_rep.get("actions_needed_by_clo"), dict) else {}
+    existing_action_taken = existing_rep.get("action_taken_by_clo") if isinstance(existing_rep.get("action_taken_by_clo"), dict) else {}
     existing_auto = existing_rep.get("auto_generated_by_clo") if isinstance(existing_rep.get("auto_generated_by_clo"), dict) else {}
     existing_general = str(existing_rep.get("general_remarks") or "")
     manual_general = bool(existing_rep.get("manual_general_remarks", False))
 
     score_sig = compute_score_signature(bp)
     clo_metrics, sa_rows, overall_weighted = compute_clo_metrics(bp)
-    det_remarks, det_actions, det_general = _build_deterministic_narratives(clo_metrics)
+    det_remarks, det_actions, det_action_taken, det_general = _build_deterministic_narratives(clo_metrics)
+    metrics_by_id = {m["co_id"]: m for m in clo_metrics}
 
     # Decide which CLOs are eligible for auto-update
     co_ids = [m["co_id"] for m in clo_metrics]
@@ -599,6 +633,7 @@ def generate_clo_narratives(
             has_existing_text = bool(
                 str(existing_remarks.get(co_id) or "").strip()
                 or str(existing_actions.get(co_id) or "").strip()
+                or str(existing_action_taken.get(co_id) or "").strip()
             )
             eligible_clos[co_id] = (flag is not False) or (not has_existing_text)
 
@@ -620,25 +655,35 @@ def generate_clo_narratives(
 
     ai_remarks = ai_payload.get("remarks_by_clo") if isinstance(ai_payload, dict) and isinstance(ai_payload.get("remarks_by_clo"), dict) else {}
     ai_actions = ai_payload.get("actions_needed_by_clo") if isinstance(ai_payload, dict) and isinstance(ai_payload.get("actions_needed_by_clo"), dict) else {}
+    ai_action_taken = ai_payload.get("action_taken_by_clo") if isinstance(ai_payload, dict) and isinstance(ai_payload.get("action_taken_by_clo"), dict) else {}
     ai_general = str(ai_payload.get("general_remarks") or "").strip() if isinstance(ai_payload, dict) else ""
 
     final_remarks: Dict[str, str] = {}
     final_actions: Dict[str, str] = {}
+    final_action_taken: Dict[str, str] = {}
     final_auto: Dict[str, bool] = {}
     used_ai_anywhere = False
 
     for co_id in co_ids:
+        m = metrics_by_id.get(co_id, {})
+        is_failed = bool(m.get("has_scores") and not m.get("attained"))
         if eligible_clos.get(co_id, True):
             ai_r = str(ai_remarks.get(co_id) or "").strip()
             ai_a = str(ai_actions.get(co_id) or "").strip()
-            if ai_r or ai_a:
+            ai_at = str(ai_action_taken.get(co_id) or "").strip() if is_failed else ""
+            if ai_r or ai_a or ai_at:
                 used_ai_anywhere = True
             final_remarks[co_id] = ai_r or det_remarks.get(co_id, "")
             final_actions[co_id] = ai_a or det_actions.get(co_id, "")
+            final_action_taken[co_id] = (ai_at or det_action_taken.get(co_id, "")) if is_failed else ""
             final_auto[co_id] = True
         else:
             final_remarks[co_id] = str(existing_remarks.get(co_id) or det_remarks.get(co_id, ""))
             final_actions[co_id] = str(existing_actions.get(co_id) or det_actions.get(co_id, ""))
+            if co_id in existing_action_taken:
+                final_action_taken[co_id] = str(existing_action_taken.get(co_id) or "")
+            else:
+                final_action_taken[co_id] = det_action_taken.get(co_id, "") if is_failed else ""
             final_auto[co_id] = False
 
     # Preserve any extra keys in existing_auto/existing_remarks if outside current outcomes
@@ -658,6 +703,7 @@ def generate_clo_narratives(
     return {
         "remarks_by_clo": final_remarks,
         "actions_needed_by_clo": final_actions,
+        "action_taken_by_clo": final_action_taken,
         "general_remarks": final_general,
         "auto_generated_by_clo": final_auto,
         "auto_generated_general_remarks": final_auto_general,
@@ -669,6 +715,50 @@ def generate_clo_narratives(
         "generation_source": generation_source,
         "generated_at": time_utils.now_iso(),
     }
+
+
+def resolve_failed_clo_actions_for_export(doc_or_bp: Any) -> List[Tuple[str, str]]:
+    """
+    Resolves failed-CLO 'Action Taken' entries (and any custom faculty-entered
+    action_taken_by_clo entries) for PDF/Excel FM-USeP-MID-10 exports.
+    Returns [] when all CLOs are attained (or unscored) and no custom
+    action_taken_by_clo text exists.
+    """
+    bp = _extract_blueprint(doc_or_bp)
+    clo_rep = bp.get("clo_report") if isinstance(bp.get("clo_report"), dict) else {}
+    saved_action_taken = clo_rep.get("action_taken_by_clo") if isinstance(clo_rep.get("action_taken_by_clo"), dict) else {}
+    saved_actions_needed = clo_rep.get("actions_needed_by_clo") if isinstance(clo_rep.get("actions_needed_by_clo"), dict) else {}
+
+    clo_metrics, _, _ = compute_clo_metrics(bp)
+    _, _, det_action_taken, _ = _build_deterministic_narratives(clo_metrics)
+
+    results: List[Tuple[str, str]] = []
+    seen_upper = set()
+
+    for m in clo_metrics:
+        co_id = str(m.get("co_id") or "").strip()
+        if not co_id:
+            continue
+        seen_upper.add(co_id.upper())
+        saved_at = _lookup_clo_text(saved_action_taken, co_id)
+        saved_an = _lookup_clo_text(saved_actions_needed, co_id)
+        is_failed = bool(m.get("has_scores") and not m.get("attained"))
+
+        if is_failed:
+            resolved = saved_at or saved_an or str(det_action_taken.get(co_id) or "").strip()
+            if resolved:
+                results.append((co_id, resolved))
+        elif saved_at:
+            results.append((co_id, saved_at))
+
+    for raw_k, raw_v in saved_action_taken.items():
+        k_str = str(raw_k or "").strip()
+        v_str = str(raw_v or "").strip()
+        if k_str and v_str and k_str.upper() not in seen_upper:
+            seen_upper.add(k_str.upper())
+            results.append((k_str, v_str))
+
+    return results
 
 
 def refresh_clo_narratives_on_score_change(
@@ -710,6 +800,7 @@ def refresh_clo_narratives_on_score_change(
     clo_rep = copy.deepcopy(existing_rep) if isinstance(existing_rep, dict) else {}
     clo_rep["remarks_by_clo"] = generated["remarks_by_clo"]
     clo_rep["actions_needed_by_clo"] = generated["actions_needed_by_clo"]
+    clo_rep["action_taken_by_clo"] = generated["action_taken_by_clo"]
     clo_rep["general_remarks"] = generated["general_remarks"]
     clo_rep["auto_generated_by_clo"] = generated["auto_generated_by_clo"]
     clo_rep["auto_generated_general_remarks"] = generated["auto_generated_general_remarks"]
