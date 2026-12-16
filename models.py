@@ -32,6 +32,7 @@ class AssessmentItem:
     co_id: str = "CLO1"  # Aligned CLO(s), e.g. "CLO1" or "CLO1, CLO2"
     weight_pct: float = 20.0  # Item weight within the term (0 for FA, >0 for SA)
     clo_points: Dict[str, float] = field(default_factory=dict)  # Per-CLO max points, e.g. {"CLO1": 15.0, "CLO2": 15.0}
+    date: str = ""
 
     def __post_init__(self):
         import re
@@ -113,6 +114,9 @@ class StudentRecord:
     middle_initial: str = ""
     program_year: str = "BSEE 2A"
     scores: Dict[str, float] = field(default_factory=dict)  # item_id -> raw score
+    grade_status: str = ""
+    remarks: str = ""
+    clo_scores: Dict[str, float] = field(default_factory=dict)
 
     @property
     def full_name(self) -> str:
@@ -549,6 +553,7 @@ def get_default_policies_table() -> List[Dict[str, str]]:
 class CourseMetadata:
     university: str = "University of Southeastern Philippines"
     college: str = "COLLEGE OF ENGINEERING"
+    campus: str = "Obrero Campus"
     department: str = "Bachelor of Science in Electrical Engineering"
     address: str = "Iñigo St., Bo. Obrero, Davao City 8000"
     program_name: str = "Bachelor of Science in Electrical Engineering"
@@ -568,6 +573,7 @@ class CourseMetadata:
     section: str = "EE 2A"
     sections: List[str] = field(default_factory=list)
     faculty_name: str = "Elwin Jay J. Tano"
+    faculty_rank: str = ""
     program_head: str = "Charito O. Claro"
     program_heads: List[str] = field(default_factory=list)
     dean_name: str = "Joie D. Cataytay"
@@ -907,6 +913,7 @@ class SyllabusBlueprint:
                 it_clean = {k: v for k, v in it.items() if k in AssessmentItem.__dataclass_fields__}
                 it_clean.setdefault("item_id", f"ITEM_{c_idx}_{i_idx}")
                 it_clean.setdefault("name", it_clean["item_id"])
+                it_clean["date"] = str(it_clean.get("date") or "").strip()
                 items.append(AssessmentItem(**it_clean))
             cat_filtered = {k: v for k, v in cat.items() if k in AssessmentCategory.__dataclass_fields__ and k != "items"}
             cat_filtered.setdefault("category_id", f"CAT_{c_idx}")
@@ -921,14 +928,22 @@ class SyllabusBlueprint:
             if not st_dict.get("student_id"):
                 continue
             if not st_dict.get("last_name"):
-                name = st.get("name", "")
+                name = st.get("name") or st.get("full_name") or ""
                 parts = [p.strip() for p in str(name).split(",", 1)]
                 st_dict["last_name"] = parts[0] if parts and parts[0] else "Student"
-                st_dict["first_name"] = parts[1] if len(parts) > 1 else ""
+                if len(parts) > 1:
+                    st_dict["first_name"] = parts[1]
+                elif not st_dict.get("first_name"):
+                    st_dict["first_name"] = ""
             if "first_name" not in st_dict or st_dict["first_name"] is None:
                 st_dict["first_name"] = ""
             if not isinstance(st_dict.get("scores"), dict):
                 st_dict["scores"] = {}
+            if not isinstance(st_dict.get("clo_scores"), dict):
+                st_dict["clo_scores"] = {}
+            raw_rem = st.get("remarks") if st.get("remarks") is not None else st.get("remark")
+            st_dict["remarks"] = str(raw_rem).strip() if raw_rem is not None else ""
+            st_dict["grade_status"] = normalize_student_special_status(st)
             students.append(StudentRecord(**st_dict))
 
         cqi_raw = data.get("cqi_plan", {})

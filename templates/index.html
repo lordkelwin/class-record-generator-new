@@ -15889,7 +15889,7 @@
     const res = await fetch("/api/export-excel", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ blueprint })
+      body: JSON.stringify({ course_id: currentCourseId || "", blueprint })
     });
     if (!res.ok) {
       alert("Failed to generate Excel workbook.");

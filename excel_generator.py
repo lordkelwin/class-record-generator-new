@@ -1,7 +1,8 @@
 import io
+import math
 import os
 import re
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from openpyxl import Workbook
 from openpyxl.drawing.image import Image as XLImage
 from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, TwoCellAnchor
@@ -17,6 +18,7 @@ from models import (
     AssessmentItem,
     CourseOutcome,
     get_default_cqi_indicators,
+    normalize_student_special_status,
 )
 
 
@@ -113,53 +115,91 @@ def _format_clo_points(it: AssessmentItem) -> str:
     return ", ".join(formatted)
 
 
+def _coerce_score_number(val: Any):
+    """Coerces numeric values or numeric strings to int (if exact integer) or float; returns None otherwise."""
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        f = float(val)
+    else:
+        s = str(val).strip()
+        if not s:
+            return None
+        try:
+            f = float(s)
+        except (ValueError, TypeError):
+            return None
+    if math.isnan(f) or math.isinf(f):
+        return None
+    return int(round(f)) if abs(f - round(f)) < 1e-6 else f
+
+
 def _get_student_clo_score(st_obj, it: AssessmentItem, clo_id: str, clo_pts: float, total_pts: float):
     """
-    Retrieves a student's score for a specific (AssessmentItem, CLO) pair.
-    Checks:
+    Retrieves a student's numeric score for a specific (AssessmentItem, CLO) pair.
+    Checks both `clo_scores` and `scores` for:
       1. Explicit per-CLO key: f"{it.item_id}__{clo_id}" (e.g. "Q1__CLO1", "MTE__CLO1")
       2. Legacy split key: f"{it.item_id}_{clo_num}" (e.g. "MTE_1", "FTE_2")
       3. Item-level key: it.item_id (scaled proportionally by clo_pts / total_pts)
+    Returns int or float when numeric, or "" when absent/blank/non-numeric.
     """
-    if not st_obj or not getattr(st_obj, "scores", None):
+    if not st_obj:
         return ""
-    scores = st_obj.scores
+    if isinstance(st_obj, dict):
+        clo_scores = st_obj.get("clo_scores") or {}
+        scores = st_obj.get("scores") or {}
+    else:
+        clo_scores = getattr(st_obj, "clo_scores", None) or {}
+        scores = getattr(st_obj, "scores", None) or {}
+    if not isinstance(clo_scores, dict):
+        clo_scores = {}
+    if not isinstance(scores, dict):
+        scores = {}
+
     clo_key = f"{it.item_id}__{clo_id.upper()}"
-    if clo_key in scores and scores[clo_key] != "":
-        return scores[clo_key]
+    for src_map in (clo_scores, scores):
+        if clo_key in src_map:
+            num = _coerce_score_number(src_map[clo_key])
+            if num is not None:
+                return num
 
     m_num = re.search(r"(\d+)$", clo_id)
     if m_num:
         alt_key = f"{it.item_id}_{m_num.group(1)}"
-        if alt_key in scores and scores[alt_key] != "":
-            return scores[alt_key]
+        for src_map in (clo_scores, scores):
+            if alt_key in src_map:
+                num = _coerce_score_number(src_map[alt_key])
+                if num is not None:
+                    return num
 
-    if it.item_id in scores and scores[it.item_id] != "":
-        try:
-            raw_total = float(scores[it.item_id])
-            ratio = (clo_pts / total_pts) if total_pts > 0 else 1.0
-            scaled = round(raw_total * ratio, 2)
-            return int(round(scaled)) if abs(scaled - round(scaled)) < 1e-6 else scaled
-        except (ValueError, TypeError):
-            return ""
+    for src_map in (scores, clo_scores):
+        if it.item_id in src_map:
+            raw_total = _coerce_score_number(src_map[it.item_id])
+            if raw_total is not None:
+                ratio = (clo_pts / total_pts) if total_pts > 0 else 1.0
+                scaled = round(float(raw_total) * ratio, 2)
+                return int(round(scaled)) if abs(scaled - round(scaled)) < 1e-6 else scaled
     return ""
 
 
-def generate_class_record_workbook(blueprint) -> bytes:
+def generate_class_record_workbook(blueprint, doc: Optional[Dict[str, Any]] = None) -> bytes:
     """
     Generates a USeP College of Engineering OBE Class Record Excel (.xlsx) workbook
-    modeled directly after 'Math 211_Class Records_1st Sem SY 2026-2027.xlsm' and 'EE 211.pdf':
+    modeled directly after 'samples/class record.xlsx' and 'EE 211.pdf':
       1. 'Setup' sheet: Course Metadata, Midterm/Finals FA & SA Assessment Setup, and CLO-PGO-PI Mapping.
       2. '{Course}_{Section}' sheet: Consolidated Class Record with Midterm & Finals Base-50 grades,
          Per-Summative-Assessment CLO Grades, CLO Final Grades, side-by-side Course Learning Outcome
          Assessment Report, CO Assessment Tool (linked to PGO & Performance Indicator), and
          Continuous Quality Improvement (CQI) Evaluation & Action Plan.
       3. 'CLO & CQI Report' sheet: Dedicated print-ready CLO Assessment Report, CO Assessment Tool + Chart,
-         and CQI Plan.
+         Class Grade Outcome Summary, and CQI Plan.
     """
     if isinstance(blueprint, dict):
-        from models import SyllabusBlueprint
         blueprint = SyllabusBlueprint.from_dict(blueprint)
+
+    doc_dict = doc if isinstance(doc, dict) else {}
+    doc_bp = doc_dict.get("blueprint") if isinstance(doc_dict.get("blueprint"), dict) else {}
+    doc_meta = doc_bp.get("metadata") if isinstance(doc_bp.get("metadata"), dict) else {}
 
     wb = Workbook()
 
@@ -201,10 +241,49 @@ def generate_class_record_workbook(blueprint) -> bytes:
     meta = blueprint.metadata
     outcomes = blueprint.course_outcomes
     students = blueprint.students
-    num_students = max(len(students), 10)
+    has_real_students = len(students) > 0
+    num_students = len(students) if has_real_students else 10
     degree_cutoff = float(outcomes[0].target_score_pct if outcomes else 75.0)
     if degree_cutoff <= 1.0:
         degree_cutoff *= 100.0
+
+    def _resolve_meta(attr: str, *doc_keys: str, default: str = "") -> str:
+        val = getattr(meta, attr, None)
+        if val is not None and str(val).strip() != "":
+            return str(val).strip()
+        if isinstance(doc_meta, dict):
+            dval = doc_meta.get(attr)
+            if dval is not None and str(dval).strip() != "":
+                return str(dval).strip()
+        for dk in doc_keys:
+            dval = doc_dict.get(dk)
+            if dval is not None and str(dval).strip() != "":
+                return str(dval).strip()
+        return default
+
+    university_val = _resolve_meta("university", "university", default="University of Southeastern Philippines")
+    college_val = _resolve_meta("college", "college", default="COLLEGE OF ENGINEERING")
+    campus_val = _resolve_meta("campus", "campus", default="Obrero Campus")
+    address_val = _resolve_meta("address", "address")
+    program_name_val = _resolve_meta("program_name", "program_name")
+    program_code_val = _resolve_meta("program_code", "program_code")
+    academic_unit_val = _resolve_meta("academic_unit", "academic_unit", default="Engineering")
+    course_code_val = _resolve_meta("course_code", "course_code")
+    course_title_val = _resolve_meta("course_title", "course_title")
+    schedule_val = _resolve_meta("schedule", "schedule")
+    room_val = _resolve_meta("room", "room")
+    section_val = _resolve_meta("section", "section")
+    credit_units_val = _resolve_meta("credit_units", "credit_units", "units")
+    semester_ay_val = _resolve_meta("semester_ay", "semester_ay")
+    if not semester_ay_val:
+        sem_p = str(doc_dict.get("semester") or "").strip()
+        ay_p = str(doc_dict.get("academic_year") or "").strip()
+        semester_ay_val = ", ".join(x for x in (sem_p, ay_p) if x)
+    faculty_name_val = _resolve_meta("faculty_name", "faculty_name")
+    faculty_rank_val = _resolve_meta("faculty_rank", "faculty_rank", "academic_rank", "rank")
+    program_head_val = _resolve_meta("program_head", "program_head")
+    dean_name_val = _resolve_meta("dean_name", "dean_name")
+    lec_lab_val = _resolve_meta("lec_lab", "lec_lab", default="Lecture")
 
     # =========================================================================
     # SHEET 1: SETUP (Exact USeP Setup Sheet Structure)
@@ -214,17 +293,24 @@ def generate_class_record_workbook(blueprint) -> bytes:
     ws_setup.views.sheetView[0].showGridLines = True
 
     setup_meta_rows = [
-        ("Subject Code", meta.course_code),
-        ("Subject Title", meta.course_title.upper()),
-        ("Schedule", meta.schedule),
-        ("Room", meta.room),
-        ("Section", meta.section),
-        ("Units", meta.credit_units),
-        ("Sem/Year", meta.semester_ay.upper()),
-        ("No. of Students", num_students),
-        ("Program", meta.program_code),
-        ("Faculty Name", meta.faculty_name),
-        ("Lecture/Laboratory", meta.lec_lab),
+        ("Subject Code", course_code_val),
+        ("Subject Title", course_title_val.upper()),
+        ("Campus", campus_val),
+        ("College", college_val),
+        ("Degree Program", program_name_val),
+        ("Program Code", program_code_val),
+        ("Academic Unit", academic_unit_val),
+        ("Schedule", schedule_val),
+        ("Room", room_val),
+        ("Section", section_val),
+        ("Units", credit_units_val),
+        ("Sem/Year", semester_ay_val.upper()),
+        ("No. of Students", len(students)),
+        ("Faculty Name", faculty_name_val),
+        ("Instructor Rank", faculty_rank_val or "Faculty"),
+        ("Program Head", program_head_val),
+        ("College Dean", dean_name_val),
+        ("Lecture/Laboratory", lec_lab_val),
     ]
     for r_i, (k_lbl, v_val) in enumerate(setup_meta_rows, start=1):
         ca = ws_setup.cell(row=r_i, column=1, value=k_lbl)
@@ -235,6 +321,7 @@ def generate_class_record_workbook(blueprint) -> bytes:
         cb.font = f_reg
         cb.border = b_grid
 
+    setup_hdr_row = len(setup_meta_rows) + 2
     setup_headers = [
         "Term",
         "Assessment",
@@ -242,21 +329,22 @@ def generate_class_record_workbook(blueprint) -> bytes:
         "Type of Assessment",
         "Assessment Code",
         "Label",
+        "Date",
         "Total Points",
         "CLOs and corresponding points",
         "Weight (%)",
     ] + [f"{co.co_id} Max Points" for co in outcomes]
 
     for c_i, h_lbl in enumerate(setup_headers, start=1):
-        c = ws_setup.cell(row=14, column=c_i, value=h_lbl)
-        c.fill = maroon_fill if c_i <= 9 else navy_fill
+        c = ws_setup.cell(row=setup_hdr_row, column=c_i, value=h_lbl)
+        c.fill = maroon_fill if c_i <= 10 else navy_fill
         c.font = f_white_sm
         c.alignment = al_center
         c.border = b_hdr
 
-    curr_setup_row = 15
-    first_clo_col_let = get_column_letter(10)
-    last_clo_col_let = get_column_letter(9 + max(1, len(outcomes)))
+    curr_setup_row = setup_hdr_row + 1
+    first_clo_col_let = get_column_letter(11)
+    last_clo_col_let = get_column_letter(10 + max(1, len(outcomes)))
     for cat in blueprint.categories:
         for it in cat.items:
             wt_for_setup = 0.0 if cat.assessment_type.upper() == "FA" else float(it.weight_pct)
@@ -269,10 +357,11 @@ def generate_class_record_workbook(blueprint) -> bytes:
             row_vals = [
                 cat.term,
                 cat.name,
-                cat.lec_lab or meta.lec_lab,
+                cat.lec_lab or lec_lab_val,
                 cat.assessment_type,
                 cat.assessment_code,
                 it.item_id,
+                getattr(it, "date", "") or "",
                 total_pts_formula,
                 _format_clo_points(it),
                 wt_for_setup,
@@ -283,10 +372,10 @@ def generate_class_record_workbook(blueprint) -> bytes:
 
             for c_i, val in enumerate(row_vals, start=1):
                 c = ws_setup.cell(row=curr_setup_row, column=c_i, value=val)
-                if c_i == 7:
+                if c_i == 8:
                     c.font = f_formula
                     c.fill = soft_blue_fill
-                elif c_i > 9 and val is not None and val > 0:
+                elif c_i > 10 and val is not None and val > 0:
                     c.font = f_bold
                     c.fill = gold_fill
                 else:
@@ -299,8 +388,11 @@ def generate_class_record_workbook(blueprint) -> bytes:
     clo_setup_headers = [
         "CLO#",
         "Course Outcome",
+        "PGO",
         "Graduate Outcomes",
-        "Performance Indicator",
+        "Performance Indicator (PI)",
+        "IGA",
+        "I-E-D",
         "Degree (from CO)",
         "Target (Number of Students Achieving CO, %)",
     ]
@@ -318,29 +410,35 @@ def generate_class_record_workbook(blueprint) -> bytes:
         vals = [
             co.co_id,
             co.description,
+            getattr(co, "program_outcomes", "") or "",
             co.graduate_outcome_desc,
             co.performance_indicator,
+            getattr(co, "iga_aligned", "") or "",
+            getattr(co, "ied_level", "") or getattr(co, "ied", "") or "",
             deg_dec,
             tgt_dec,
         ]
         for c_i, val in enumerate(vals, start=1):
             c = ws_setup.cell(row=r_co, column=c_i, value=val)
             c.font = f_bold if c_i == 1 else f_reg
-            c.alignment = al_center if c_i in (1, 5, 6) else al_left
+            c.alignment = al_center if c_i in (1, 3, 6, 7, 8, 9) else al_left
             c.border = b_grid
-            if c_i in (5, 6):
+            if c_i in (8, 9):
                 c.number_format = "0%"
         ws_setup.row_dimensions[r_co].height = 32
 
-    for c_let, w in [("A", 20), ("B", 42), ("C", 36), ("D", 36), ("E", 18), ("F", 24), ("G", 14), ("H", 26), ("I", 14)]:
+    for c_let, w in [
+        ("A", 20), ("B", 42), ("C", 22), ("D", 36), ("E", 36),
+        ("F", 24), ("G", 14), ("H", 14), ("I", 26), ("J", 14),
+    ]:
         ws_setup.column_dimensions[c_let].width = w
     for idx_co in range(len(outcomes)):
-        ws_setup.column_dimensions[get_column_letter(10 + idx_co)].width = 16
+        ws_setup.column_dimensions[get_column_letter(11 + idx_co)].width = 16
 
     # =========================================================================
     # SHEET 2: CONSOLIDATED CLASS RECORD, CLO GRADE, ASSESSMENT REPORT & CQI
     # =========================================================================
-    safe_sheet_title = re.sub(r"[\[\]\*\?\/\\:]", "_", f"{meta.course_code}_{meta.section}")[:31]
+    safe_sheet_title = re.sub(r"[\[\]\*\?\/\\:]", "_", f"{course_code_val or 'Course'}_{section_val or 'Section'}")[:31]
     ws = wb.create_sheet(title=safe_sheet_title)
     ws.views.sheetView[0].showGridLines = False
     ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
@@ -378,6 +476,10 @@ def generate_class_record_workbook(blueprint) -> bytes:
     cr_f_bold = Font(name="Arial Narrow", size=9, bold=True, color="000000")
     cr_f_pass = Font(name="Arial Narrow", size=9, bold=True, color="166534")
     cr_f_fail = Font(name="Arial Narrow", size=9, bold=True, color="991B1B")
+    inc_fill = PatternFill("solid", fgColor="FEF3C7")
+    drp_fill = PatternFill("solid", fgColor="E2E8F0")
+    cr_f_inc = Font(name="Arial Narrow", size=9, bold=True, color="92400E")
+    cr_f_drp = Font(name="Arial Narrow", size=9, bold=True, color="334155")
     cr_f_cqi_hdr = Font(name="Arial Narrow", size=10, bold=True, color="000000")
     cr_f_cqi_reg = Font(name="Arial Narrow", size=10, bold=False, color="000000")
     cr_f_rpt_univ = Font(name="Cinzel", size=13, bold=True, color="000000")
@@ -400,20 +502,20 @@ def generate_class_record_workbook(blueprint) -> bytes:
 
     # Left Metadata Header (Rows 7-17, Cols A-C)
     ws.merge_cells("A7:B8")
-    ws["A7"] = meta.course_code
+    ws["A7"] = course_code_val
     _style_cr_range(7, 1, 8, 2, fill=cr_hdr_fill, font=cr_f_reg, align=al_center)
 
     ws.merge_cells("C7:C8")
-    ws["C7"] = meta.course_title.upper()
+    ws["C7"] = course_title_val.upper()
     _style_cr_range(7, 3, 8, 3, fill=cr_hdr_fill, font=cr_f_reg, align=al_center)
 
     left_meta_rows = [
-        (9, "TIME", meta.schedule),
-        (10, "ROOM", meta.room),
-        (11, "SECTION", meta.section),
-        (12, None, None),
-        (15, "UNITS", meta.credit_units),
-        (16, "SEM/YEAR", meta.semester_ay.upper()),
+        (9, "TIME", schedule_val),
+        (10, "ROOM", room_val),
+        (11, "SECTION", section_val),
+        (12, "PROGRAM", program_name_val or program_code_val),
+        (15, "UNITS", credit_units_val),
+        (16, "SEM/YEAR", semester_ay_val.upper()),
     ]
     for r_i, lbl_a, val_c in left_meta_rows:
         ws.merge_cells(start_row=r_i, start_column=1, end_row=r_i, end_column=2)
@@ -442,9 +544,13 @@ def generate_class_record_workbook(blueprint) -> bytes:
         term_names.append("Major Assessment")
     term_grade_col_letters: Dict[str, str] = {}
 
-    # Track item columns for CLO Grade & CLO Final Grade calculations:
+    # Track item columns for CLO Grade & CLO Final Grade calculations, plus average/AFG columns:
     # item_col_info: list of dicts {col_let, term, assessment_type, assessment_code, cat_name, cat_weight, co_id}
     item_col_info: List[Dict] = []
+    score_col_indices: List[int] = []
+    cat_grade_col_indices: List[int] = []
+    term_grade_col_indices: List[int] = []
+    cat_grade_cols: List[Dict[str, Any]] = []
 
     for t_idx, t_name in enumerate(term_names):
         t_cats = [c for c in blueprint.categories if c.term.lower().startswith(t_name[:3].lower())]
@@ -503,12 +609,16 @@ def generate_class_record_workbook(blueprint) -> bytes:
                     c14.border = cr_border
                     c14.number_format = "0.##"
 
-                    # Rows 15-16 merged gray header band
+                    # Rows 15-16 merged gray header band (Assessment Date if provided)
                     ws.merge_cells(start_row=15, start_column=curr_col, end_row=16, end_column=curr_col)
+                    it_date_val = str(getattr(it, "date", "") or "").strip() or None
+                    if it_date_val is not None:
+                        ws.cell(row=15, column=curr_col, value=it_date_val)
                     _style_cr_range(15, curr_col, 16, curr_col, fill=cr_hdr_fill, font=cr_f_reg, align=al_center)
 
                     ws.column_dimensions[c_let].width = 6.5 if n_clos_for_it > 1 else 5.5
 
+                    score_col_indices.append(curr_col)
                     cat_clo_entries.append((curr_col, it, clo_id, clo_pts, total_it_pts))
                     item_col_info.append({
                         "col_let": c_let,
@@ -526,6 +636,14 @@ def generate_class_record_workbook(blueprint) -> bytes:
             # Category Grade Column (e.g., FORMATIVE ASSESSMENT 1 GRADE or SUMMATIVE ASSESSMENT 1 GRADE)
             grd_col = curr_col
             grd_let = get_column_letter(grd_col)
+            cat_grade_col_indices.append(grd_col)
+            cat_grade_cols.append({
+                "grd_let": grd_let,
+                "term": t_name,
+                "assessment_type": cat.assessment_type.upper(),
+                "lec_lab": cat.lec_lab or lec_lab_val,
+                "weight_pct": float(cat.weight_pct or 0.0),
+            })
 
             # Merge Row 9 across category items + grade col for Assessment Code (FA1, SA1, SA2)
             ws.merge_cells(start_row=9, start_column=cat_start_col, end_row=9, end_column=grd_col)
@@ -536,7 +654,17 @@ def generate_class_record_workbook(blueprint) -> bytes:
             ws.cell(row=10, column=grd_col, value=f"{cat.name.upper()} GRADE")
             _style_cr_range(10, grd_col, 11, grd_col, fill=cr_hdr_fill, font=cr_f_reg, align=al_center)
 
+            if cat.assessment_type.upper() == "FA" or not cat_item_letters:
+                c12_grd = ws.cell(row=12, column=grd_col, value=0)
+            else:
+                c12_grd = ws.cell(
+                    row=12,
+                    column=grd_col,
+                    value=f"=SUM({cat_item_letters[0]}12:{cat_item_letters[-1]}12)",
+                )
             _style_cr_range(12, grd_col, 12, grd_col, fill=cr_hdr_fill, font=cr_f_reg, align=al_center)
+            c12_grd.number_format = "0.##"
+
             ws.merge_cells(start_row=13, start_column=grd_col, end_row=14, end_column=grd_col)
             _style_cr_range(13, grd_col, 14, grd_col, fill=cr_hdr_fill, font=cr_f_reg, align=al_center)
             ws.merge_cells(start_row=15, start_column=grd_col, end_row=16, end_column=grd_col)
@@ -563,10 +691,17 @@ def generate_class_record_workbook(blueprint) -> bytes:
                         sc_cell.number_format = "0.##"
 
                 # Category Grade formula: sum of (weight * (score / total)) / (sum of weights) * 50 + 50
-                weighted_cat_terms = [f"({cl}{r_num}/${cl}$14)*${cl}$12" for cl in cat_item_letters]
-                cat_num = "+".join(weighted_cat_terms)
-                cat_den = f"SUM(${cat_item_letters[0]}$12:${cat_item_letters[-1]}$12)" if len(cat_item_letters) > 1 else f"${cat_item_letters[0]}$12"
-                base50_formula = f"=((({cat_num})/({cat_den}))*50)+50"
+                if cat_item_letters:
+                    weighted_cat_terms = [f"({cl}{r_num}/${cl}$14)*${cl}$12" for cl in cat_item_letters]
+                    cat_num = "+".join(weighted_cat_terms)
+                    cat_den = (
+                        f"SUM(${cat_item_letters[0]}$12:${cat_item_letters[-1]}$12)"
+                        if len(cat_item_letters) > 1
+                        else f"SUM(${cat_item_letters[0]}$12:${cat_item_letters[0]}$12)"
+                    )
+                    base50_formula = f"=IF({cat_den}>0,((({cat_num})/({cat_den}))*50)+50,50)"
+                else:
+                    base50_formula = "=50"
 
                 cg = ws.cell(row=r_num, column=grd_col, value=base50_formula)
                 cg.fill = cr_no_fill
@@ -581,6 +716,7 @@ def generate_class_record_workbook(blueprint) -> bytes:
         t_grd_col = curr_col
         t_grd_let = get_column_letter(t_grd_col)
         term_grade_col_letters[t_name] = t_grd_let
+        term_grade_col_indices.append(t_grd_col)
 
         # Merge Row 7 Term Header (MIDTERM / FINALS) across term_start_col .. t_grd_col
         ws.merge_cells(start_row=7, start_column=term_start_col, end_row=7, end_column=t_grd_col)
@@ -588,7 +724,7 @@ def generate_class_record_workbook(blueprint) -> bytes:
         _style_cr_range(7, term_start_col, 7, t_grd_col, fill=cr_hdr_fill, font=cr_f_reg, align=al_center)
 
         ws.merge_cells(start_row=8, start_column=term_start_col, end_row=8, end_column=t_grd_col - 1)
-        ws.cell(row=8, column=term_start_col, value=(meta.lec_lab or "LECTURE").upper())
+        ws.cell(row=8, column=term_start_col, value=(lec_lab_val or "LECTURE").upper())
         _style_cr_range(8, term_start_col, 8, t_grd_col - 1, fill=cr_hdr_fill, font=cr_f_reg, align=al_center)
 
         term_grade_lbl = "FINAL GRADE" if t_name.strip().lower() in ("finals", "final") else f"{t_name.upper()} GRADE"
@@ -608,12 +744,12 @@ def generate_class_record_workbook(blueprint) -> bytes:
 
         for s_idx in range(num_students):
             r_num = 18 + s_idx
-            # Exact USeP Term Grade formula:
-            # [((Q1 score/Q1 total)*W1) + ((Q2 score/Q2 total)*W2) + ((Exam/Exam total)*W3)] * 50 + 50
+            # Exact USeP Term Grade formula guarded against zero weights
             sa_terms = [f"({cl}{r_num}/${cl}$14)*${cl}$12" for cl in term_sa_col_letters]
             sa_wts = [f"${cl}$12" for cl in term_sa_col_letters]
             if sa_terms:
-                t_formula = f"=((({'+'.join(sa_terms)})/({'+'.join(sa_wts)}))*50)+50"
+                sa_den = f"SUM({','.join(sa_wts)})"
+                t_formula = f"=IF({sa_den}>0,((({'+'.join(sa_terms)})/({sa_den}))*50)+50,50)"
             else:
                 t_formula = "=50"
             cmg = ws.cell(row=r_num, column=t_grd_col, value=t_formula)
@@ -678,6 +814,7 @@ def generate_class_record_workbook(blueprint) -> bytes:
 
     # Map (sa_code, co_id) -> col_letter of that SA CLO Grade column
     sa_clo_grade_cols: Dict[Tuple[str, str], str] = {}
+    sa_clo_col_indices: List[int] = []
 
     for sa_code in sa_codes_ordered:
         sa_start_col = curr_col
@@ -693,18 +830,20 @@ def generate_class_record_workbook(blueprint) -> bytes:
 
             col_let = get_column_letter(curr_col)
             sa_clo_grade_cols[(sa_code, co.co_id)] = col_let
+            sa_clo_col_indices.append(curr_col)
 
             ws.merge_cells(start_row=15, start_column=curr_col, end_row=16, end_column=curr_col)
             ws.cell(row=15, column=curr_col, value=co.co_id)
             _style_cr_range(15, curr_col, 16, curr_col, fill=cr_hdr_fill, font=cr_f_reg, align=al_center)
             ws.column_dimensions[col_let].width = 11.5
 
-            # Student formula: =SUM(H18*$H$12/$H$14, ...)/SUM($H$12, ...)*50+50
+            # Student formula: =IF(SUM($H$12,...)>0, SUM(H18*$H$12/$H$14,...)/SUM($H$12,...)*50+50, 50)
             for s_idx in range(num_students):
                 r_num = 18 + s_idx
                 num_parts = [f"{inf['col_let']}{r_num}*${inf['col_let']}$12/${inf['col_let']}$14" for inf in matching_items]
                 den_parts = [f"${inf['col_let']}$12" for inf in matching_items]
-                f_str = f"=SUM({','.join(num_parts)})/SUM({','.join(den_parts)})*50+50"
+                den_expr = f"SUM({','.join(den_parts)})"
+                f_str = f"=IF({den_expr}>0,SUM({','.join(num_parts)})/{den_expr}*50+50,50)"
                 c_val = ws.cell(row=r_num, column=curr_col, value=f_str)
                 c_val.font = cr_f_reg
                 c_val.alignment = al_center
@@ -725,6 +864,7 @@ def generate_class_record_workbook(blueprint) -> bytes:
     # 1B. Consolidated CLO FINAL GRADE Columns (CLO1, CLO2, ...)
     clo_final_start_col = curr_col
     clo_final_col_letters: Dict[str, str] = {}
+    clo_final_col_indices: List[int] = []
 
     for co in outcomes:
         matching_all_sa = [
@@ -736,6 +876,7 @@ def generate_class_record_workbook(blueprint) -> bytes:
 
         col_let = get_column_letter(curr_col)
         clo_final_col_letters[co.co_id] = col_let
+        clo_final_col_indices.append(curr_col)
 
         ws.merge_cells(start_row=15, start_column=curr_col, end_row=16, end_column=curr_col)
         ws.cell(row=15, column=curr_col, value=co.co_id)
@@ -747,7 +888,8 @@ def generate_class_record_workbook(blueprint) -> bytes:
             if matching_all_sa:
                 num_parts = [f"{inf['col_let']}{r_num}*${inf['col_let']}$12/${inf['col_let']}$14" for inf in matching_all_sa]
                 den_parts = [f"${inf['col_let']}$12" for inf in matching_all_sa]
-                f_str = f"=(SUM({','.join(num_parts)})/SUM({','.join(den_parts)}))*50+50"
+                den_expr = f"SUM({','.join(den_parts)})"
+                f_str = f"=IF({den_expr}>0,(SUM({','.join(num_parts)})/{den_expr})*50+50,50)"
             else:
                 f_str = "=50"
             c_val = ws.cell(row=r_num, column=curr_col, value=f_str)
@@ -768,14 +910,14 @@ def generate_class_record_workbook(blueprint) -> bytes:
     _style_cr_range(17, 4, 17, last_main_tbl_col, fill=cr_no_fill, font=cr_f_reg, align=al_center)
 
     # Top Institutional Header Rows 1-6 (Merged across A1:<remarks_col>6)
-    addr_line = (meta.address or "").strip()
+    addr_line = address_val
     if not addr_line or "obrero, davao city 8000" in addr_line.lower():
         addr_line = "Obrero, Davao City 8000"
 
     top_hdr_specs = [
         (1, "REPUBLIC OF THE PHILIPPINES", cr_f_r1, 13.8),
-        (2, meta.university or "University of Southeastern Philippines", cr_f_r2, 15.0),
-        (3, (meta.college or "COLLEGE OF ENGINEERING").upper(), cr_f_r34, 13.8),
+        (2, university_val, cr_f_r2, 15.0),
+        (3, (college_val or "COLLEGE OF ENGINEERING").upper(), cr_f_r34, 13.8),
         (4, addr_line, cr_f_r34, 13.8),
         (5, None, cr_f_reg, 13.8),
         (6, "CLASS RECORD", cr_f_r6, 13.8),
@@ -831,9 +973,18 @@ def generate_class_record_workbook(blueprint) -> bytes:
     ws.column_dimensions[lk_grd_let].width = 7.5
 
     # Now fill Student Identity, AFG, GRADES (VLOOKUP), and REMARKS (Rows 18 .. 17+num_students)
-    mg_let = term_grade_col_letters.get("Midterm", "O")
-    fg_let = term_grade_col_letters.get("Finals", "AA")
+    mg_let = term_grade_col_letters.get("Midterm")
+    fg_let = term_grade_col_letters.get("Finals")
     last_student_row = 17 + num_students
+
+    mid_w = float(meta.midterm_weight if meta.midterm_weight is not None else 50.0)
+    fin_w = float(meta.finals_weight if meta.finals_weight is not None else 50.0)
+    sum_maj_cat_w = sum(float(c.weight_pct or 0) for c in blueprint.categories if c.term == "Major Assessment" or str(c.term).lower().startswith("maj"))
+    prj_w = sum_maj_cat_w if sum_maj_cat_w > 0 else float(meta.project_weight if meta.project_weight is not None else 20.0)
+    prj_let = term_grade_col_letters.get("Major Assessment")
+    grading_type = str(meta.grading_system_type or "two_term").lower()
+    lec_w = float(getattr(meta, "lecture_weight", 75.0) if getattr(meta, "lecture_weight", None) is not None else 75.0)
+    lab_w = float(getattr(meta, "lab_weight", 25.0) if getattr(meta, "lab_weight", None) is not None else 25.0)
 
     for s_idx in range(num_students):
         r_num = 18 + s_idx
@@ -841,8 +992,8 @@ def generate_class_record_workbook(blueprint) -> bytes:
         st_obj = students[s_idx] if s_idx < len(students) else None
 
         c_no = ws.cell(row=r_num, column=1, value=s_idx + 1)
-        c_id = ws.cell(row=r_num, column=2, value=st_obj.student_id if st_obj else f"2026-{1001 + s_idx}")
-        c_nm = ws.cell(row=r_num, column=3, value=st_obj.full_name if st_obj else f"Student #{s_idx + 1}")
+        c_id = ws.cell(row=r_num, column=2, value=(st_obj.student_id or "") if st_obj else "")
+        c_nm = ws.cell(row=r_num, column=3, value=(st_obj.full_name or "") if st_obj else "")
         c_no.alignment = al_center
         c_id.alignment = al_center
         c_nm.alignment = al_left
@@ -850,22 +1001,75 @@ def generate_class_record_workbook(blueprint) -> bytes:
             ws.cell(row=r_num, column=ci).font = cr_f_reg
             ws.cell(row=r_num, column=ci).border = cr_border
 
-        # AFG = (MG * mid_w% + FG * fin_w% [+ PG * prj_w%])
-        mid_w = float(meta.midterm_weight if meta.midterm_weight is not None else 50.0)
-        fin_w = float(meta.finals_weight if meta.finals_weight is not None else 50.0)
-        sum_maj_cat_w = sum(float(c.weight_pct or 0) for c in blueprint.categories if c.term == "Major Assessment" or str(c.term).lower().startswith("maj"))
-        prj_w = sum_maj_cat_w if sum_maj_cat_w > 0 else float(meta.project_weight if meta.project_weight is not None else 20.0)
-        prj_let = term_grade_col_letters.get("Major Assessment")
-        grading_type = str(meta.grading_system_type or "two_term").lower()
-
-        if prj_let and (grading_type == "term_project" or getattr(meta, "project_weight", None)):
+        # AFG formula respecting grading_system_type (two_term, term_project, lecture_lab, lecture_major)
+        if grading_type == "lecture_lab":
+            lec_cats = [
+                c for c in cat_grade_cols
+                if c["assessment_type"] == "SA" and c["lec_lab"].lower() != "laboratory" and c["term"] != "Major Assessment"
+            ]
+            lab_cats = [
+                c for c in cat_grade_cols
+                if c["assessment_type"] == "SA" and c["lec_lab"].lower() == "laboratory" and c["term"] != "Major Assessment"
+            ]
+            maj_cats = [c for c in cat_grade_cols if c["term"] == "Major Assessment"]
+            lec_den = sum((c["weight_pct"] or 1.0) for c in lec_cats)
+            lab_den = sum((c["weight_pct"] or 1.0) for c in lab_cats)
+            fallback_term = (
+                f"(({mg_let}{r_num}+{fg_let}{r_num})*0.5)"
+                if (mg_let and fg_let)
+                else (f"{mg_let or fg_let}{r_num}" if (mg_let or fg_let) else "50")
+            )
+            lec_expr = (
+                "(" + "+".join(f"({c['grd_let']}{r_num}*{(c['weight_pct'] or 1.0)/lec_den:.6f})" for c in lec_cats) + ")"
+                if lec_cats and lec_den > 0
+                else fallback_term
+            )
+            lab_expr = (
+                "(" + "+".join(f"({c['grd_let']}{r_num}*{(c['weight_pct'] or 1.0)/lab_den:.6f})" for c in lab_cats) + ")"
+                if lab_cats and lab_den > 0
+                else fallback_term
+            )
+            maj_wt_sum = sum(c["weight_pct"] for c in maj_cats)
+            tot_w = (lec_w + lab_w + maj_wt_sum) or 100.0
+            if prj_let and maj_wt_sum > 0:
+                afg_formula = f"=(({lec_expr}*{lec_w/tot_w:.4f})+({lab_expr}*{lab_w/tot_w:.4f})+({prj_let}{r_num}*{maj_wt_sum/tot_w:.4f}))"
+            else:
+                afg_formula = f"=(({lec_expr}*{lec_w/tot_w:.4f})+({lab_expr}*{lab_w/tot_w:.4f}))"
+        elif grading_type == "lecture_major":
+            lec_cats = [c for c in cat_grade_cols if c["assessment_type"] == "SA" and c["term"] != "Major Assessment"]
+            maj_cats = [c for c in cat_grade_cols if c["term"] == "Major Assessment"]
+            lec_den = sum((c["weight_pct"] or 1.0) for c in lec_cats)
+            fallback_term = (
+                f"(({mg_let}{r_num}+{fg_let}{r_num})*0.5)"
+                if (mg_let and fg_let)
+                else (f"{mg_let or fg_let}{r_num}" if (mg_let or fg_let) else "50")
+            )
+            lec_expr = (
+                "(" + "+".join(f"({c['grd_let']}{r_num}*{(c['weight_pct'] or 1.0)/lec_den:.6f})" for c in lec_cats) + ")"
+                if lec_cats and lec_den > 0
+                else fallback_term
+            )
+            eff_prj_w = sum(c["weight_pct"] for c in maj_cats) if maj_cats else float(meta.project_weight or 0.0)
+            if prj_let and eff_prj_w > 0:
+                tot_w = (lec_w + eff_prj_w) or 100.0
+                afg_formula = f"=(({lec_expr}*{lec_w/tot_w:.4f})+({prj_let}{r_num}*{eff_prj_w/tot_w:.4f}))"
+            else:
+                afg_formula = f"={lec_expr}"
+        elif prj_let and (grading_type == "term_project" or getattr(meta, "project_weight", None)) and mg_let and fg_let:
             tot_w = (mid_w + fin_w + prj_w) or 100.0
             afg_formula = f"=(({mg_let}{r_num}*{mid_w/tot_w:.4f})+({fg_let}{r_num}*{fin_w/tot_w:.4f})+({prj_let}{r_num}*{prj_w/tot_w:.4f}))"
-        elif abs(mid_w - 50.0) < 0.1 and abs(fin_w - 50.0) < 0.1:
-            afg_formula = f"=({mg_let}{r_num}+{fg_let}{r_num})*0.5"
+        elif mg_let and fg_let:
+            if abs(mid_w - 50.0) < 0.1 and abs(fin_w - 50.0) < 0.1:
+                afg_formula = f"=({mg_let}{r_num}+{fg_let}{r_num})*0.5"
+            else:
+                tot_w = (mid_w + fin_w) or 100.0
+                afg_formula = f"=(({mg_let}{r_num}*{mid_w/tot_w:.4f})+({fg_let}{r_num}*{fin_w/tot_w:.4f}))"
+        elif mg_let or fg_let or prj_let:
+            only_let = mg_let or fg_let or prj_let
+            afg_formula = f"={only_let}{r_num}"
         else:
-            tot_w = (mid_w + fin_w) or 100.0
-            afg_formula = f"=(({mg_let}{r_num}*{mid_w/tot_w:.4f})+({fg_let}{r_num}*{fin_w/tot_w:.4f}))"
+            afg_formula = "=50"
+
         c_afg = ws.cell(row=r_num, column=afg_col, value=afg_formula)
         c_afg.font = cr_f_bold
         c_afg.alignment = al_center
@@ -882,26 +1086,50 @@ def generate_class_record_workbook(blueprint) -> bytes:
         c_afg_rnd.border = cr_border
         c_afg_rnd.number_format = "0"
 
-        # GRADES = VLOOKUP(AFG_Rounded, $AK$7:$AL$17, 2, TRUE)
-        c_fin = ws.cell(
-            row=r_num,
-            column=fin_col,
-            value=f"=VLOOKUP({afg_rnd_let}{r_num},${lk_min_let}$7:${lk_grd_let}$17,2,TRUE)",
+        special_status = (
+            normalize_student_special_status({
+                "grade_status": getattr(st_obj, "grade_status", "") or "",
+                "remarks": getattr(st_obj, "remarks", "") or "",
+            })
+            if st_obj
+            else ""
         )
-        c_fin.font = cr_f_bold
-        c_fin.alignment = al_center
-        c_fin.border = cr_border
-        c_fin.number_format = "0.00"
+        if special_status in ("INC", "DRP"):
+            c_fin = ws.cell(row=r_num, column=fin_col, value=special_status)
+            c_fin.font = cr_f_bold
+            c_fin.alignment = al_center
+            c_fin.border = cr_border
+            c_fin.number_format = "@"
 
-        # REMARKS = IF(OR(AC18>3, AC18="UW"), "FAILED", "PASSED")
-        c_rem = ws.cell(
-            row=r_num,
-            column=rem_col,
-            value=f'=IF(OR({fin_let}{r_num}>3,{fin_let}{r_num}="UW"),"FAILED","PASSED")',
-        )
-        c_rem.font = cr_f_reg
-        c_rem.alignment = al_center
-        c_rem.border = cr_border
+            c_rem = ws.cell(
+                row=r_num,
+                column=rem_col,
+                value=f'=IF({fin_let}{r_num}="INC","INCOMPLETE",IF({fin_let}{r_num}="DRP","DROPPED",IF(OR({fin_let}{r_num}>3,{fin_let}{r_num}="UW"),"FAILED","PASSED")))',
+            )
+            c_rem.font = cr_f_reg
+            c_rem.alignment = al_center
+            c_rem.border = cr_border
+        else:
+            # GRADES = VLOOKUP(AFG_Rounded, $AK$7:$AL$17, 2, TRUE)
+            c_fin = ws.cell(
+                row=r_num,
+                column=fin_col,
+                value=f"=VLOOKUP({afg_rnd_let}{r_num},${lk_min_let}$7:${lk_grd_let}$17,2,TRUE)",
+            )
+            c_fin.font = cr_f_bold
+            c_fin.alignment = al_center
+            c_fin.border = cr_border
+            c_fin.number_format = "0.00"
+
+            # REMARKS = IF(OR(AC18>3, AC18="UW"), "FAILED", "PASSED")
+            c_rem = ws.cell(
+                row=r_num,
+                column=rem_col,
+                value=f'=IF(OR({fin_let}{r_num}>3,{fin_let}{r_num}="UW"),"FAILED","PASSED")',
+            )
+            c_rem.font = cr_f_reg
+            c_rem.alignment = al_center
+            c_rem.border = cr_border
 
     ws.conditional_formatting.add(
         f"{rem_let}18:{rem_let}{last_student_row}",
@@ -911,10 +1139,52 @@ def generate_class_record_workbook(blueprint) -> bytes:
         f"{rem_let}18:{rem_let}{last_student_row}",
         CellIsRule(operator="equal", formula=['"FAILED"'], fill=fail_fill, font=cr_f_fail),
     )
+    ws.conditional_formatting.add(
+        f"{rem_let}18:{rem_let}{last_student_row}",
+        CellIsRule(operator="equal", formula=['"INCOMPLETE"'], fill=inc_fill, font=cr_f_inc),
+    )
+    ws.conditional_formatting.add(
+        f"{rem_let}18:{rem_let}{last_student_row}",
+        CellIsRule(operator="equal", formula=['"DROPPED"'], fill=drp_fill, font=cr_f_drp),
+    )
 
-    ws.cell(row=last_student_row + 1, column=3, value="---nothing follows---")
-    _style_cr_range(last_student_row + 1, 1, last_student_row + 1, last_main_tbl_col, fill=cr_no_fill, font=cr_f_reg, align=al_center)
-    ws.row_dimensions[last_student_row + 1].height = 13.2
+    # Class Average Row immediately below students
+    avg_row = last_student_row + 1
+    _style_cr_range(avg_row, 1, avg_row, last_main_tbl_col, fill=cr_hdr_fill, font=cr_f_bold, align=al_center, border=cr_border)
+    c_avg_lbl = ws.cell(row=avg_row, column=3, value="CLASS AVERAGE")
+    c_avg_lbl.font = cr_f_bold
+    c_avg_lbl.fill = cr_hdr_fill
+    c_avg_lbl.alignment = al_left
+    c_avg_lbl.border = cr_border
+
+    avg_target_cols = (
+        score_col_indices
+        + cat_grade_col_indices
+        + term_grade_col_indices
+        + [afg_col]
+        + sa_clo_col_indices
+        + clo_final_col_indices
+    )
+    for ci in avg_target_cols:
+        col_l = get_column_letter(ci)
+        c_av = ws.cell(row=avg_row, column=ci, value=f'=IFERROR(AVERAGE({col_l}18:{col_l}{last_student_row}),"")')
+        c_av.font = cr_f_bold
+        c_av.fill = cr_hdr_fill
+        c_av.alignment = al_center
+        c_av.border = cr_border
+        c_av.number_format = "0.00"
+    c_av_rnd = ws.cell(row=avg_row, column=afg_rnd_col, value=f'=IFERROR(AVERAGE({afg_rnd_let}18:{afg_rnd_let}{last_student_row}),"")')
+    c_av_rnd.font = cr_f_bold
+    c_av_rnd.fill = cr_hdr_fill
+    c_av_rnd.alignment = al_center
+    c_av_rnd.border = cr_border
+    c_av_rnd.number_format = "0"
+    ws.row_dimensions[avg_row].height = 13.8
+
+    nf_row = avg_row + 1
+    ws.cell(row=nf_row, column=3, value="---nothing follows---")
+    _style_cr_range(nf_row, 1, nf_row, last_main_tbl_col, fill=cr_no_fill, font=cr_f_reg, align=al_center)
+    ws.row_dimensions[nf_row].height = 13.2
 
     # =========================================================================
     # PORTION 2: SIDE PANEL — COURSE LEARNING OUTCOME ASSESSMENT REPORT
@@ -955,17 +1225,19 @@ def generate_class_record_workbook(blueprint) -> bytes:
 
     end_clo_rpt_col = max(rpt_col + len(outcomes), rpt_col + 1)
     ws.merge_cells(start_row=8, start_column=rpt_col, end_row=8, end_column=end_clo_rpt_col)
-    c_rpt_u = ws.cell(row=8, column=rpt_col, value=meta.university)
+    c_rpt_u = ws.cell(row=8, column=rpt_col, value=university_val)
     c_rpt_u.font = cr_f_rpt_univ
     c_rpt_u.alignment = al_center
 
     ws.cell(row=9, column=rpt_col, value="COURSE LEARNING OUTCOME ASSESSMENT REPORT").font = cr_f_rpt_bold
+    dean_display_val = dean_name_val or "Engr. Joie D. Cataytay, Ph.D."
     rpt_meta = [
-        (11, "Name of Faculty:", meta.faculty_name),
-        (13, "Course Title, Description and Units:", f"{meta.course_code} - {meta.course_title.upper()} ({meta.credit_units})"),
-        (14, "Semester and Academic Year:", meta.semester_ay),
-        (15, "Program:", meta.program_code),
-        (16, "Academic Unit:", meta.academic_unit),
+        (11, "Name of Faculty:", faculty_name_val),
+        (12, "College Dean:", dean_display_val),
+        (13, "Course Title, Description and Units:", f"{course_code_val} - {course_title_val.upper()} ({credit_units_val})"),
+        (14, "Semester and Academic Year:", semester_ay_val),
+        (15, "Program:", program_name_val or program_code_val),
+        (16, "Academic Unit:", academic_unit_val),
     ]
     for r_m, k_m, v_m in rpt_meta:
         ws.cell(row=r_m, column=rpt_col, value=k_m).font = cr_f_rpt_bold
@@ -1092,7 +1364,7 @@ def generate_class_record_workbook(blueprint) -> bytes:
         if pairs:
             total_w = sum(w for _, w in pairs)
             sum_terms = ",".join([f"{cref}*{w:.2f}" for cref, w in pairs])
-            ov_formula = f"=SUM({sum_terms})/{total_w:.2f}"
+            ov_formula = f"=SUM({sum_terms})/{total_w:.2f}" if total_w > 0 else "=0"
         else:
             ov_formula = "=0"
         c_ov = ws.cell(row=eval_row, column=target_col_idx, value=ov_formula)
@@ -1104,7 +1376,7 @@ def generate_class_record_workbook(blueprint) -> bytes:
 
     note_row = eval_row + 1
     ws.merge_cells(start_row=note_row, start_column=rpt_col, end_row=note_row + 2, end_column=end_clo_rpt_col)
-    c_note = ws.cell(
+    ws.cell(
         row=note_row,
         column=rpt_col,
         value=(
@@ -1115,14 +1387,40 @@ def generate_class_record_workbook(blueprint) -> bytes:
     )
     _style_cr_range(note_row, rpt_col, note_row + 2, end_clo_rpt_col, fill=cr_no_fill, font=cr_f_rpt_note, align=al_left)
 
+    actions_parts: List[str] = []
+    clo_rep_data = doc_dict.get("clo_report_data") if isinstance(doc_dict.get("clo_report_data"), dict) else {}
+    clo_rows = clo_rep_data.get("rows") if isinstance(clo_rep_data.get("rows"), list) else []
+    for r_entry in clo_rows:
+        if not isinstance(r_entry, dict):
+            continue
+        act_txt = str(r_entry.get("actions_needed") or r_entry.get("action_taken") or "").strip()
+        if act_txt:
+            cid = str(r_entry.get("co_id") or r_entry.get("clo_id") or "").strip()
+            actions_parts.append(f"{cid}: {act_txt}" if cid else act_txt)
+    if not actions_parts:
+        act_by_clo = clo_rep_data.get("actions_needed_by_clo") if isinstance(clo_rep_data.get("actions_needed_by_clo"), dict) else {}
+        for cid, act_txt in act_by_clo.items():
+            s_act = str(act_txt or "").strip()
+            if s_act:
+                actions_parts.append(f"{cid}: {s_act}")
+    if not actions_parts:
+        cqi_ap = str(getattr(blueprint.cqi_plan, "action_plan", "") or "").strip()
+        if cqi_ap:
+            actions_parts.append(cqi_ap)
+    actions_needed_text = "\n".join(actions_parts).strip()
+
     sig_rpt_row = note_row + 3
     ws.cell(row=sig_rpt_row, column=rpt_col, value="Prepared by:").font = cr_f_rpt_reg
     ws.cell(row=sig_rpt_row, column=rpt_col + 1, value="Reviewed and Noted by:").font = cr_f_rpt_reg
-    ws.cell(row=sig_rpt_row + 2, column=rpt_col, value=meta.faculty_name.upper()).font = cr_f_rpt_bold
-    ws.cell(row=sig_rpt_row + 2, column=rpt_col + 1, value=meta.program_head.upper()).font = cr_f_rpt_bold
-    ws.cell(row=sig_rpt_row + 3, column=rpt_col, value="Faculty").font = cr_f_rpt_reg
+    ws.cell(row=sig_rpt_row + 2, column=rpt_col, value=faculty_name_val.upper()).font = cr_f_rpt_bold
+    ws.cell(row=sig_rpt_row + 2, column=rpt_col + 1, value=program_head_val.upper()).font = cr_f_rpt_bold
+    ws.cell(row=sig_rpt_row + 3, column=rpt_col, value=f"Faculty ({faculty_rank_val})" if faculty_rank_val else "Faculty").font = cr_f_rpt_reg
     ws.cell(row=sig_rpt_row + 3, column=rpt_col + 1, value="Program Head").font = cr_f_rpt_reg
-    ws.cell(row=sig_rpt_row + 4, column=rpt_col, value="Actions Needed:").font = cr_f_rpt_reg
+    ws.cell(
+        row=sig_rpt_row + 4,
+        column=rpt_col,
+        value=f"Actions Needed:\n{actions_needed_text}" if actions_needed_text else "Actions Needed:",
+    ).font = cr_f_rpt_reg
     ws.cell(row=sig_rpt_row + 4, column=rpt_col + 1, value="Actions Needed:").font = cr_f_rpt_reg
     ws.merge_cells(start_row=sig_rpt_row + 4, start_column=rpt_col, end_row=sig_rpt_row + 5, end_column=rpt_col)
     if end_clo_rpt_col > rpt_col + 1:
@@ -1132,34 +1430,38 @@ def generate_class_record_workbook(blueprint) -> bytes:
     al_top_left = Alignment(horizontal="left", vertical="top", wrap_text=True)
     _style_cr_range(sig_rpt_row + 4, rpt_col, sig_rpt_row + 5, rpt_col, fill=cr_no_fill, font=cr_f_rpt_reg, align=al_top_left)
     _style_cr_range(sig_rpt_row + 4, rpt_col + 1, sig_rpt_row + 5, end_clo_rpt_col, fill=cr_no_fill, font=cr_f_rpt_reg, align=al_top_left)
+    side_panel_end_row = sig_rpt_row + 5
 
     # =========================================================================
     # PORTION 3: BELOW STUDENT ROSTER — SIGNATORIES, SUMMARY & CO ASSESSMENT TOOL
     # (Matching Rows 51..72 in samples/class record.xlsx)
     # =========================================================================
-    sub_row = last_student_row + 3
+    max_sig_col = 28 if rem_col >= 28 else 20
+    sub_row = (nf_row + 2) if rpt_col > max_sig_col else max(nf_row + 2, side_panel_end_row + 2)
+    ws.merge_cells(start_row=sub_row, start_column=1, end_row=sub_row, end_column=2)
     ws.cell(row=sub_row, column=1, value="SUBMITTED BY:").font = cr_f_reg
 
-    c_fac = ws.cell(row=sub_row, column=3, value=meta.faculty_name.upper())
+    c_fac = ws.cell(row=sub_row, column=3, value=faculty_name_val.upper())
     c_fac.font = cr_f_reg
     c_fac.alignment = al_center
     c_fac.border = cr_bottom_b
 
     ws.merge_cells(start_row=sub_row, start_column=6, end_row=sub_row, end_column=8)
     c_fdt = ws.cell(row=sub_row, column=6, value="=TODAY()")
-    c_fdt.number_format = "m/dd/yyyy"
+    c_fdt.number_format = "mm-dd-yy"
     _style_cr_range(sub_row, 6, sub_row, 8, fill=cr_no_fill, font=cr_f_reg, align=al_center, border=cr_bottom_b)
 
     ws.merge_cells(start_row=sub_row, start_column=12, end_row=sub_row, end_column=15)
-    c_ph = ws.cell(row=sub_row, column=12, value=meta.program_head.upper())
+    ws.cell(row=sub_row, column=12, value=program_head_val.upper())
     _style_cr_range(sub_row, 12, sub_row, 15, fill=cr_no_fill, font=cr_f_reg, align=al_center, border=cr_bottom_b)
 
     ws.merge_cells(start_row=sub_row, start_column=18, end_row=sub_row, end_column=20)
     c_pdt = ws.cell(row=sub_row, column=18, value="=TODAY()")
-    c_pdt.number_format = "m/dd/yyyy"
+    c_pdt.number_format = "mm-dd-yy"
     _style_cr_range(sub_row, 18, sub_row, 20, fill=cr_no_fill, font=cr_f_reg, align=al_center, border=cr_bottom_b)
 
-    c_fac_lbl = ws.cell(row=sub_row + 1, column=3, value="Faculty")
+    fac_role_lbl = f"Faculty ({faculty_rank_val})" if faculty_rank_val else "Faculty"
+    c_fac_lbl = ws.cell(row=sub_row + 1, column=3, value=fac_role_lbl)
     c_fac_lbl.font = cr_f_reg
     c_fac_lbl.alignment = al_center
 
@@ -1175,8 +1477,55 @@ def generate_class_record_workbook(blueprint) -> bytes:
     ws.cell(row=sub_row + 1, column=18, value="Date")
     _style_cr_range(sub_row + 1, 18, sub_row + 1, 20, fill=cr_no_fill, font=cr_f_reg, align=al_center, border=cr_top_b)
 
-    # Pass / Fail / Dropped / Incomplete Count Block
-    cnt_start_row = sub_row + 4
+    dean_val = (dean_name_val or "Engr. Joie D. Cataytay, Ph.D.").upper()
+    if rem_col >= 28:
+        ws.merge_cells(start_row=sub_row, start_column=22, end_row=sub_row, end_column=25)
+        ws.cell(row=sub_row, column=22, value=dean_val)
+        _style_cr_range(sub_row, 22, sub_row, 25, fill=cr_no_fill, font=cr_f_reg, align=al_center, border=cr_bottom_b)
+
+        ws.merge_cells(start_row=sub_row, start_column=26, end_row=sub_row, end_column=28)
+        c_ddt = ws.cell(row=sub_row, column=26, value="=TODAY()")
+        c_ddt.number_format = "mm-dd-yy"
+        _style_cr_range(sub_row, 26, sub_row, 28, fill=cr_no_fill, font=cr_f_reg, align=al_center, border=cr_bottom_b)
+
+        ws.merge_cells(start_row=sub_row + 1, start_column=22, end_row=sub_row + 1, end_column=25)
+        ws.cell(row=sub_row + 1, column=22, value="College Dean (Approved By)")
+        _style_cr_range(sub_row + 1, 22, sub_row + 1, 25, fill=cr_no_fill, font=cr_f_reg, align=al_center, border=cr_top_b)
+
+        ws.merge_cells(start_row=sub_row + 1, start_column=26, end_row=sub_row + 1, end_column=28)
+        ws.cell(row=sub_row + 1, column=26, value="Date")
+        _style_cr_range(sub_row + 1, 26, sub_row + 1, 28, fill=cr_no_fill, font=cr_f_reg, align=al_center, border=cr_top_b)
+    else:
+        dean_row = sub_row + 3
+        ws.merge_cells(start_row=dean_row, start_column=1, end_row=dean_row, end_column=2)
+        ws.cell(row=dean_row, column=1, value="APPROVED BY:").font = cr_f_reg
+
+        c_dn = ws.cell(row=dean_row, column=3, value=dean_val)
+        c_dn.font = cr_f_reg
+        c_dn.alignment = al_center
+        c_dn.border = cr_bottom_b
+
+        ws.merge_cells(start_row=dean_row, start_column=6, end_row=dean_row, end_column=8)
+        c_ddt = ws.cell(row=dean_row, column=6, value="=TODAY()")
+        c_ddt.number_format = "mm-dd-yy"
+        _style_cr_range(dean_row, 6, dean_row, 8, fill=cr_no_fill, font=cr_f_reg, align=al_center, border=cr_bottom_b)
+
+        c_dn_lbl = ws.cell(row=dean_row + 1, column=3, value="College Dean")
+        c_dn_lbl.font = cr_f_reg
+        c_dn_lbl.alignment = al_center
+
+        ws.merge_cells(start_row=dean_row + 1, start_column=6, end_row=dean_row + 1, end_column=8)
+        ws.cell(row=dean_row + 1, column=6, value="Date")
+        _style_cr_range(dean_row + 1, 6, dean_row + 1, 8, fill=cr_no_fill, font=cr_f_reg, align=al_center, border=cr_top_b)
+
+    # Bottom Summary Tables: Left (B:D Grade Outcome Summary) & Right (F:N Transmuted Grade Breakdown)
+    cnt_start_row = max(sub_row + 4 if rem_col >= 28 else sub_row + 6, 26)
+    tot_cnt_row = cnt_start_row + 4
+
+    ws.merge_cells(start_row=cnt_start_row - 1, start_column=2, end_row=cnt_start_row - 1, end_column=4)
+    ws.cell(row=cnt_start_row - 1, column=2, value="GRADE OUTCOME SUMMARY")
+    _style_cr_range(cnt_start_row - 1, 2, cnt_start_row - 1, 4, fill=cr_hdr_fill, font=cr_f_bold, align=al_center, border=cr_border)
+
     status_labels = ["Passed", "Failed", "Dropped", "Incomplete"]
     for idx_s, s_lbl in enumerate(status_labels):
         r_s = cnt_start_row + idx_s
@@ -1186,18 +1535,22 @@ def generate_class_record_workbook(blueprint) -> bytes:
             value=f"=COUNTIF(${rem_let}$18:${rem_let}${last_student_row},UPPER($C${r_s}))",
         )
         c_lbl = ws.cell(row=r_s, column=3, value=s_lbl)
+        c_pct = ws.cell(row=r_s, column=4, value=f"=IF($B${tot_cnt_row}>0,B{r_s}/$B${tot_cnt_row},0)")
         c_cnt.font = cr_f_bold
         c_cnt.alignment = al_center
         c_cnt.border = cr_border
         c_lbl.font = cr_f_reg
         c_lbl.alignment = al_left
         c_lbl.border = cr_border
+        c_pct.font = cr_f_reg
+        c_pct.alignment = al_center
+        c_pct.border = cr_border
+        c_pct.number_format = "0.0%"
 
-    tot_cnt_row = cnt_start_row + 4
     c_tot_cnt = ws.cell(
         row=tot_cnt_row,
         column=2,
-        value=f"=$B${cnt_start_row}+$B${cnt_start_row+1}+$B${cnt_start_row+2}+$B${cnt_start_row+3}",
+        value=f"=SUM($B${cnt_start_row}:$B${cnt_start_row+3})",
     )
     c_tot_cnt.font = cr_f_bold
     c_tot_cnt.alignment = al_center
@@ -1206,9 +1559,65 @@ def generate_class_record_workbook(blueprint) -> bytes:
     c_tot_lbl.font = cr_f_bold
     c_tot_lbl.alignment = al_left
     c_tot_lbl.border = cr_border
+    c_tot_pct = ws.cell(row=tot_cnt_row, column=4, value=f"=IF($B${tot_cnt_row}>0,1,0)")
+    c_tot_pct.font = cr_f_bold
+    c_tot_pct.alignment = al_center
+    c_tot_pct.border = cr_border
+    c_tot_pct.number_format = "0.0%"
+
+    # Right summary table (F:N): Transmuted Grade Breakdown
+    ws.merge_cells(start_row=cnt_start_row - 1, start_column=6, end_row=cnt_start_row - 1, end_column=14)
+    ws.cell(row=cnt_start_row - 1, column=6, value="TRANSMUTED GRADE BREAKDOWN")
+    _style_cr_range(cnt_start_row - 1, 6, cnt_start_row - 1, 14, fill=cr_hdr_fill, font=cr_f_bold, align=al_center, border=cr_border)
+
+    left_grades = [1.00, 1.25, 1.50, 1.75, 2.00, 2.25]
+    right_grades = [2.50, 2.75, 3.00, 5.00, "INC", "DRP"]
+    for idx_g in range(6):
+        rg = cnt_start_row + idx_g
+        lg_val = left_grades[idx_g]
+        c_lg = ws.cell(row=rg, column=6, value=lg_val)
+        c_lg.font = cr_f_reg
+        c_lg.alignment = al_center
+        c_lg.border = cr_border
+        c_lg.number_format = "0.00"
+
+        ws.merge_cells(start_row=rg, start_column=7, end_row=rg, end_column=8)
+        ws.cell(row=rg, column=7, value=f"=COUNTIF(${fin_let}$18:${fin_let}${last_student_row},$F${rg})")
+        _style_cr_range(rg, 7, rg, 8, fill=cr_no_fill, font=cr_f_bold, align=al_center, border=cr_border)
+
+        c_lp = ws.cell(row=rg, column=9, value=f"=IF($B${tot_cnt_row}>0,G{rg}/$B${tot_cnt_row},0)")
+        c_lp.font = cr_f_reg
+        c_lp.alignment = al_center
+        c_lp.border = cr_border
+        c_lp.number_format = "0.0%"
+
+        rg_val = right_grades[idx_g]
+        c_rg = ws.cell(row=rg, column=11, value=rg_val)
+        c_rg.font = cr_f_reg
+        c_rg.alignment = al_center
+        c_rg.border = cr_border
+        if isinstance(rg_val, float):
+            c_rg.number_format = "0.00"
+
+        ws.merge_cells(start_row=rg, start_column=12, end_row=rg, end_column=13)
+        if rg_val == 5.00:
+            r_cnt_formula = f'=COUNTIF(${fin_let}$18:${fin_let}${last_student_row},5)+COUNTIF(${fin_let}$18:${fin_let}${last_student_row},"UW")'
+        elif isinstance(rg_val, str):
+            r_cnt_formula = f'=COUNTIF(${fin_let}$18:${fin_let}${last_student_row},"{rg_val}")'
+        else:
+            r_cnt_formula = f"=COUNTIF(${fin_let}$18:${fin_let}${last_student_row},$K${rg})"
+        ws.cell(row=rg, column=12, value=r_cnt_formula)
+        _style_cr_range(rg, 12, rg, 13, fill=cr_no_fill, font=cr_f_bold, align=al_center, border=cr_border)
+
+        c_rp = ws.cell(row=rg, column=14, value=f"=IF($B${tot_cnt_row}>0,L{rg}/$B${tot_cnt_row},0)")
+        c_rp.font = cr_f_reg
+        c_rp.alignment = al_center
+        c_rp.border = cr_border
+        c_rp.number_format = "0.0%"
 
     # CO Assessment Tool Table (Linked to Program Graduate Outcome & Performance Indicator)
-    co_tool_row = tot_cnt_row + 3
+    min_co_tool_row = max(tot_cnt_row + 3, cnt_start_row + 8)
+    co_tool_row = max(min_co_tool_row, side_panel_end_row + 2) if rpt_col <= 30 else min_co_tool_row
     ws.merge_cells(start_row=co_tool_row, start_column=1, end_row=co_tool_row, end_column=30)
     ws.cell(row=co_tool_row, column=1, value="CO Assessment Tool")
     _style_cr_range(co_tool_row, 1, co_tool_row, 30, fill=cr_hdr_fill, font=cr_f_cqi_hdr, align=al_center)
@@ -1290,9 +1699,9 @@ def generate_class_record_workbook(blueprint) -> bytes:
     # =========================================================================
     cqi_start_row = co_hdr_row + len(outcomes) + 3
     cqi_meta_rows = [
-        ("Course:", f"{meta.course_code} - {meta.course_title.upper()}"),
-        ("Instructor:", meta.faculty_name.upper()),
-        ("Academic Year/Semester:", meta.semester_ay.upper()),
+        ("Course:", f"{course_code_val} - {course_title_val.upper()}"),
+        ("Instructor:", faculty_name_val.upper()),
+        ("Academic Year/Semester:", semester_ay_val.upper()),
         ("Date of Evaluation:", "=TODAY()"),
     ]
     for idx_m, (m_lbl, m_val) in enumerate(cqi_meta_rows):
@@ -1417,28 +1826,34 @@ def generate_class_record_workbook(blueprint) -> bytes:
     ws_rep.views.sheetView[0].showGridLines = True
 
     ws_rep.merge_cells("A1:H1")
-    ws_rep["A1"] = f"{meta.university.upper()} — {meta.college}"
+    ws_rep["A1"] = f"{university_val.upper()} — {college_val}"
     ws_rep["A1"].fill = maroon_fill
     ws_rep["A1"].font = f_white_bold
     ws_rep["A1"].alignment = al_center
     ws_rep.row_dimensions[1].height = 24
 
     ws_rep.merge_cells("A2:H2")
-    ws_rep["A2"] = f"COURSE LEARNING OUTCOME (CLO) ASSESSMENT REPORT & CQI PLAN — {meta.course_code}: {meta.course_title.upper()}"
+    ws_rep["A2"] = f"COURSE LEARNING OUTCOME (CLO) ASSESSMENT REPORT & CQI PLAN — {course_code_val}: {course_title_val.upper()}"
     ws_rep["A2"].fill = navy_fill
     ws_rep["A2"].font = f_white_bold
     ws_rep["A2"].alignment = al_center
     ws_rep.row_dimensions[2].height = 22
 
     ws_rep.merge_cells("A3:H3")
-    ws_rep["A3"] = f"Faculty: {meta.faculty_name}   |   Section: {meta.section}   |   {meta.semester_ay}   |   Program: {meta.program_name}"
+    ws_rep["A3"] = f"Faculty: {faculty_name_val}   |   Section: {section_val}   |   {semester_ay_val}   |   Program: {program_name_val or program_code_val}"
     ws_rep["A3"].fill = slate_fill
     ws_rep["A3"].font = f_white_sm
     ws_rep["A3"].alignment = al_center
 
+    ws_rep.merge_cells("A4:H4")
+    ws_rep["A4"] = f"Program Head: {program_head_val}   |   College Dean: {dean_display_val}"
+    ws_rep["A4"].fill = slate_fill
+    ws_rep["A4"].font = f_white_sm
+    ws_rep["A4"].alignment = al_center
+
     # Section A: CO Assessment Tool Table (linked directly to Sheet 2)
-    ws_rep["A5"] = "I. COURSE OUTCOME (CLO) ASSESSMENT TOOL (Linked to PGO & Performance Indicators)"
-    ws_rep["A5"].font = f_title
+    ws_rep["A6"] = "I. COURSE OUTCOME (CLO) ASSESSMENT TOOL (Linked to PGO & Performance Indicators)"
+    ws_rep["A6"].font = f_title
 
     rep_co_headers = [
         "CLO#",
@@ -1451,14 +1866,14 @@ def generate_class_record_workbook(blueprint) -> bytes:
         "Remarks",
     ]
     for ci, h_txt in enumerate(rep_co_headers, start=1):
-        c = ws_rep.cell(row=6, column=ci, value=h_txt)
+        c = ws_rep.cell(row=7, column=ci, value=h_txt)
         c.fill = maroon_fill
         c.font = f_white_sm
         c.alignment = al_center
         c.border = b_hdr
 
     for idx_co, co in enumerate(outcomes, start=1):
-        r_rep = 6 + idx_co
+        r_rep = 7 + idx_co
         src_r = co_hdr_row + idx_co
         ws_rep.cell(row=r_rep, column=1, value=co.co_id).alignment = al_center
         ws_rep.cell(row=r_rep, column=1).font = f_bold
@@ -1493,13 +1908,13 @@ def generate_class_record_workbook(blueprint) -> bytes:
             ws_rep.cell(row=r_rep, column=ci).border = b_grid
         ws_rep.row_dimensions[r_rep].height = 38
 
-    last_rep_co_row = 6 + len(outcomes)
+    last_rep_co_row = 7 + len(outcomes)
     ws_rep.conditional_formatting.add(
-        f"H7:H{last_rep_co_row}",
+        f"H8:H{last_rep_co_row}",
         CellIsRule(operator="equal", formula=['"PASSED"'], fill=pass_fill, font=f_pass),
     )
     ws_rep.conditional_formatting.add(
-        f"H7:H{last_rep_co_row}",
+        f"H8:H{last_rep_co_row}",
         CellIsRule(operator="equal", formula=['"FAILED"'], fill=fail_fill, font=f_fail),
     )
 
@@ -1527,23 +1942,54 @@ def generate_class_record_workbook(blueprint) -> bytes:
             ws_rep.cell(row=rb, column=ci).border = b_grid
         ws_rep.row_dimensions[rb].height = 48
 
+    # Section C: Class Grade Outcome Summary (linked to Sheet 2 B..D summary cells)
+    grade_rep_start = cqi_rep_start + 5
+    ws_rep.cell(row=grade_rep_start, column=1, value="III. CLASS GRADE OUTCOME SUMMARY").font = f_title
+    for ci, h_txt in enumerate(["Status", "No. of Students", "Percentage"], start=1):
+        c_gh = ws_rep.cell(row=grade_rep_start + 1, column=ci, value=h_txt)
+        c_gh.fill = maroon_fill
+        c_gh.font = f_white_sm
+        c_gh.alignment = al_center
+        c_gh.border = b_hdr
+
+    summary_rep_labels = ["Passed", "Failed", "Dropped", "Incomplete", "TOTAL"]
+    for idx_s, rep_lbl in enumerate(summary_rep_labels):
+        src_r = cnt_start_row + idx_s
+        r_g = grade_rep_start + 2 + idx_s
+        is_tot = idx_s == 4
+        c_st = ws_rep.cell(row=r_g, column=1, value=rep_lbl)
+        c_ct = ws_rep.cell(row=r_g, column=2, value=f"='{safe_sheet_title}'!B{src_r}")
+        c_pc = ws_rep.cell(row=r_g, column=3, value=f"='{safe_sheet_title}'!D{src_r}")
+        c_st.font = f_bold if is_tot else f_reg
+        c_st.alignment = al_left
+        c_ct.font = f_bold
+        c_ct.alignment = al_center
+        c_ct.number_format = "0"
+        c_pc.font = f_bold if is_tot else f_reg
+        c_pc.alignment = al_center
+        c_pc.number_format = "0.0%"
+        for ci in range(1, 4):
+            ws_rep.cell(row=r_g, column=ci).border = b_grid
+            if is_tot:
+                ws_rep.cell(row=r_g, column=ci).fill = soft_gray_fill
+
     # Add OBE CLO Attainment Bar Chart
     if outcomes:
         chart = BarChart()
         chart.type = "col"
         chart.style = 10
-        chart.title = f"CLO Attainment vs Target KPI ({meta.course_code})"
+        chart.title = f"CLO Attainment vs Target KPI ({course_code_val})"
         chart.y_axis.title = "Percentage of Students (%)"
         chart.x_axis.title = "Course Learning Outcome"
         chart.y_axis.scaling.min = 0
         chart.y_axis.scaling.max = 100
-        d_ref = Reference(ws_rep, min_col=6, min_row=6, max_col=7, max_row=last_rep_co_row)
-        c_ref = Reference(ws_rep, min_col=1, min_row=7, max_row=last_rep_co_row)
+        d_ref = Reference(ws_rep, min_col=6, min_row=7, max_col=7, max_row=last_rep_co_row)
+        c_ref = Reference(ws_rep, min_col=1, min_row=8, max_row=last_rep_co_row)
         chart.add_data(d_ref, titles_from_data=True)
         chart.set_categories(c_ref)
         chart.width = 16
         chart.height = 9
-        ws_rep.add_chart(chart, f"A{cqi_rep_start + 5}")
+        ws_rep.add_chart(chart, f"A{grade_rep_start + 8}")
 
     for c_let, w in [("A", 10), ("B", 38), ("C", 34), ("D", 34), ("E", 14), ("F", 18), ("G", 15), ("H", 14)]:
         ws_rep.column_dimensions[c_let].width = w

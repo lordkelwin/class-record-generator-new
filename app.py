@@ -914,6 +914,277 @@ def api_export_clo_report_excel():
     )
 
 
+def _is_blank_export_val(val: Any) -> bool:
+    if val is None:
+        return True
+    if isinstance(val, str):
+        return not val.strip()
+    if isinstance(val, (list, tuple, dict, set)):
+        return len(val) == 0
+    return False
+
+
+def _fill_if_blank(target: Dict[str, Any], key: str, value: Any) -> None:
+    if _is_blank_export_val(target.get(key)) and not _is_blank_export_val(value):
+        target[key] = value.strip() if isinstance(value, str) else copy.deepcopy(value)
+
+
+def _strip_honorific_for_match(name: str) -> str:
+    cleaned = str(name or "").strip()
+    for p in (
+        r"^Engr\.\s*", r"^Dr\.\s*", r"^Prof\.\s*", r"^Hon\.\s*",
+        r"^Mr\.\s*", r"^Ms\.\s*", r"^Mrs\.\s*", r"^Atty\.\s*",
+        r"^Architect\s*", r"^Arch\.\s*",
+    ):
+        cleaned = re.sub(p, "", cleaned, flags=re.IGNORECASE)
+    for s in (
+        r",\s*Ph\.?D\.?", r",\s*PECE", r",\s*PEE", r",\s*ECE",
+        r",\s*MS[A-Z]*", r",\s*M\.?Sc\.?", r",\s*D\.?Eng\.?",
+        r",\s*ASEAN\s*Eng\.?",
+    ):
+        cleaned = re.sub(s, "", cleaned, flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", cleaned).strip().lower()
+
+
+def _hydrate_blueprint_metadata_for_export(
+    bp_dict: Dict[str, Any],
+    doc: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Pure, read-only hydration of missing/blank metadata and student fields on a
+    deep copy of bp_dict from the persisted course doc, instructor user profile,
+    and program/catalog stores. Never mutates bp_dict, doc, or persistent storage.
+    """
+    bp_copy = copy.deepcopy(bp_dict) if isinstance(bp_dict, dict) else {}
+    meta = bp_copy.get("metadata")
+    if not isinstance(meta, dict):
+        meta = {}
+        bp_copy["metadata"] = meta
+
+    doc_dict = doc if isinstance(doc, dict) else {}
+    doc_bp = doc_dict.get("blueprint") if isinstance(doc_dict.get("blueprint"), dict) else {}
+    doc_meta = doc_bp.get("metadata") if isinstance(doc_bp.get("metadata"), dict) else {}
+
+    # 1. Fill blank/missing keys from doc_meta and doc top-level fields
+    doc_meta_fields = (
+        "course_code",
+        "course_title",
+        "section",
+        "semester_ay",
+        "program_code",
+        "program_name",
+        "faculty_name",
+        "faculty_rank",
+        "faculty_email",
+        "program_head",
+        "dean_name",
+        "schedule",
+        "room",
+        "credit_units",
+        "academic_unit",
+        "campus",
+        "college",
+        "lec_lab",
+        "university",
+        "address",
+    )
+    for field_name in doc_meta_fields:
+        _fill_if_blank(meta, field_name, doc_meta.get(field_name))
+        _fill_if_blank(meta, field_name, doc_dict.get(field_name))
+
+    if _is_blank_export_val(meta.get("program_code")):
+        _fill_if_blank(meta, "program_code", doc_dict.get("program"))
+        for prog_list in (meta.get("programs"), doc_meta.get("programs"), doc_dict.get("programs")):
+            if isinstance(prog_list, list) and prog_list:
+                joined = ", ".join(str(p).strip() for p in prog_list if str(p).strip())
+                _fill_if_blank(meta, "program_code", joined)
+                if not _is_blank_export_val(meta.get("program_code")):
+                    break
+
+    if _is_blank_export_val(meta.get("program_name")):
+        for pname_list in (meta.get("program_names"), doc_meta.get("program_names")):
+            if isinstance(pname_list, list) and pname_list:
+                joined = ", ".join(str(p).strip() for p in pname_list if str(p).strip())
+                _fill_if_blank(meta, "program_name", joined)
+                if not _is_blank_export_val(meta.get("program_name")):
+                    break
+
+    if _is_blank_export_val(meta.get("program_head")):
+        for ph_list in (meta.get("program_heads"), doc_meta.get("program_heads"), doc_dict.get("program_heads")):
+            if isinstance(ph_list, list) and ph_list:
+                joined = " / ".join(str(p).strip() for p in ph_list if str(p).strip())
+                _fill_if_blank(meta, "program_head", joined)
+                if not _is_blank_export_val(meta.get("program_head")):
+                    break
+
+    _fill_if_blank(meta, "faculty_name", doc_dict.get("owner_name"))
+
+    if _is_blank_export_val(meta.get("semester_ay")):
+        sem_part = str(doc_dict.get("semester") or doc_meta.get("semester") or "").strip()
+        ay_part = str(doc_dict.get("academic_year") or doc_meta.get("academic_year") or "").strip()
+        if sem_part and ay_part:
+            ay_disp = ay_part if ay_part.upper().startswith("A.Y.") else f"A.Y. {ay_part}"
+            meta["semester_ay"] = f"{sem_part}, {ay_disp}"
+        elif sem_part or ay_part:
+            meta["semester_ay"] = sem_part or ay_part
+
+    # 2. Read-only lookup of instructor user record
+    owner_uname = str(doc_dict.get("owner_username") or doc_dict.get("owner") or "").strip()
+    if not owner_uname and isinstance(meta.get("authors"), list):
+        for auth_entry in meta["authors"]:
+            if isinstance(auth_entry, dict) and str(auth_entry.get("username") or "").strip():
+                owner_uname = str(auth_entry["username"]).strip()
+                break
+
+    user_rec: Optional[Dict[str, Any]] = None
+    if owner_uname and hasattr(auth, "get_user_by_username"):
+        try:
+            cand = auth.get_user_by_username(owner_uname)
+            if isinstance(cand, dict):
+                user_rec = cand
+        except Exception:
+            user_rec = None
+
+    if user_rec is None and (owner_uname or not _is_blank_export_val(meta.get("faculty_name"))):
+        try:
+            users_dict = auth._load_users()
+        except Exception:
+            users_dict = {}
+        if isinstance(users_dict, dict):
+            if owner_uname:
+                alias_uname = getattr(auth, "LEGACY_USERNAME_ALIASES", {}).get(owner_uname, owner_uname)
+                cand = users_dict.get(owner_uname) or users_dict.get(alias_uname)
+                if isinstance(cand, dict):
+                    user_rec = cand
+            if user_rec is None and not _is_blank_export_val(meta.get("faculty_name")):
+                target_raw = str(meta.get("faculty_name") or "").strip().lower()
+                target_norm = _strip_honorific_for_match(meta.get("faculty_name") or "")
+                for u_val in users_dict.values():
+                    if not isinstance(u_val, dict):
+                        continue
+                    u_name = str(u_val.get("full_name") or u_val.get("name") or "").strip()
+                    if not u_name:
+                        continue
+                    if u_name.lower() == target_raw or (target_norm and _strip_honorific_for_match(u_name) == target_norm):
+                        user_rec = u_val
+                        break
+
+    if isinstance(user_rec, dict):
+        _fill_if_blank(meta, "faculty_name", user_rec.get("full_name") or user_rec.get("name"))
+        for rank_key in ("faculty_rank", "academic_rank", "rank", "title"):
+            if not _is_blank_export_val(user_rec.get(rank_key)):
+                _fill_if_blank(meta, "faculty_rank", user_rec.get(rank_key))
+                break
+        _fill_if_blank(meta, "faculty_email", user_rec.get("email"))
+
+    # 3. Read-only lookup from program_structures.PROGRAM_STRUCTURES_BY_CODE / academic_db
+    try:
+        from program_structures import PROGRAM_STRUCTURES_BY_CODE
+    except Exception:
+        PROGRAM_STRUCTURES_BY_CODE = {}
+
+    ps_lookup: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+    for k, v in PROGRAM_STRUCTURES_BY_CODE.items():
+        ps_lookup[k.upper()] = (k, v)
+        if not k.upper().startswith("BS"):
+            ps_lookup[f"BS{k.upper()}"] = (k, v)
+    if "BSGeo" in PROGRAM_STRUCTURES_BY_CODE:
+        ps_lookup["GEO"] = ("BSGeo", PROGRAM_STRUCTURES_BY_CODE["BSGeo"])
+
+    try:
+        from sample_syllabus import DESIGNATED_PROGRAM_HEADS
+    except Exception:
+        DESIGNATED_PROGRAM_HEADS = {}
+
+    raw_prog_code = str(meta.get("program_code") or "").strip()
+    prog_tokens = [p.strip() for p in re.split(r"[,;/]+", raw_prog_code) if p.strip()]
+    resolved_prog_names: List[str] = []
+    resolved_prog_heads: List[str] = []
+
+    for tok in prog_tokens:
+        tok_up = tok.upper()
+        matched_pair = ps_lookup.get(tok_up)
+        if not matched_pair:
+            tok_low = tok.lower()
+            for k, v in PROGRAM_STRUCTURES_BY_CODE.items():
+                if str(v.get("program_name") or "").strip().lower() == tok_low:
+                    matched_pair = (k, v)
+                    break
+
+        ps_key = matched_pair[0] if matched_pair else tok
+        ps_struct = matched_pair[1] if matched_pair else None
+
+        acad_prog: Optional[Dict[str, Any]] = None
+        try:
+            import academic_db
+            if os.path.exists(academic_db.DB_PATH):
+                db_candidates = [tok]
+                if ps_key:
+                    bs_code = ps_key if ps_key.upper().startswith("BS") else f"BS{ps_key}"
+                    if bs_code not in db_candidates:
+                        db_candidates.insert(0, bs_code)
+                    if ps_key not in db_candidates:
+                        db_candidates.append(ps_key)
+                for dbc in db_candidates:
+                    acad_prog = academic_db.get_program(dbc)
+                    if acad_prog:
+                        break
+        except Exception:
+            acad_prog = None
+
+        p_name = (
+            (ps_struct.get("program_name") if isinstance(ps_struct, dict) else None)
+            or (acad_prog.get("name") if isinstance(acad_prog, dict) else None)
+        )
+        if p_name and p_name not in resolved_prog_names:
+            resolved_prog_names.append(p_name)
+
+        p_head = acad_prog.get("program_head") if isinstance(acad_prog, dict) else None
+        if not p_head and DESIGNATED_PROGRAM_HEADS:
+            for dk, dv in DESIGNATED_PROGRAM_HEADS.items():
+                if dk.upper() == ps_key.upper() or dk.upper() == tok_up:
+                    p_head = dv
+                    break
+        if p_head and p_head not in resolved_prog_heads:
+            resolved_prog_heads.append(p_head)
+
+    if resolved_prog_names:
+        _fill_if_blank(meta, "program_name", ", ".join(resolved_prog_names))
+    if resolved_prog_heads:
+        _fill_if_blank(meta, "program_head", " / ".join(resolved_prog_heads))
+
+    _fill_if_blank(meta, "dean_name", "Engr. Joie D. Cataytay, Ph.D.")
+    _fill_if_blank(meta, "campus", "Obrero Campus")
+    _fill_if_blank(meta, "college", "COLLEGE OF ENGINEERING")
+    _fill_if_blank(meta, "academic_unit", "Engineering")
+
+    # 4. Read-only student hydration (grade_status, remarks, clo_scores)
+    doc_students = doc_bp.get("students") if isinstance(doc_bp.get("students"), list) else []
+    doc_st_by_id: Dict[str, Dict[str, Any]] = {}
+    for ds in doc_students:
+        if isinstance(ds, dict):
+            sid = str(ds.get("student_id") or "").strip()
+            if sid:
+                doc_st_by_id[sid] = ds
+
+    if doc_st_by_id and isinstance(bp_copy.get("students"), list):
+        for st in bp_copy["students"]:
+            if not isinstance(st, dict):
+                continue
+            sid = str(st.get("student_id") or "").strip()
+            ds = doc_st_by_id.get(sid) if sid else None
+            if not ds:
+                continue
+            _fill_if_blank(st, "grade_status", ds.get("grade_status"))
+            _fill_if_blank(st, "remarks", ds.get("remarks"))
+            if not isinstance(st.get("clo_scores"), dict) or not st.get("clo_scores"):
+                ds_clo = ds.get("clo_scores")
+                if isinstance(ds_clo, dict) and ds_clo:
+                    st["clo_scores"] = copy.deepcopy(ds_clo)
+
+    return bp_copy
+
+
 @app.route("/api/export-excel", methods=["POST"])
 
 @faculty_tools_required
@@ -931,15 +1202,24 @@ def api_export_excel():
 
 
 
-    course_id = data.get("course_id")
-    doc = data.get("doc") or (courses_store.find_course(course_id) if course_id else None)
+    course_id = str(data.get("course_id") or "").strip()
+    raw_doc = data.get("doc")
+    if (not isinstance(raw_doc, dict) or not raw_doc) and course_id:
+        raw_doc = courses_store.find_course(course_id)
+    doc = copy.deepcopy(raw_doc) if isinstance(raw_doc, dict) else None
     if doc:
         err = check_syllabus_approved_for_step(doc, 3)
         if err:
             return err
-    bp = SyllabusBlueprint.from_dict(data["blueprint"])
 
-    xlsx_bytes = generate_class_record_workbook(bp)
+    hydrated_bp = _hydrate_blueprint_metadata_for_export(data["blueprint"], doc=doc)
+    bp = SyllabusBlueprint.from_dict(hydrated_bp)
+
+    gen_params = inspect.signature(generate_class_record_workbook).parameters
+    if "doc" in gen_params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in gen_params.values()):
+        xlsx_bytes = generate_class_record_workbook(bp, doc=doc)
+    else:
+        xlsx_bytes = generate_class_record_workbook(bp)
 
 
 
@@ -961,6 +1241,7 @@ def api_export_excel():
 
     # Also save a local copy in exports/
 
+    os.makedirs(EXPORTS_DIR, exist_ok=True)
     local_out = os.path.join(EXPORTS_DIR, filename)
 
     with open(local_out, "wb") as f_out:
