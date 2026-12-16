@@ -3782,7 +3782,7 @@ BSEE_COURSES: List[Dict[str, Any]] = [
         "hours": "2 Hours/Week (2 hours Lecture)",
         "prereqs": "None",
         "coreqs": "EE 411, EE 411L, EE 415L",
-        "pgo_pi": "PGO-c-c.2 [D], PGO-d-d.3 [D], PGO-f-f.2 [E], PGO-g-g.2 [E], PGO-h-h.2 [E]",
+        "pgo_pi": "PGO c-c.2 [D]; PGO e-e.3 [D]; PGO f-f.2 [E]; PGO g-g.3 [E]; PGO h-h.2 [E]",
         "pgo_pi_mappings": [
             {
                 "pgo": "PGO c",
@@ -3798,10 +3798,10 @@ BSEE_COURSES: List[Dict[str, Any]] = [
                 ]
             },
             {
-                "pgo": "PGO d",
-                "pgo_keyword": "Inclusive Collaboration & Team Dynamics",
-                "pi": "d.3",
-                "pi_description": "Shows respect and courtesy in dealing with peers and superiors.",
+                "pgo": "PGO e",
+                "pgo_keyword": "Critical Analysis & Complex Problem Solving",
+                "pi": "e.3",
+                "pi_description": "Solve specific engineering problem related to discipline.",
                 "ied": "D",
                 "ied_label": "Demonstrative",
                 "igas": "IGA4"
@@ -3821,11 +3821,11 @@ BSEE_COURSES: List[Dict[str, Any]] = [
             {
                 "pgo": "PGO g",
                 "pgo_keyword": "Global Technical Communication",
-                "pi": "g.2",
-                "pi_description": "Articulate the convention and style in written communication that conveys complete thought and information.",
+                "pi": "g.3",
+                "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
                 "ied": "E",
                 "ied_label": "Enabling",
-                "igas": "IGA5"
+                "igas": "IGA4"
             },
             {
                 "pgo": "PGO h",
@@ -3861,7 +3861,7 @@ BSEE_COURSES: List[Dict[str, Any]] = [
         "hours": "3 Hours/Week (3 hours Lab)",
         "prereqs": "None",
         "coreqs": "EE 415",
-        "pgo_pi": "PGO-c-c.2 [D], PGO-e-e.2 [E], PGO-f-f.2 [E], PGO-g-g.2 [E], PGO-h-h.2 [E]",
+        "pgo_pi": "PGO c-c.2 [D]; PGO e-e.3 [E]; PGO f-f.2 [E]; PGO g-g.3 [E]; PGO h-h.2 [E]",
         "pgo_pi_mappings": [
             {
                 "pgo": "PGO c",
@@ -3879,11 +3879,11 @@ BSEE_COURSES: List[Dict[str, Any]] = [
             {
                 "pgo": "PGO e",
                 "pgo_keyword": "Critical Analysis & Complex Problem Solving",
-                "pi": "e.2",
-                "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
+                "pi": "e.3",
+                "pi_description": "Solve specific engineering problem related to discipline.",
                 "ied": "E",
                 "ied_label": "Enabling",
-                "igas": "IGA5"
+                "igas": "IGA4"
             },
             {
                 "pgo": "PGO f",
@@ -3900,11 +3900,11 @@ BSEE_COURSES: List[Dict[str, Any]] = [
             {
                 "pgo": "PGO g",
                 "pgo_keyword": "Global Technical Communication",
-                "pi": "g.2",
-                "pi_description": "Articulate the convention and style in written communication that conveys complete thought and information.",
+                "pi": "g.3",
+                "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
                 "ied": "E",
                 "ied_label": "Enabling",
-                "igas": "IGA5"
+                "igas": "IGA4"
             },
             {
                 "pgo": "PGO h",

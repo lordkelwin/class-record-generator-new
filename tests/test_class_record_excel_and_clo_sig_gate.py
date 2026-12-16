@@ -92,23 +92,32 @@ class TestClassRecordExcelAndCloSigGate(unittest.TestCase):
         self.assertEqual(wb.sheetnames, ["Setup", "EE 211_EE 2A", "CLO & CQI Report"])
         ws = wb["EE 211_EE 2A"]
 
-        # Gridlines off & Portrait A4 fit-to-1-page-wide
+        # Gridlines off, Portrait A4 fit-to-1-page-wide, and exact sample margins
         self.assertFalse(ws.views.sheetView[0].showGridLines)
         self.assertEqual(ws.page_setup.orientation, ws.ORIENTATION_PORTRAIT)
         self.assertEqual(str(ws.page_setup.paperSize), "9")
         self.assertTrue(ws.sheet_properties.pageSetUpPr.fitToPage)
         self.assertEqual(ws.page_setup.fitToWidth, 1)
         self.assertEqual(ws.page_setup.fitToHeight, 0)
+        self.assertAlmostEqual(ws.page_margins.left, 0.7, places=2)
+        self.assertAlmostEqual(ws.page_margins.right, 0.7, places=2)
+        self.assertAlmostEqual(ws.page_margins.top, 0.75, places=2)
+        self.assertAlmostEqual(ws.page_margins.bottom, 0.75, places=2)
+        self.assertAlmostEqual(ws.page_margins.header, 0.3, places=2)
+        self.assertAlmostEqual(ws.page_margins.footer, 0.3, places=2)
 
-        # Find REMARKS column & CLO side-panel column
+        # Find REMARKS column, FINAL GRADE column & CLO side-panel column
         rem_col = None
         afg_col = None
         afg_rnd_col = None
         fin_col = None
         rpt_col = None
+        final_grade_col = None
         for col_idx in range(1, ws.max_column + 1):
             v8 = ws.cell(row=8, column=col_idx).value
-            if v8 == "AVERAGE FINAL GRADE":
+            if v8 == "FINAL GRADE":
+                final_grade_col = col_idx
+            elif v8 == "AVERAGE FINAL GRADE":
                 afg_col = col_idx
             elif v8 == "AFG (Final, Rounded)":
                 afg_rnd_col = col_idx
@@ -119,6 +128,7 @@ class TestClassRecordExcelAndCloSigGate(unittest.TestCase):
             if ws.cell(row=9, column=col_idx).value == "COURSE LEARNING OUTCOME ASSESSMENT REPORT":
                 rpt_col = col_idx
 
+        self.assertIsNotNone(final_grade_col, "Expected 'FINAL GRADE' header matching sample")
         self.assertIsNotNone(afg_col)
         self.assertEqual(afg_rnd_col, afg_col + 1)
         self.assertEqual(fin_col, afg_col + 2)
@@ -159,12 +169,25 @@ class TestClassRecordExcelAndCloSigGate(unittest.TestCase):
         for ci in range(1, rem_col + 1):
             self.assertEqual(ws.cell(row=6, column=ci).border.bottom.style, "thin")
 
-        # 3 anchored logos
+        # Exact row heights matching samples/class record.xlsx
+        self.assertEqual(ws.row_dimensions[1].height, 13.8)
+        self.assertEqual(ws.row_dimensions[2].height, 15.0)
+        for r_hi in range(3, 9):
+            self.assertEqual(ws.row_dimensions[r_hi].height, 13.8, f"Row {r_hi} height")
+        for r_lo in range(9, 19):
+            self.assertEqual(ws.row_dimensions[r_lo].height, 13.2, f"Row {r_lo} height")
+
+        # 3 TwoCellAnchor logos bounded cleanly within header rows (never overlapping Row 7)
         self.assertEqual(len(ws._images), 3)
         anchor_cols = sorted(img.anchor._from.col for img in ws._images)
         self.assertEqual(anchor_cols[0], 0)  # A1
-        self.assertEqual(anchor_cols[1], max(1, rem_col - 2) - 1)  # 0-indexed col near rem_col - 2
+        self.assertEqual(anchor_cols[1], max(1, rem_col - 3))  # 0-indexed col near rem_col - 3
         self.assertEqual(anchor_cols[2], rpt_col - 1)  # 0-indexed CLO side-panel col
+        for img in ws._images:
+            self.assertEqual(type(img.anchor).__name__, "TwoCellAnchor")
+            self.assertLessEqual(img.width, 135)
+            self.assertLessEqual(img.height, 115)
+            self.assertLessEqual(img.anchor.to.row, 5)
 
         # No Calibri and no rainbow fills anywhere on Main Class Record sheet
         rainbow_hex = {"7F1D1D", "1E3A8A", "0F766E", "4338CA"}
@@ -206,7 +229,9 @@ class TestClassRecordExcelAndCloSigGate(unittest.TestCase):
         self.assertTrue(ws.cell(row=18, column=fin_col).font.bold)
         self.assertEqual(ws.cell(row=18, column=fin_col).number_format, "0.00")
 
-        # Raw score cell is regular Arial Narrow 9pt
+        # Student name cell C18 left-aligned, vertical center; raw score cell D18 regular Arial Narrow 9pt
+        self.assertEqual(ws["C18"].alignment.horizontal, "left")
+        self.assertEqual(ws["C18"].alignment.vertical, "center")
         self.assertEqual(ws["D18"].font.name, "Arial Narrow")
         self.assertEqual(ws["D18"].font.size, 9)
         self.assertFalse(ws["D18"].font.bold)

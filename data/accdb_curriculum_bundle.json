@@ -1,8 +1,157 @@
 {
   "source": "PGO-PI-IGA.accdb",
-  "exported_at": "2026-11-26T12:53:55",
+  "exported_at": "2026-12-16T15:35:47+08:00",
   "pgo_count": 13,
   "courses_count": 81,
+  "igas": [
+    {
+      "iga_id": "IGA1",
+      "keyword": "Leadership Skills",
+      "description": "Creates and inspires positive changes in the organization; exercises responsibility with integrity and accountability in the practice of one's profession or vocation."
+    },
+    {
+      "iga_id": "IGA2",
+      "keyword": "Critical and Analytical Thinking Skills",
+      "description": "Demonstrates creativity, innovativeness, and intellectual curiousity in optimizing available resources to develop new knowledge, methods, processes, systems, and value-added technologies."
+    },
+    {
+      "iga_id": "IGA3",
+      "keyword": "Service Oriented",
+      "description": "Demonstrates concern for others, practices professional ethics, honesty, and exemplifies socio-cultural, environmental concern, and sustainability."
+    },
+    {
+      "iga_id": "IGA4",
+      "keyword": "Lifelong Learning",
+      "description": "Demonstrates enthusiasm and passion for continuous personal and professional development"
+    },
+    {
+      "iga_id": "IGA5",
+      "keyword": "Professional Competence",
+      "description": "Demonstrates proficiency and flexibility in the area of specialization and in conveying information in accordance with global standards."
+    }
+  ],
+  "pgo_pi_iga": {
+    "a.1": [
+      "IGA2"
+    ],
+    "a.2": [
+      "IGA5"
+    ],
+    "a.3": [
+      "IGA4"
+    ],
+    "b.1": [
+      "IGA2",
+      "IGA5"
+    ],
+    "b.2": [
+      "IGA4",
+      "IGA5"
+    ],
+    "c.1": [
+      "IGA1",
+      "IGA2"
+    ],
+    "c.2": [
+      "IGA3",
+      "IGA4",
+      "IGA5"
+    ],
+    "d.1": [
+      "IGA1"
+    ],
+    "d.2": [
+      "IGA3"
+    ],
+    "d.3": [
+      "IGA4"
+    ],
+    "e.1": [
+      "IGA2"
+    ],
+    "e.2": [
+      "IGA5"
+    ],
+    "e.3": [
+      "IGA4"
+    ],
+    "f.1": [
+      "IGA5"
+    ],
+    "f.2": [
+      "IGA4",
+      "IGA5"
+    ],
+    "g.1": [
+      "IGA5"
+    ],
+    "g.2": [
+      "IGA5"
+    ],
+    "g.3": [
+      "IGA4"
+    ],
+    "h.1": [
+      "IGA2",
+      "IGA3"
+    ],
+    "h.2": [
+      "IGA4",
+      "IGA5"
+    ],
+    "i.1": [
+      "IGA1",
+      "IGA2"
+    ],
+    "i.2": [
+      "IGA3",
+      "IGA5"
+    ],
+    "i.3": [
+      "IGA4",
+      "IGA5"
+    ],
+    "j.1": [
+      "IGA1",
+      "IGA3"
+    ],
+    "j.2": [
+      "IGA5"
+    ],
+    "j.3": [
+      "IGA4"
+    ],
+    "k.1": [
+      "IGA2"
+    ],
+    "k.2": [
+      "IGA5"
+    ],
+    "k.3": [
+      "IGA4"
+    ],
+    "l.1": [
+      "IGA1",
+      "IGA2"
+    ],
+    "l.2": [
+      "IGA3",
+      "IGA5"
+    ],
+    "l.3": [
+      "IGA4",
+      "IGA5"
+    ],
+    "m.1": [
+      "IGA4"
+    ],
+    "m.2": [
+      "IGA4"
+    ],
+    "m.3": [
+      "IGA4"
+    ]
+  },
   "pgo_pi_tree": [
     {
       "pgo_id": "a",
@@ -629,6 +778,58 @@
       "sdgs": "SDG 4: Quality Education"
     },
     {
+      "code": "NSTP 111",
+      "title": "National Service Training Program 1",
+      "description": "Civic consciousness, disaster preparedness, community development, and leadership in national defense and social welfare services.",
+      "lecture_units": 3,
+      "lab_units": 0,
+      "credit_units": "3.0 Units – Lecture",
+      "lec_lab": "Lecture",
+      "hours": "3 Hours/Week (3 hours Lecture)",
+      "year_level": "First Year",
+      "semester": "1st Semester",
+      "prereqs": "None",
+      "coreqs": "None",
+      "required_coreqs": [],
+      "pgo_pi": "PGO-d-d.1 [I]; PGO-f-f.1 [I]; PGO-i-i.1 [I]; PGO-j-j.1 [I]",
+      "pgo_pi_mappings": [
+        {
+          "pgo": "PGO d",
+          "pgo_id": "d",
+          "pi": "d.1",
+          "ied": "I",
+          "ied_label": "Introductory"
+        },
+        {
+          "pgo": "PGO f",
+          "pgo_id": "f",
+          "pi": "f.1",
+          "ied": "I",
+          "ied_label": "Introductory"
+        },
+        {
+          "pgo": "PGO i",
+          "pgo_id": "i",
+          "pi": "i.1",
+          "ied": "I",
+          "ied_label": "Introductory"
+        },
+        {
+          "pgo": "PGO j",
+          "pgo_id": "j",
+          "pi": "j.1",
+          "ied": "I",
+          "ied_label": "Introductory"
+        }
+      ],
+      "topics": [
+        "National Security Concerns and Citizen Responsibilities",
+        "Disaster Risk Reduction and Management (DRRM)",
+        "Community Needs Assessment and Civic Engagement"
+      ],
+      "sdgs": "SDG 11, SDG 16"
+    },
+    {
       "code": "Nat Sci 1",
       "title": "Chemistry for Engineers",
       "description": "Basic concepts of matter and its classification; mass relationships in chemical reactions; properties of gases, liquids, and solids; concepts of thermochemistry; quantum theory and electronic behavior; periodic relationship of elements in the periodic table; intramolecular forces; and solutions.",
@@ -686,58 +887,6 @@
         "Laboratory Volumetric Analysis and Electrochemical Testing"
       ],
       "sdgs": "SDG 7: Affordable and Clean Energy, SDG 12: Responsible Consumption and Production"
-    },
-    {
-      "code": "NSTP 111",
-      "title": "National Service Training Program 1",
-      "description": "Civic consciousness, disaster preparedness, community development, and leadership in national defense and social welfare services.",
-      "lecture_units": 3,
-      "lab_units": 0,
-      "credit_units": "3.0 Units – Lecture",
-      "lec_lab": "Lecture",
-      "hours": "3 Hours/Week (3 hours Lecture)",
-      "year_level": "First Year",
-      "semester": "1st Semester",
-      "prereqs": "None",
-      "coreqs": "None",
-      "required_coreqs": [],
-      "pgo_pi": "PGO-d-d.1 [I]; PGO-f-f.1 [I]; PGO-i-i.1 [I]; PGO-j-j.1 [I]",
-      "pgo_pi_mappings": [
-        {
-          "pgo": "PGO d",
-          "pgo_id": "d",
-          "pi": "d.1",
-          "ied": "I",
-          "ied_label": "Introductory"
-        },
-        {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pi": "f.1",
-          "ied": "I",
-          "ied_label": "Introductory"
-        },
-        {
-          "pgo": "PGO i",
-          "pgo_id": "i",
-          "pi": "i.1",
-          "ied": "I",
-          "ied_label": "Introductory"
-        },
-        {
-          "pgo": "PGO j",
-          "pgo_id": "j",
-          "pi": "j.1",
-          "ied": "I",
-          "ied_label": "Introductory"
-        }
-      ],
-      "topics": [
-        "National Security Concerns and Citizen Responsibilities",
-        "Disaster Risk Reduction and Management (DRRM)",
-        "Community Needs Assessment and Civic Engagement"
-      ],
-      "sdgs": "SDG 11, SDG 16"
     },
     {
       "code": "PE 111",
@@ -1089,6 +1238,38 @@
       "sdgs": "SDG 9"
     },
     {
+      "code": "NSTP 122",
+      "title": "National Service Training Program 2",
+      "description": "Community outreach implementation: residential electrical safety checks, disaster assistance, and civic welfare projects.",
+      "lecture_units": 3,
+      "lab_units": 0,
+      "credit_units": "3.0 Units – Lecture",
+      "lec_lab": "Lecture",
+      "hours": "3 Hours/Week (3 hours Lecture)",
+      "year_level": "First Year",
+      "semester": "2nd Semester",
+      "prereqs": "NSTP 111",
+      "coreqs": "None",
+      "required_coreqs": [],
+      "pgo_pi": "PGO-f-f.2 [I]",
+      "pgo_pi_mappings": [
+        {
+          "pgo": "PGO f",
+          "pgo_id": "f",
+          "pi": "f.2",
+          "ied": "I",
+          "ied_label": "Introductory"
+        }
+      ],
+      "topics": [
+        "Community Needs Assessment and Engagement",
+        "Conducting Residential Electrical Safety Audits in Barangays",
+        "Monitoring and Evaluating Community Outreach Programs",
+        "Final Outreach Reporting and Community Presentation"
+      ],
+      "sdgs": "SDG 11: Sustainable Cities and Communities"
+    },
+    {
       "code": "Nat Sci 2",
       "title": "Physics for Engineers",
       "description": "Vectors; kinematics; dynamics; work, energy, and power; impulse and momentum; rotation; dynamics of rotation; elasticity; and oscillation.",
@@ -1159,38 +1340,6 @@
         "Laboratory Verification of Physical Mechanics and Electrical Laws"
       ],
       "sdgs": "SDG 7: Affordable and Clean Energy, SDG 9: Industry, Innovation, and Infrastructure"
-    },
-    {
-      "code": "NSTP 122",
-      "title": "National Service Training Program 2",
-      "description": "Community outreach implementation: residential electrical safety checks, disaster assistance, and civic welfare projects.",
-      "lecture_units": 3,
-      "lab_units": 0,
-      "credit_units": "3.0 Units – Lecture",
-      "lec_lab": "Lecture",
-      "hours": "3 Hours/Week (3 hours Lecture)",
-      "year_level": "First Year",
-      "semester": "2nd Semester",
-      "prereqs": "NSTP 111",
-      "coreqs": "None",
-      "required_coreqs": [],
-      "pgo_pi": "PGO-f-f.2 [I]",
-      "pgo_pi_mappings": [
-        {
-          "pgo": "PGO f",
-          "pgo_id": "f",
-          "pi": "f.2",
-          "ied": "I",
-          "ied_label": "Introductory"
-        }
-      ],
-      "topics": [
-        "Community Needs Assessment and Engagement",
-        "Conducting Residential Electrical Safety Audits in Barangays",
-        "Monitoring and Evaluating Community Outreach Programs",
-        "Final Outreach Reporting and Community Presentation"
-      ],
-      "sdgs": "SDG 11: Sustainable Cities and Communities"
     },
     {
       "code": "PE 122",
@@ -4677,7 +4826,7 @@
         "EE 411",
         "EE 411L"
       ],
-      "pgo_pi": "PGO c-c.2 [D]; PGO e-e.3 [D]; PGO f-f.2 [E]; PGO g-g.2 [E]; PGO h-h.2 [E]",
+      "pgo_pi": "PGO c-c.2 [D]; PGO e-e.3 [D]; PGO f-f.2 [E]; PGO g-g.3 [E]; PGO h-h.2 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO c",
@@ -4717,11 +4866,11 @@
           "pgo_id": "g",
           "pgo_keyword": "Global Technical Communication",
           "pgo_description": "Communicate effectively",
-          "pi": "g.2",
-          "pi_description": "Articulate the convention and style in written communication that conveys complete thought and information.",
+          "pi": "g.3",
+          "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
           "ied": "E",
           "ied_label": "Enabling",
-          "igas": "IGA5"
+          "igas": "IGA4"
         },
         {
           "pgo": "PGO h",
@@ -4759,7 +4908,7 @@
       "required_coreqs": [
         "EE 415"
       ],
-      "pgo_pi": "PGO c-c.2 [D]; PGO e-e.2 [E]; PGO f-f.2 [E]; PGO g-g.2 [E]; PGO h-h.2 [E]",
+      "pgo_pi": "PGO c-c.2 [D]; PGO e-e.3 [E]; PGO f-f.2 [E]; PGO g-g.3 [E]; PGO h-h.2 [E]",
       "pgo_pi_mappings": [
         {
           "pgo": "PGO c",
@@ -4777,11 +4926,11 @@
           "pgo_id": "e",
           "pgo_keyword": "Critical Analysis & Complex Problem Solving",
           "pgo_description": "Identify, formulate, and solve engineering problems",
-          "pi": "e.2",
-          "pi_description": "Apply concepts, theories, and principles in solving engineering problem(s).",
+          "pi": "e.3",
+          "pi_description": "Solve specific engineering problem related to discipline.",
           "ied": "E",
           "ied_label": "Enabling",
-          "igas": "IGA5"
+          "igas": "IGA4"
         },
         {
           "pgo": "PGO f",
@@ -4799,11 +4948,11 @@
           "pgo_id": "g",
           "pgo_keyword": "Global Technical Communication",
           "pgo_description": "Communicate effectively",
-          "pi": "g.2",
-          "pi_description": "Articulate the convention and style in written communication that conveys complete thought and information.",
+          "pi": "g.3",
+          "pi_description": "Demonstrate proficiency in using graphs, tables, drawings, symbols, etc. applicable in the discipline.",
           "ied": "E",
           "ied_label": "Enabling",
-          "igas": "IGA5"
+          "igas": "IGA4"
         },
         {
           "pgo": "PGO h",

@@ -406,37 +406,23 @@ def _pgo_key_to_cdio_standards(pgo_key: str, program_code: str = "BSEE") -> List
     return []
 
 
-def _parse_iga_tokens(raw_val: Any) -> List[str]:
-    """Parses comma/semicolon/slash-separated IGA tokens (e.g. 'IGA2, IGA4') into canonical ['IGA2', 'IGA4']."""
-    if not raw_val:
-        return []
-    text = ", ".join(str(x) for x in raw_val) if isinstance(raw_val, list) else str(raw_val)
-    found: List[str] = []
-    for tok in re.split(r"[,;/\n]+", text):
-        t = tok.strip().upper()
-        if not t:
-            continue
-        m = re.search(r"\bIGA\s*[-:]?\s*([1-5])\b", t)
-        if m:
-            code = f"IGA{m.group(1)}"
-            if code not in found:
-                found.append(code)
-            continue
-        m_bare = re.fullmatch(r"([1-5])", t)
-        if m_bare:
-            code = f"IGA{m_bare.group(1)}"
-            if code not in found:
-                found.append(code)
-    return found
+_parse_iga_tokens = pgo_assessment._parse_iga_tokens
+_get_accdb_pi_iga_maps = pgo_assessment._get_accdb_pi_iga_maps
 
 
 def _resolve_iga_from_program_structure(
     pgo_keys: List[str],
     pi_codes: List[str],
     program_code: str = "BSEE",
+    accdb_mappings: Optional[List[Dict[str, Any]]] = None,
 ) -> List[str]:
-    """Resolves aligned IGA1-IGA5 from `program_structures.py` and PGO->IGA fallback."""
-    struct = get_program_structure(normalize_program_short(program_code))
+    """
+    Resolves aligned IGA1-IGA5 dynamically from `accdb_curriculum` (`pgo_pi_iga`,
+    `pis[].igas`, and course `pgo_pi_mappings`) for BSEE, falling back gracefully
+    to `program_structures.py` and `LETTER_PGO_TO_IGA` only when absent.
+    """
+    short_prog = normalize_program_short(program_code)
+    struct = get_program_structure(short_prog)
     pgo_catalog = struct.get("pgo_pi_catalog") or []
 
     pi_iga_map: Dict[str, List[str]] = {}
@@ -454,6 +440,35 @@ def _resolve_iga_from_program_structure(
             pc = str(pi.get("pi_code") or "").strip().lower().rstrip(".")
             if pc:
                 pi_iga_map[pc] = _parse_iga_tokens(pi.get("igas") or "") or p_igas
+
+    if short_prog == "EE":
+        if accdb_mappings:
+            course_pgo_iga: Dict[str, List[str]] = {}
+            for m in accdb_mappings:
+                if not isinstance(m, dict):
+                    continue
+                m_igas = _parse_iga_tokens(m.get("igas") or "")
+                if not m_igas:
+                    continue
+                m_pi = str(m.get("pi") or m.get("pi_id") or "").strip().lower().rstrip(".")
+                m_pgo = str(m.get("pgo_id") or m.get("pgo") or "").strip().lower()
+                if m_pi:
+                    pi_iga_map[m_pi] = m_igas
+                if m_pgo:
+                    b = course_pgo_iga.setdefault(m_pgo, [])
+                    for g in m_igas:
+                        if g not in b:
+                            b.append(g)
+            for pk, igas_v in course_pgo_iga.items():
+                pgo_iga_map[pk] = igas_v
+
+        acc_pi_iga, acc_pgo_iga = _get_accdb_pi_iga_maps()
+        for pi_k, igas_v in acc_pi_iga.items():
+            if igas_v:
+                pi_iga_map[pi_k] = igas_v
+        for pk, igas_v in acc_pgo_iga.items():
+            if igas_v:
+                pgo_iga_map[pk] = igas_v
 
     resolved: List[str] = []
     for pi_c in pi_codes:
@@ -726,8 +741,7 @@ def _resolve_clo_iga_and_cdio(
     pi_codes: List[str] = []
     if raw_pi:
         for line in re.split(r"[;\n]+", raw_pi):
-            m_pi = re.match(r"^([a-m]\.\d+|\d{1,2}\.\d+)", line.strip(), re.I)
-            if m_pi:
+            for m_pi in re.finditer(r"(?:^|,)\s*(?:PI[-\s]*)?([a-m]\.\d+|\d{1,2}\.\d+)\b", line.strip(), re.I):
                 pc = m_pi.group(1).lower()
                 if pc not in pi_codes:
                     pi_codes.append(pc)
@@ -757,7 +771,7 @@ def _resolve_clo_iga_and_cdio(
             raw_itu = m_itu.group(1)
     itu = _normalize_itu(raw_itu, ied_fallback=ied)
 
-    # 1. Resolve IGAs: explicit fields first, else program_structures fallback
+    # 1. Resolve IGAs: explicit fields first, else dynamic ACCDB / program_structures fallback
     igas = _parse_iga_tokens(co.get("iga_aligned") or co.get("iga") or co.get("igas") or "")
     if not igas:
         if not pgo_keys and accdb_mappings:
@@ -770,9 +784,26 @@ def _resolve_clo_iga_and_cdio(
                     fallback_pgo_keys.append(pk)
                 if pi_c and pi_c not in fallback_pis:
                     fallback_pis.append(pi_c)
-            igas = _resolve_iga_from_program_structure(fallback_pgo_keys, fallback_pis, prog_code)
+            igas = _resolve_iga_from_program_structure(
+                fallback_pgo_keys,
+                fallback_pis,
+                prog_code,
+                accdb_mappings=accdb_mappings,
+            )
         else:
-            igas = _resolve_iga_from_program_structure(pgo_keys, pi_codes, prog_code)
+            effective_pi_codes = list(pi_codes)
+            if not effective_pi_codes and pgo_keys and accdb_mappings:
+                for m in accdb_mappings:
+                    pk = str(m.get("pgo_id") or "").strip().lower()
+                    pi_c = str(m.get("pi") or "").strip().lower().rstrip(".")
+                    if pk in pgo_keys and pi_c and pi_c not in effective_pi_codes:
+                        effective_pi_codes.append(pi_c)
+            igas = _resolve_iga_from_program_structure(
+                pgo_keys,
+                effective_pi_codes,
+                prog_code,
+                accdb_mappings=accdb_mappings,
+            )
 
     # 2. Resolve CDIO standards & explicit skills
     cdio_skills_map: Dict[str, List[str]] = {}

@@ -521,7 +521,80 @@ def get_curriculum_flowchart_data(program_code: str = "BSEE") -> Dict[str, Any]:
     pgo_list = accdb_curriculum.get_accdb_pgo_pi_tree()
 
     import cdio_iga_engine
+    acc_pi_iga_map, _ = cdio_iga_engine._get_accdb_pi_iga_maps() if is_bsee else ({}, {})
+    pgo_meta_by_id: Dict[str, Dict[str, Any]] = {}
+    pi_meta_by_id: Dict[str, Dict[str, Any]] = {}
+    for p_item in pgo_list:
+        if not isinstance(p_item, dict):
+            continue
+        p_id = str(p_item.get("pgo_id") or p_item.get("pgo") or "").strip().lower()
+        if p_id:
+            pgo_meta_by_id[p_id] = p_item
+        for pi_item in (p_item.get("pis") or []):
+            if not isinstance(pi_item, dict):
+                continue
+            pi_id = str(pi_item.get("pi_id") or pi_item.get("pi") or "").strip().lower().rstrip(".")
+            if pi_id:
+                if is_bsee:
+                    dyn_igas = acc_pi_iga_map.get(pi_id) or cdio_iga_engine._resolve_iga_from_program_structure(
+                        [p_id], [pi_id], prog_clean
+                    )
+                    if dyn_igas:
+                        pi_item["igas"] = list(dyn_igas)
+                pi_meta_by_id[pi_id] = pi_item
+
     for c in courses_list:
+        course_igas: List[str] = []
+        raw_mappings = c.get("pgo_pi_mappings") or []
+        if is_bsee and raw_mappings:
+            for m in raw_mappings:
+                if not isinstance(m, dict):
+                    continue
+                pi_k = str(m.get("pi") or "").strip().lower().rstrip(".")
+                pgo_k = str(m.get("pgo_id") or (pi_k.split(".", 1)[0] if "." in pi_k else "")).strip().lower()
+                if pgo_k and not m.get("pgo_id"):
+                    m["pgo_id"] = pgo_k
+                if pgo_k and not m.get("pgo"):
+                    m["pgo"] = f"PGO {pgo_k}"
+                p_meta = pgo_meta_by_id.get(pgo_k, {})
+                pi_meta = pi_meta_by_id.get(pi_k, {})
+                if p_meta:
+                    if not m.get("pgo_keyword"):
+                        m["pgo_keyword"] = p_meta.get("keyword") or ""
+                    if not m.get("pgo_description"):
+                        m["pgo_description"] = p_meta.get("description") or ""
+                if pi_meta and not m.get("pi_description"):
+                    m["pi_description"] = pi_meta.get("description") or ""
+
+                if pi_k and pi_k in acc_pi_iga_map:
+                    resolved_igas = acc_pi_iga_map[pi_k]
+                    m["igas"] = ", ".join(resolved_igas)
+                else:
+                    existing_igas = cdio_iga_engine._parse_iga_tokens(m.get("igas") or "")
+                    if existing_igas:
+                        resolved_igas = existing_igas
+                    elif pi_k or pgo_k:
+                        resolved_igas = cdio_iga_engine._resolve_iga_from_program_structure(
+                            [pgo_k] if pgo_k else [],
+                            [pi_k] if pi_k else [],
+                            prog_clean,
+                        )
+                        if resolved_igas:
+                            m["igas"] = ", ".join(resolved_igas)
+                    else:
+                        resolved_igas = []
+                for g in resolved_igas:
+                    if g not in course_igas:
+                        course_igas.append(g)
+
+            if not c.get("pgo_pi"):
+                c["pgo_pi"] = "; ".join(
+                    f"{m.get('pgo') or ('PGO ' + m.get('pgo_id', ''))}-{m.get('pi', '')} [{m.get('ied', 'I')}]"
+                    for m in raw_mappings
+                    if isinstance(m, dict) and (m.get("pi") or m.get("pgo_id"))
+                )
+        c["iga_codes"] = course_igas
+
         mappings = cdio_iga_engine.derive_course_cdio_mappings(c, program_code=prog_clean)
         c["cdio_mappings"] = mappings
         c["cdio_codes"] = [m["code"] for m in mappings]

@@ -134,6 +134,98 @@ def get_user_pgo_scope(user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def _parse_iga_tokens(raw_val: Any) -> List[str]:
+    """Parses comma/semicolon/slash-separated IGA tokens into canonical ['IGA1', ...]."""
+    if not raw_val:
+        return []
+    text = ", ".join(str(x) for x in raw_val) if isinstance(raw_val, list) else str(raw_val)
+    found: List[str] = []
+    for tok in re.split(r"[,;/\n]+", text):
+        t = tok.strip().upper()
+        if not t:
+            continue
+        m = re.search(r"\bIGA\s*[-:]?\s*([1-5])\b", t)
+        if m:
+            code = f"IGA{m.group(1)}"
+            if code not in found:
+                found.append(code)
+            continue
+        m_bare = re.fullmatch(r"([1-5])", t)
+        if m_bare:
+            code = f"IGA{m_bare.group(1)}"
+            if code not in found:
+                found.append(code)
+    return found
+
+
+def _get_accdb_pi_iga_maps(
+    pgo_tree: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[Dict[str, List[str]], Dict[str, List[str]]]:
+    """
+    Dynamically reads authoritative BSEE PI->IGA and PGO->IGA mappings from
+    `accdb_curriculum.get_accdb_pgo_pi_tree()` (or passed `pgo_tree`) and
+    `accdb_curriculum._load_cloud_curriculum_bundle()` (`pgo_pi_iga` & `pgo_pi_tree`).
+    """
+    pi_iga_map: Dict[str, List[str]] = {}
+    pgo_iga_map: Dict[str, List[str]] = {}
+
+    def _merge_igas(target: Dict[str, List[str]], key: str, raw_igas: Any) -> None:
+        parsed = _parse_iga_tokens(raw_igas)
+        if not key or not parsed:
+            return
+        bucket = target.setdefault(key, [])
+        for g in parsed:
+            if g not in bucket:
+                bucket.append(g)
+
+    def _ingest_tree(tree: Any) -> None:
+        if not isinstance(tree, list):
+            return
+        for pgo_item in tree:
+            if not isinstance(pgo_item, dict):
+                continue
+            p_id = str(pgo_item.get("pgo_id") or pgo_item.get("pgo") or "").strip().lower()
+            if p_id:
+                _merge_igas(pgo_iga_map, p_id, pgo_item.get("igas") or "")
+            for pi_item in (pgo_item.get("pis") or []):
+                if not isinstance(pi_item, dict):
+                    continue
+                pi_id = str(pi_item.get("pi_id") or pi_item.get("pi") or "").strip().lower().rstrip(".")
+                pi_igas = _parse_iga_tokens(pi_item.get("igas") or "")
+                if pi_id and pi_igas:
+                    _merge_igas(pi_iga_map, pi_id, pi_igas)
+                    if p_id:
+                        _merge_igas(pgo_iga_map, p_id, pi_igas)
+
+    if pgo_tree is not None:
+        _ingest_tree(pgo_tree)
+    else:
+        try:
+            _ingest_tree(accdb_curriculum.get_accdb_pgo_pi_tree())
+        except Exception:
+            pass
+
+    try:
+        bundle = accdb_curriculum._load_cloud_curriculum_bundle()
+        if isinstance(bundle, dict):
+            raw_pi_iga = bundle.get("pgo_pi_iga")
+            if isinstance(raw_pi_iga, dict):
+                for raw_pi_k, raw_iga_v in raw_pi_iga.items():
+                    pi_k = str(raw_pi_k or "").strip().lower().rstrip(".")
+                    if not pi_k:
+                        continue
+                    parsed = _parse_iga_tokens(raw_iga_v)
+                    if parsed and pi_k not in pi_iga_map:
+                        pi_iga_map[pi_k] = parsed
+                    if parsed and "." in pi_k:
+                        _merge_igas(pgo_iga_map, pi_k.split(".", 1)[0], parsed)
+            _ingest_tree(bundle.get("pgo_pi_tree"))
+    except Exception:
+        pass
+
+    return pi_iga_map, pgo_iga_map
+
+
 def _build_accdb_course_lookup() -> Dict[str, Dict[str, Any]]:
     """Builds a normalized lookup map from course code -> ACCDB course metadata & PGO-PI mappings."""
     lookup: Dict[str, Dict[str, Any]] = {}
@@ -165,6 +257,7 @@ def _resolve_clo_alignments(
     accdb_lookup: Dict[str, Dict[str, Any]],
     pgo_lookup: Dict[str, Dict[str, Any]],
     pi_lookup: Dict[str, Dict[str, Any]],
+    pi_iga_lookup: Optional[Dict[str, List[str]]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Resolves a single syllabus CLO dictionary to structured (PGO, PI, I-E-D) alignment dicts.
@@ -184,6 +277,7 @@ def _resolve_clo_alignments(
     # Index ACCDB mappings by (pgo_id, pi_id) and by pgo_id
     ied_by_pgo_pi: Dict[Tuple[str, str], str] = {}
     ied_by_pgo: Dict[str, str] = {}
+    igas_by_pgo_pi: Dict[Tuple[str, str], List[str]] = {}
     for m in accdb_mappings:
         pid = str(m.get("pgo_id") or "").strip().lower()
         pi = str(m.get("pi") or "").strip().lower().rstrip(".")
@@ -194,10 +288,29 @@ def _resolve_clo_alignments(
             ied = "E"
         else:
             ied = "I"
+        m_igas = _parse_iga_tokens(m.get("igas") or "")
         if pid and pi:
             ied_by_pgo_pi[(pid, pi)] = ied
+            if m_igas:
+                igas_by_pgo_pi[(pid, pi)] = m_igas
         if pid and pid not in ied_by_pgo:
             ied_by_pgo[pid] = ied
+
+    if pi_iga_lookup is None:
+        pi_iga_lookup, _ = _get_accdb_pi_iga_maps()
+
+    explicit_co_igas = _parse_iga_tokens(co.get("iga_aligned") or co.get("iga") or co.get("igas") or "")
+
+    def _resolve_pi_igas(pid: str, pi_c: str) -> List[str]:
+        if explicit_co_igas:
+            return list(explicit_co_igas)
+        dyn = (pi_iga_lookup or {}).get(pi_c)
+        if dyn:
+            return list(dyn)
+        from_course = igas_by_pgo_pi.get((pid, pi_c))
+        if from_course:
+            return list(from_course)
+        return _parse_iga_tokens(pi_lookup.get(pi_c, {}).get("igas") or "")
 
     raw_pgo = str(co.get("program_outcomes") or "").strip()
     raw_pi = str(co.get("performance_indicator") or "").strip()
@@ -230,7 +343,7 @@ def _resolve_clo_alignments(
             line = line.strip()
             if not line:
                 continue
-            m_pi = re.match(r"^([a-m]\.\d+)\.?\s*(.*)$", line, re.I)
+            m_pi = re.match(r"^(?:PI[-\s]*)?([a-m]\.\d+)\.?\s*(.*)$", line, re.I)
             if m_pi:
                 pi_code = m_pi.group(1).lower()
                 pi_desc = m_pi.group(2).strip() or (pi_lookup.get(pi_code, {}).get("description", ""))
@@ -269,6 +382,7 @@ def _resolve_clo_alignments(
                 "pi_description": pi_desc or pi_lookup.get(pi_code, {}).get("description") or f"Indicator {pi_code}",
                 "ied": ied,
                 "ied_label": IED_LABELS.get(ied, "Introductory"),
+                "igas": _resolve_pi_igas(pgo_id, pi_code),
             })
 
     # Case 2: Syllabus specifies PGOs without structured PI codes
@@ -301,6 +415,7 @@ def _resolve_clo_alignments(
                 "pi_description": raw_pi or pi_lookup.get(pi_code, {}).get("description") or f"Indicator {pi_code}",
                 "ied": ied,
                 "ied_label": IED_LABELS.get(ied, "Introductory"),
+                "igas": _resolve_pi_igas(pgo_id, pi_code),
             })
 
     # Case 3: Syllabus CLO has empty PGO/PI strings -> fall back to ACCDB relational definitions for the course
@@ -328,6 +443,7 @@ def _resolve_clo_alignments(
                 "pi_description": m.get("pi_description") or pi_lookup.get(pi_code, {}).get("description") or f"Indicator {pi_code}",
                 "ied": ied,
                 "ied_label": IED_LABELS.get(ied, "Introductory"),
+                "igas": _resolve_pi_igas(pgo_id, pi_code),
             })
 
     return alignments
@@ -602,6 +718,7 @@ def build_program_pgo_pi_directory(
         str(p.get("pgo_id") or p.get("pgo") or "").strip().lower(): p
         for p in (pgo_tree or [])
     }
+    acc_pi_iga_map, acc_pgo_iga_map = _get_accdb_pi_iga_maps(pgo_tree)
     live_pgo_by_key: Dict[str, Dict[str, Any]] = {
         str(p.get("pgo_id") or "").strip().lower(): p
         for p in (final_pgos or [])
@@ -644,13 +761,34 @@ def build_program_pgo_pi_directory(
             live_pgo = live_pgo_by_key.get(pkey) if norm_code == "EE" else None
 
             raw_pis = list(p_item.get("pis") or [])
-            if not raw_pis and acc_pgo:
+            if norm_code == "EE" and acc_pgo and (acc_pgo.get("pis") or []):
+                struct_pis_by_code = {
+                    re.sub(r"^pi[-\s]*", "", str(spi.get("pi_code") or spi.get("pi_id") or "").strip().lower()).strip("."): spi
+                    for spi in raw_pis
+                    if isinstance(spi, dict)
+                }
+                merged_pis = []
+                for pi in (acc_pgo.get("pis") or []):
+                    pi_c = str(pi.get("pi_id") or pi.get("pi") or "").strip()
+                    pi_k = re.sub(r"^pi[-\s]*", "", pi_c.lower()).strip(".")
+                    s_pi = struct_pis_by_code.get(pi_k, {})
+                    dyn_igas = acc_pi_iga_map.get(pi_k) or _parse_iga_tokens(pi.get("igas") or "")
+                    igas_str = ", ".join(dyn_igas) if dyn_igas else str(s_pi.get("igas") or "").strip()
+                    desc = str(pi.get("description") or s_pi.get("description") or "").strip()
+                    merged_pis.append({
+                        "pi_code": pi_c,
+                        "description": desc,
+                        "full_text": str(pi.get("full_text") or pi.get("label") or s_pi.get("full_text") or desc).strip(),
+                        "igas": igas_str,
+                    })
+                raw_pis = merged_pis
+            elif not raw_pis and acc_pgo:
                 raw_pis = [
                     {
                         "pi_code": str(pi.get("pi_id") or "").strip(),
                         "description": str(pi.get("description") or "").strip(),
                         "full_text": str(pi.get("label") or pi.get("description") or "").strip(),
-                        "igas": "",
+                        "igas": ", ".join(_parse_iga_tokens(pi.get("igas") or "")),
                     }
                     for pi in (acc_pgo.get("pis") or [])
                 ]
@@ -663,23 +801,42 @@ def build_program_pgo_pi_directory(
             pis_out: List[Dict[str, Any]] = []
             for pi in raw_pis:
                 pi_code = str(pi.get("pi_code") or pi.get("pi_id") or "").strip()
-                pi_norm = pi_code.lower().lstrip("pi-").strip(".")
+                pi_norm = re.sub(r"^pi[-\s]*", "", pi_code.lower()).strip(".")
                 if not is_program_wide and faculty_aligned_pis:
                     if pi_norm not in faculty_aligned_pis and pi_code.lower() not in faculty_aligned_pis:
                         # If faculty has PGO aligned but no granular PI match recorded, still keep if no PI list matched
                         if any(al.startswith(f"{pkey}.") for al in faculty_aligned_pis):
                             continue
                 live_pi = pi_node_lookup.get(pi_norm) if norm_code == "EE" else None
+                pi_igas_str = str(pi.get("igas") or "").strip()
+                if norm_code == "EE" and pi_norm in acc_pi_iga_map and acc_pi_iga_map[pi_norm]:
+                    pi_igas_str = ", ".join(acc_pi_iga_map[pi_norm])
                 pis_out.append({
                     "pi_code": pi_code,
                     "description": str(pi.get("description") or "").strip(),
                     "full_text": str(pi.get("full_text") or pi.get("description") or "").strip(),
-                    "igas": str(pi.get("igas") or "").strip(),
+                    "igas": pi_igas_str,
                     "is_aligned": bool(live_pi and live_pi.get("is_aligned")),
                     "avg_grade": live_pi.get("avg_grade") if live_pi else None,
                     "attainment_rate_pct": live_pi.get("attainment_rate_pct") if live_pi else None,
                     "ied_levels": live_pi.get("ied_levels") or [] if live_pi else [],
                 })
+
+            pgo_igas_str = str(p_item.get("igas") or "").strip()
+            if norm_code == "EE":
+                acc_pgo_igas = _parse_iga_tokens(acc_pgo.get("igas") if acc_pgo else "")
+                if acc_pgo_igas:
+                    pgo_igas_str = ", ".join(acc_pgo_igas)
+                elif any(re.sub(r"^pi[-\s]*", "", x["pi_code"].lower()).strip(".") in acc_pi_iga_map for x in pis_out):
+                    union_igas: List[str] = []
+                    for x in pis_out:
+                        for g in _parse_iga_tokens(x.get("igas") or ""):
+                            if g not in union_igas:
+                                union_igas.append(g)
+                    if union_igas:
+                        pgo_igas_str = ", ".join(sorted(union_igas))
+                elif pkey in acc_pgo_iga_map and acc_pgo_iga_map[pkey]:
+                    pgo_igas_str = ", ".join(sorted(acc_pgo_iga_map[pkey]))
 
             prog_pi_count += len(pis_out)
             pgos_out.append({
@@ -690,7 +847,7 @@ def build_program_pgo_pi_directory(
                 "description": (acc_pgo.get("description") if acc_pgo else "") or str(p_item.get("description") or "").strip(),
                 "full_description": str(p_item.get("description") or "").strip(),
                 "short_label": str(p_item.get("short_label") or "").strip(),
-                "igas": str(p_item.get("igas") or "").strip(),
+                "igas": pgo_igas_str,
                 "is_aligned": bool(live_pgo and live_pgo.get("is_aligned")),
                 "avg_grade": live_pgo.get("avg_grade") if live_pgo else None,
                 "attainment_rate_pct": live_pgo.get("attainment_rate_pct") if live_pgo else None,
@@ -740,6 +897,7 @@ def build_pgo_assessment_report(
     scope = get_user_pgo_scope(user)
     pgo_tree = accdb_curriculum.get_accdb_pgo_pi_tree()
     accdb_lookup = _build_accdb_course_lookup()
+    acc_pi_iga_map, _ = _get_accdb_pi_iga_maps(pgo_tree)
 
     pgo_lookup: Dict[str, Dict[str, Any]] = {}
     pi_lookup: Dict[str, Dict[str, Any]] = {}
@@ -812,7 +970,7 @@ def build_pgo_assessment_report(
             bp = doc.get("blueprint") or {}
             c_code = (bp.get("metadata") or {}).get("course_code") or doc.get("course_code") or ""
             for co in (bp.get("course_outcomes") or []):
-                for al in _resolve_clo_alignments(c_code, co, accdb_lookup, pgo_lookup, pi_lookup):
+                for al in _resolve_clo_alignments(c_code, co, accdb_lookup, pgo_lookup, pi_lookup, pi_iga_lookup=acc_pi_iga_map):
                     faculty_aligned_pgos.add(al["pgo_id"])
                     faculty_aligned_pis.add(al["pi_id"])
 
@@ -909,7 +1067,7 @@ def build_pgo_assessment_report(
             if not isinstance(co, dict):
                 continue
             co_id = str(co.get("co_id") or co.get("code") or "CLO1").strip().upper()
-            aligns = _resolve_clo_alignments(c_code, co, accdb_lookup, pgo_lookup, pi_lookup)
+            aligns = _resolve_clo_alignments(c_code, co, accdb_lookup, pgo_lookup, pi_lookup, pi_iga_lookup=acc_pi_iga_map)
             # Apply I-E-D filter if requested
             if ied_flt in ("I", "E", "D"):
                 aligns = [a for a in aligns if a["ied"] == ied_flt]
@@ -1238,6 +1396,7 @@ def build_pgo_assessment_report(
             "pgo_id": b["pgo_id"],
             "pgo_label": b["pgo_label"],
             "description": b["description"],
+            "igas": list(acc_pi_iga_map.get(pi_id) or _parse_iga_tokens(pi_lookup.get(pi_id, {}).get("igas") or "")),
             "is_aligned": b["is_aligned"],
             "is_assessed": b["is_assessed"],
             "ied_levels": sorted(b["ied_levels"]),

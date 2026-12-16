@@ -4,7 +4,9 @@ import re
 from typing import Dict, List, Tuple
 from openpyxl import Workbook
 from openpyxl.drawing.image import Image as XLImage
+from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, TwoCellAnchor
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from PIL import Image as PILImage
 from openpyxl.utils import get_column_letter
 from openpyxl.formatting.rule import CellIsRule
 from openpyxl.chart import BarChart, Reference
@@ -18,18 +20,22 @@ from models import (
 )
 
 
-def _embed_xl_image(ws, img_path: str, anchor: str, width: int, height: int) -> None:
-    """Safely embeds an image into an openpyxl worksheet via an in-memory BytesIO copy."""
+def _embed_xl_image(ws, img_path: str, anchor, width: int, height: int) -> None:
+    """Safely embeds an image resized via Pillow to exact (width, height) px into a worksheet as PNG."""
     if not img_path or not os.path.exists(img_path):
         return
     try:
-        with open(img_path, "rb") as f:
-            raw = f.read()
-        if not raw:
-            return
-        img = XLImage(io.BytesIO(raw))
-        img.width = width
-        img.height = height
+        resample = getattr(getattr(PILImage, "Resampling", PILImage), "LANCZOS", PILImage.BICUBIC)
+        with PILImage.open(img_path) as pil_im:
+            if pil_im.mode not in ("RGBA", "RGB"):
+                pil_im = pil_im.convert("RGBA")
+            resized = pil_im.resize((int(width), int(height)), resample)
+            buf = io.BytesIO()
+            resized.save(buf, format="PNG")
+        buf.seek(0)
+        img = XLImage(buf)
+        img.width = int(width)
+        img.height = int(height)
         ws.add_image(img, anchor)
     except Exception:
         pass
@@ -342,6 +348,12 @@ def generate_class_record_workbook(blueprint) -> bytes:
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = 0
+    ws.page_margins.left = 0.7
+    ws.page_margins.right = 0.7
+    ws.page_margins.top = 0.75
+    ws.page_margins.bottom = 0.75
+    ws.page_margins.header = 0.3
+    ws.page_margins.footer = 0.3
 
     # Institutional Class Record Styles (conforming to samples/class record.xlsx)
     cr_hdr_fill = PatternFill("solid", fgColor="C0C0C0")
@@ -495,7 +507,7 @@ def generate_class_record_workbook(blueprint) -> bytes:
                     ws.merge_cells(start_row=15, start_column=curr_col, end_row=16, end_column=curr_col)
                     _style_cr_range(15, curr_col, 16, curr_col, fill=cr_hdr_fill, font=cr_f_reg, align=al_center)
 
-                    ws.column_dimensions[c_let].width = 10.0 if n_clos_for_it > 1 else 8.5
+                    ws.column_dimensions[c_let].width = 6.5 if n_clos_for_it > 1 else 5.5
 
                     cat_clo_entries.append((curr_col, it, clo_id, clo_pts, total_it_pts))
                     item_col_info.append({
@@ -529,7 +541,7 @@ def generate_class_record_workbook(blueprint) -> bytes:
             _style_cr_range(13, grd_col, 14, grd_col, fill=cr_hdr_fill, font=cr_f_reg, align=al_center)
             ws.merge_cells(start_row=15, start_column=grd_col, end_row=16, end_column=grd_col)
             _style_cr_range(15, grd_col, 16, grd_col, fill=cr_hdr_fill, font=cr_f_reg, align=al_center)
-            ws.column_dimensions[grd_let].width = 12.5
+            ws.column_dimensions[grd_let].width = 8.89
 
             if cat.assessment_type.upper() == "SA":
                 term_sa_col_letters.extend(cat_item_letters)
@@ -579,8 +591,9 @@ def generate_class_record_workbook(blueprint) -> bytes:
         ws.cell(row=8, column=term_start_col, value=(meta.lec_lab or "LECTURE").upper())
         _style_cr_range(8, term_start_col, 8, t_grd_col - 1, fill=cr_hdr_fill, font=cr_f_reg, align=al_center)
 
+        term_grade_lbl = "FINAL GRADE" if t_name.strip().lower() in ("finals", "final") else f"{t_name.upper()} GRADE"
         ws.merge_cells(start_row=8, start_column=t_grd_col, end_row=11, end_column=t_grd_col)
-        ws.cell(row=8, column=t_grd_col, value=f"{t_name.upper()} GRADE")
+        ws.cell(row=8, column=t_grd_col, value=term_grade_lbl)
         _style_cr_range(8, t_grd_col, 11, t_grd_col, fill=cr_hdr_fill, font=cr_f_reg, align=al_center)
 
         _style_cr_range(12, t_grd_col, 12, t_grd_col, fill=cr_hdr_fill, font=cr_f_reg, align=al_center)
@@ -591,7 +604,7 @@ def generate_class_record_workbook(blueprint) -> bytes:
 
         ws.merge_cells(start_row=15, start_column=t_grd_col, end_row=16, end_column=t_grd_col)
         _style_cr_range(15, t_grd_col, 16, t_grd_col, fill=cr_hdr_fill, font=cr_f_reg, align=al_center)
-        ws.column_dimensions[t_grd_let].width = 12.5
+        ws.column_dimensions[t_grd_let].width = 10.0
 
         for s_idx in range(num_students):
             r_num = 18 + s_idx
@@ -626,10 +639,10 @@ def generate_class_record_workbook(blueprint) -> bytes:
     _style_cr_range(7, afg_col, 7, rem_col, fill=cr_hdr_fill, font=cr_f_reg, align=al_center)
 
     for col_i, lbl8, lbl13, width in [
-        (afg_col, "AVERAGE FINAL GRADE", "AFG", 13.5),
+        (afg_col, "AVERAGE FINAL GRADE", "AFG", 11.5),
         (afg_rnd_col, "AFG (Final, Rounded)", "AFG (Rounded)", 14.5),
-        (fin_col, "GRADES", "FINAL", 11.0),
-        (rem_col, "REMARKS", "", 12.5),
+        (fin_col, "GRADES", "FINAL", 9.5),
+        (rem_col, "REMARKS", "", 10.5),
     ]:
         ws.merge_cells(start_row=8, start_column=col_i, end_row=11, end_column=col_i)
         ws.cell(row=8, column=col_i, value=lbl8)
@@ -777,9 +790,8 @@ def generate_class_record_workbook(blueprint) -> bytes:
     for ci in range(1, rem_col + 1):
         ws.cell(row=6, column=ci).border = cr_bottom_b
 
-    for r_i in range(7, 17):
-        ws.row_dimensions[r_i].height = 13.8 if r_i <= 10 else 13.2
-    ws.row_dimensions[17].height = 13.8
+    for r_i in range(7, 18):
+        ws.row_dimensions[r_i].height = 13.8 if r_i <= 8 else 13.2
 
     # =========================================================================
     # TRANSMUTATION LOOKUP TABLE (Matches AK7:AL17 in Math 211.xlsm)
@@ -825,7 +837,7 @@ def generate_class_record_workbook(blueprint) -> bytes:
 
     for s_idx in range(num_students):
         r_num = 18 + s_idx
-        ws.row_dimensions[r_num].height = 13.8
+        ws.row_dimensions[r_num].height = 13.2
         st_obj = students[s_idx] if s_idx < len(students) else None
 
         c_no = ws.cell(row=r_num, column=1, value=s_idx + 1)
@@ -902,7 +914,7 @@ def generate_class_record_workbook(blueprint) -> bytes:
 
     ws.cell(row=last_student_row + 1, column=3, value="---nothing follows---")
     _style_cr_range(last_student_row + 1, 1, last_student_row + 1, last_main_tbl_col, fill=cr_no_fill, font=cr_f_reg, align=al_center)
-    ws.row_dimensions[last_student_row + 1].height = 13.8
+    ws.row_dimensions[last_student_row + 1].height = 13.2
 
     # =========================================================================
     # PORTION 2: SIDE PANEL — COURSE LEARNING OUTCOME ASSESSMENT REPORT
@@ -914,15 +926,32 @@ def generate_class_record_workbook(blueprint) -> bytes:
     for idx_co in range(len(outcomes)):
         ws.column_dimensions[get_column_letter(rpt_col + 1 + idx_co)].width = 16.0
 
-    # Embed 3 anchored institutional logos via BytesIO copies
+    # Embed 3 anchored institutional logos via resized BytesIO PNGs + TwoCellAnchor
     base_dir = os.path.dirname(os.path.abspath(__file__))
-    usep_logo_path = os.path.join(base_dir, "static", "logo_1_Image39.jpg")
+    usep_logo_path = os.path.join(base_dir, "static", "cr_usep_logo.png")
+    if not os.path.exists(usep_logo_path):
+        usep_logo_path = os.path.join(base_dir, "static", "logo_1_Image39.jpg")
     if not os.path.exists(usep_logo_path):
         usep_logo_path = os.path.join(base_dir, "static", "image1.jpg")
-    coe_logo_path = os.path.join(base_dir, "static", "coe_logo.png")
-    _embed_xl_image(ws, usep_logo_path, "A1", 108, 96)
-    _embed_xl_image(ws, coe_logo_path, f"{get_column_letter(max(1, rem_col - 2))}1", 108, 96)
-    _embed_xl_image(ws, usep_logo_path, f"{rpt_let_1}1", 100, 88)
+    coe_logo_path = os.path.join(base_dir, "static", "cr_coe_logo.png")
+    if not os.path.exists(coe_logo_path):
+        coe_logo_path = os.path.join(base_dir, "static", "coe_logo.png")
+
+    logo_1_anchor = TwoCellAnchor(
+        _from=AnchorMarker(col=0, row=0, colOff=0, rowOff=0),
+        to=AnchorMarker(col=2, row=5, colOff=246380, rowOff=20320),
+    )
+    logo_2_anchor = TwoCellAnchor(
+        _from=AnchorMarker(col=max(1, rem_col - 3), row=0, colOff=474345, rowOff=0),
+        to=AnchorMarker(col=max(2, rem_col), row=4, colOff=17780, rowOff=136803),
+    )
+    logo_3_anchor = TwoCellAnchor(
+        _from=AnchorMarker(col=max(0, rpt_col - 1), row=0, colOff=0, rowOff=0),
+        to=AnchorMarker(col=rpt_col, row=5, colOff=0, rowOff=0),
+    )
+    _embed_xl_image(ws, usep_logo_path, logo_1_anchor, 106, 94)
+    _embed_xl_image(ws, coe_logo_path, logo_2_anchor, 105, 88)
+    _embed_xl_image(ws, usep_logo_path, logo_3_anchor, 96, 84)
 
     end_clo_rpt_col = max(rpt_col + len(outcomes), rpt_col + 1)
     ws.merge_cells(start_row=8, start_column=rpt_col, end_row=8, end_column=end_clo_rpt_col)
@@ -1376,9 +1405,9 @@ def generate_class_record_workbook(blueprint) -> bytes:
         _style_cr_range(refl_val_row, c_start, refl_val_row, c_end, fill=cr_no_fill, font=cr_f_reg, align=al_left)
     ws.row_dimensions[refl_val_row].height = 65
 
-    ws.column_dimensions["A"].width = 5.0
-    ws.column_dimensions["B"].width = 13.0
-    ws.column_dimensions["C"].width = 30.0
+    ws.column_dimensions["A"].width = 3.0
+    ws.column_dimensions["B"].width = 9.5
+    ws.column_dimensions["C"].width = 26.22
     ws.freeze_panes = "D18"
 
     # =========================================================================
