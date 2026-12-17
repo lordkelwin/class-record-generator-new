@@ -3780,6 +3780,7 @@
           <div id="wfStatusDescription">Loading approval status...</div>
           <div id="wfSignaturesSummary" style="font-size:0.75rem; color:#475569;"></div>
         </div>
+        <div id="wfChangesDetectedContainer" style="margin-top:10px;"></div>
 
     <!-- Official Syllabus Approved Lock Banner -->
     <div id="syllabusApprovedLockBanner" style="display:none; background:#fef2f2; border:1.5px solid #f87171; border-radius:10px; padding:14px 18px; margin-bottom:16px; box-shadow:0 2px 6px rgba(220,38,38,0.08);">
@@ -7068,9 +7069,9 @@
 
   function computeApprovalsSummaryHash(data) {
     if (!data) return "";
-    const act = (data.pending_action_for_me || []).map(x => `${x.id}:${x.workflow?.status || ''}`).join(",");
+    const act = (data.pending_action_for_me || []).map(x => `${x.id}:${x.workflow?.status || ''}:${x.change_detected ? 1 : 0}:${x.diff_count || 0}`).join(",");
     const crAct = (data.pending_cr_action_for_me || []).map(x => `${x.id}:${x.class_record_workflow?.status || ''}`).join(",");
-    const subs = (data.my_submitted_requests || []).map(x => `${x.id}:${x.workflow?.status || ''}`).join(",");
+    const subs = (data.my_submitted_requests || []).map(x => `${x.id}:${x.workflow?.status || ''}:${x.change_detected ? 1 : 0}:${x.diff_count || 0}`).join(",");
     const inst = (data.institutional_requests || []).length;
     return `${data.pending_count || 0}|${act}|${crAct}|${subs}|${inst}`;
   }
@@ -8166,6 +8167,25 @@
           }
         }
 
+        if (res.status === 423) {
+          let errJson = {};
+          try { errJson = await res.json(); } catch (_) {}
+          clearTimeout(deltaSaveTimer);
+          deltaSaveTimer = null;
+          lastFailedDeltaSnapshot = null;
+          if (targetCourseId === currentCourseId) {
+            if (currentWorkflow && errJson.workflow_status) {
+              currentWorkflow.status = errJson.workflow_status;
+              currentWorkflow.is_locked = true;
+            }
+            checkSyllabusLock();
+            renderWorkflowStepper({ skipAckReload: true });
+            setCourseSaveStatusBadge("ready", "In Review — Locked");
+            showLiveToast(errJson.error || "Syllabus is currently In Review and locked against edits.", "warning");
+          }
+          return;
+        }
+
         if (!res.ok) {
           let errText = `HTTP ${res.status}`;
           try {
@@ -8239,11 +8259,18 @@
 
   function isSyllabusWorkflowLockedForEdits(wf = currentWorkflow) {
     if (!wf) return false;
+    const inReview = (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.isInReview === "function")
+      ? window.SyllabusReviewGuard.isInReview(wf)
+      : [
+          "for_committee_review", "for_committee_chair", "for_program_head",
+          "for_qa_countersign", "for_student_acknowledgment", "for_dean_approval",
+          "revision_for_program_head", "revision_for_associate_dean", "revision_for_dean"
+        ].includes(wf.status);
     return Boolean(
       isSyllabusWorkflowApproved(wf) ||
+      inReview ||
       wf.is_locked === true ||
-      wf.locked === true ||
-      ["revision_for_program_head", "revision_for_associate_dean", "revision_for_dean"].includes(wf.status)
+      wf.locked === true
     );
   }
 
@@ -8259,7 +8286,7 @@
   function computeWorkflowSyncHash(wf) {
     if (!wf) return "";
     const st = wf.student_ack_stats || {};
-    return `${wf.status || ''}:${(wf.signatures || []).length}:${(wf.student_acknowledgments || []).length}:${Boolean(wf.is_locked ?? wf.locked)}:${st.total_acknowledged ?? ''}:${st.total_students ?? ''}`;
+    return `${wf.status || ''}:${(wf.signatures || []).length}:${(wf.student_acknowledgments || []).length}:${Boolean(wf.is_locked ?? wf.locked)}:${st.total_acknowledged ?? ''}:${st.total_students ?? ''}:${Boolean(wf.change_detected)}:${wf.diff_count ?? 0}:${(wf.change_bypass_log || []).length}`;
   }
 
   function getCurrentCoursePayload() {
@@ -8361,12 +8388,34 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload)
         });
+        if (res.status === 423) {
+          const errData = await res.json().catch(() => ({}));
+          clearTimeout(autoSaveTimer);
+          autoSaveTimer = null;
+          if (currentWorkflow && errData.workflow_status) {
+            currentWorkflow.status = errData.workflow_status;
+            currentWorkflow.is_locked = true;
+          }
+          checkSyllabusLock();
+          renderWorkflowStepper({ skipAckReload: true });
+          setCourseSaveStatusBadge("ready", "In Review — Locked");
+          showLiveToast(errData.error || "Syllabus is currently In Review and locked against edits.", "warning");
+          return;
+        }
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.error || `HTTP ${res.status}`);
+        }
       } else {
         res = await fetch("/api/courses", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload)
         });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.error || `HTTP ${res.status}`);
+        }
         const created = await res.json();
         currentCourseId = created.course.id;
         localStorage.setItem("usep_active_course_id", currentCourseId);
@@ -9516,6 +9565,10 @@
   }
 
   async function analyzeSamplePdf() {
+    if (isSyllabusWorkflowLockedForEdits()) {
+      showLiveToast("🔒 Syllabus is currently locked (In Review or Approved). Unlock or create a new subject first.", "warning");
+      return;
+    }
     const fd = new FormData();
     fd.append("use_sample", "true");
     fd.append("use_ai", document.getElementById("useAiToggle").checked ? "true" : "false");
@@ -9535,6 +9588,10 @@
   }
 
   async function uploadAndAnalyzePdf() {
+    if (isSyllabusWorkflowLockedForEdits()) {
+      showLiveToast("🔒 Active syllabus is locked (In Review or Approved). Please switch to an editable course or create a new subject.", "warning");
+      return;
+    }
     const fileInput = document.getElementById("syllabusPdfInput");
     if (!fileInput.files || !fileInput.files.length) {
       alert("Please select a PDF syllabus file or image first.");
@@ -17792,7 +17849,13 @@
             btnSign.title = `Dean cannot approve until student acknowledgment reaches at least 80% (currently ${ackStats.percentage}%).`;
           } else {
             btnSign.innerHTML = "✍️ Final Approval & Lock-in (Dean)";
-            btnSign.onclick = () => openSignatureModal("approve");
+            btnSign.onclick = () => {
+              if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.openSyllabusInspectionModal === "function") {
+                window.SyllabusReviewGuard.openSyllabusInspectionModal(currentCourseId);
+              } else {
+                openSignatureModal("approve");
+              }
+            };
           }
           btnContainer.appendChild(btnSign);
         } else {
@@ -17884,6 +17947,19 @@
       } else {
         const names = sigs.map(s => `${s.label} (${s.full_name})`).join(" &bull; ");
         sigSumEl.innerHTML = `<strong>Signed (${sigs.length}):</strong> ${names}`;
+      }
+    }
+
+    // Changes Detected Since Submission banner & diff table
+    const changesContainer = document.getElementById("wfChangesDetectedContainer");
+    if (changesContainer) {
+      if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.renderChangesDetectedBannerHtml === "function") {
+        changesContainer.innerHTML = window.SyllabusReviewGuard.renderChangesDetectedBannerHtml(wf, currentCourseId, {
+          canAct: Boolean(wf.can_sign || currentUser?.role === "admin"),
+          context: "stepper",
+        });
+      } else {
+        changesContainer.innerHTML = "";
       }
     }
 
@@ -18377,47 +18453,95 @@
     }
   }
 
-  // Enforce Syllabus Lock on Tab 1 when approved
+  // Enforce Syllabus Lock on Tab 1 when In Review, Revision Pending, or Approved
   function checkSyllabusLock() {
     const isApproved = isSyllabusWorkflowApproved(currentWorkflow);
-    const isRevisionPending = currentWorkflow && ["revision_for_program_head", "revision_for_associate_dean", "revision_for_dean"].includes(currentWorkflow.status);
-    const isLocked = isApproved || isRevisionPending;
+    const isRevisionPending = Boolean(currentWorkflow && ["revision_for_program_head", "revision_for_associate_dean", "revision_for_dean"].includes(currentWorkflow.status));
+    const isInReview = Boolean(
+      !isApproved &&
+      !isRevisionPending &&
+      currentWorkflow &&
+      ((window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.isInReview === "function")
+        ? window.SyllabusReviewGuard.isInReview(currentWorkflow)
+        : ["for_committee_review", "for_committee_chair", "for_program_head", "for_qa_countersign", "for_student_acknowledgment", "for_dean_approval"].includes(currentWorkflow.status))
+    );
+    const isLocked = Boolean(
+      isApproved ||
+      isRevisionPending ||
+      isInReview ||
+      (currentWorkflow && (currentWorkflow.is_locked === true || currentWorkflow.locked === true))
+    );
+
+    if (isInReview || isApproved || isRevisionPending) {
+      if (typeof autoSaveTimer !== "undefined" && autoSaveTimer) {
+        clearTimeout(autoSaveTimer);
+        autoSaveTimer = null;
+      }
+      if (typeof deltaSaveTimer !== "undefined" && deltaSaveTimer) {
+        clearTimeout(deltaSaveTimer);
+        deltaSaveTimer = null;
+      }
+    }
+
     const banner = document.getElementById("syllabusApprovedLockBanner");
     if (banner) {
+      banner.classList.remove("srg-lock-banner--in-review", "srg-lock-banner--approved", "srg-lock-banner--revision");
+      banner.style.background = "";
+      banner.style.borderColor = "";
       if (isRevisionPending) {
         banner.style.display = "block";
-        banner.style.background = "var(--usep-warning-bg, #fffbeb)";
-        banner.style.borderColor = "var(--usep-warning-bright, #f59e0b)";
+        banner.classList.add("srg-lock-banner--revision");
         banner.innerHTML = `
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
             <div style="display:flex; align-items:center; gap:12px;">
               <span style="font-size:2rem; line-height:1;">📝</span>
               <div>
-                <h4 style="margin:0 0 3px; color:var(--usep-warning-dark, #92400e); font-size:1.02rem;">Syllabus Revision Request In Review (${escapeHtml(currentWorkflow.status_label || 'Pending Approval')})</h4>
-                <div style="font-size:0.8rem; color:var(--usep-warning-dark, #78350f); line-height:1.4;">
+                <h4 style="margin:0 0 3px; font-size:1.02rem;">Syllabus Revision Request In Review (${escapeHtml(currentWorkflow.status_label || 'Pending Approval')})</h4>
+                <div class="srg-lock-sub" style="font-size:0.8rem; line-height:1.4;">
                   Revision request submitted with reason: <em>"${escapeHtml(currentWorkflow.revision_reason || '')}"</em>.<br/>
                   The syllabus remains locked until final approval is granted by the College Dean.
                 </div>
               </div>
             </div>
             <div>
-              <span class="badge" style="background:var(--usep-warning-bg, #fef3c7); color:var(--usep-warning-dark, #92400e); font-weight:800; font-size:0.78rem; padding:6px 12px; border-radius:6px; border:1px solid var(--usep-warning-bright, #f59e0b);">
+              <span class="badge srg-lock-pill" style="font-weight:800; font-size:0.78rem; padding:6px 12px; border-radius:6px;">
                 ⏳ Awaiting ${escapeHtml(currentWorkflow.current_step_label || 'Approval')}
+              </span>
+            </div>
+          </div>
+        `;
+      } else if (isInReview) {
+        banner.style.display = "block";
+        banner.classList.add("srg-lock-banner--in-review");
+        banner.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+            <div style="display:flex; align-items:center; gap:12px;">
+              <span style="font-size:2rem; line-height:1;">🔒</span>
+              <div>
+                <h4 style="margin:0 0 3px; font-size:1.02rem;">🔒 In Review — Editing Locked (${escapeHtml(currentWorkflow.status_label || 'Under Review')})</h4>
+                <div class="srg-lock-sub" style="font-size:0.8rem; line-height:1.4;">
+                  This syllabus has been submitted for sequential institutional review and cannot be edited directly while under review.
+                  Any edits require the syllabus to be returned for revision by a reviewer.
+                </div>
+              </div>
+            </div>
+            <div>
+              <span class="badge srg-lock-pill" style="font-weight:800; font-size:0.78rem; padding:6px 12px; border-radius:6px;">
+                ⏳ Current Stage: ${escapeHtml(currentWorkflow.current_step_label || currentWorkflow.status_label || 'In Review')}
               </span>
             </div>
           </div>
         `;
       } else if (isApproved) {
         banner.style.display = "block";
-        banner.style.background = "var(--usep-danger-bg, #fef2f2)";
-        banner.style.borderColor = "var(--usep-danger-bright, #f87171)";
+        banner.classList.add("srg-lock-banner--approved");
         banner.innerHTML = `
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
             <div style="display:flex; align-items:center; gap:12px;">
               <span style="font-size:2rem; line-height:1;">🔒</span>
               <div>
-                <h4 style="margin:0 0 3px; color:var(--usep-danger-dark, #991b1b); font-size:1.02rem;">Official Syllabus is Approved &amp; Locked</h4>
-                <div style="font-size:0.8rem; color:var(--usep-danger-dark, #7f1d1d); line-height:1.4;">
+                <h4 style="margin:0 0 3px; font-size:1.02rem;">Official Syllabus is Approved &amp; Locked</h4>
+                <div class="srg-lock-sub" style="font-size:0.8rem; line-height:1.4;">
                   This course syllabus has completed all sequential approval stages and is officially locked.
                   Faculty cannot edit syllabus content directly. To make revisions, submit an official Request for Revision.
                 </div>
@@ -18438,31 +18562,131 @@
     const tabSyllabus = document.getElementById("tab-syllabus");
     if (!tabSyllabus) return;
 
+    const isCreatedCourse = Boolean(currentCourseId || (blueprint?.metadata?.course_code && blueprint?.metadata?.course_title));
+    const isStudentAckStage = Boolean(currentWorkflow && currentWorkflow.status === "for_student_acknowledgment");
+
     // Disable / enable syllabus form inputs (excluding the workflow card itself)
     const fields = tabSyllabus.querySelectorAll("input, select, textarea");
     fields.forEach(el => {
       if (el.closest("#syllabusWorkflowCard") || el.closest("#syllabusApprovedLockBanner") || el.id === "moreFacultySwitcher") return;
+      if (!isLocked && el.id === "meta_course_code" && isCreatedCourse) {
+        el.disabled = true;
+        return;
+      }
       el.disabled = isLocked;
     });
 
-    // Disable / enable modifying buttons inside syllabus cards
+    // Disable / enable modifying buttons inside syllabus cards (including OCR & dynamic add/remove buttons)
     const buttons = tabSyllabus.querySelectorAll("button");
     buttons.forEach(btn => {
       if (btn.closest("#syllabusWorkflowCard") || btn.closest("#syllabusApprovedLockBanner")) return;
+      if (isStudentAckStage && btn.closest("#studentAcknowledgmentCard")) {
+        btn.disabled = false;
+        return;
+      }
       const txt = (btn.textContent || "").trim();
+      const onclickAttr = btn.getAttribute("onclick") || "";
+      const isOcrBtn = btn.classList.contains("syl-ocr-btn") || onclickAttr.includes("openSyllabusOcrModal");
+      if (isOcrBtn || onclickAttr.includes("autoGenerateRubricsForAllAssessments")) {
+        btn.disabled = isLocked;
+        return;
+      }
       // Keep viewing, download, export, and quick jump buttons active
-      if (txt.includes("Download") || txt.includes("Generate") || txt.includes("Part ") || btn.getAttribute("onclick")?.includes("scrollToSyllabusSection") || btn.getAttribute("onclick")?.includes("exportSyllabusPdf")) {
+      if (
+        txt.includes("Download") ||
+        txt.includes("Part ") ||
+        onclickAttr.includes("scrollToSyllabusSection") ||
+        onclickAttr.includes("exportSyllabusPdf") ||
+        onclickAttr.includes("exportAcknowledgmentPdf")
+      ) {
         return;
       }
       btn.disabled = isLocked;
     });
 
+    const ocrApplyBtn = document.getElementById("syllabusOcrApplyBtn");
+    if (ocrApplyBtn && isLocked) {
+      ocrApplyBtn.disabled = true;
+    }
+
     const saveBtn = document.getElementById("btnSaveCourse");
     if (saveBtn) {
       saveBtn.disabled = isLocked;
-      if (isLocked) saveBtn.title = "Syllabus is locked.";
+      saveBtn.title = isLocked ? "Syllabus is locked while In Review or Approved." : "";
     }
   }
+
+  window.__srgHostBridge = {
+    getState: () => ({
+      currentCourseId,
+      currentWorkflow,
+      currentUser,
+      approvalsState,
+    }),
+    applyWorkflowUpdate: (courseId, nextWf, options = {}) => {
+      invalidateCourseCache(courseId);
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = null;
+      clearTimeout(deltaSaveTimer);
+      deltaSaveTimer = null;
+
+      if (nextWf && courseId === currentCourseId) {
+        const prevWf = currentWorkflow;
+        if (prevWf && nextWf.is_author === undefined && prevWf.is_author !== undefined) {
+          nextWf.is_author = prevWf.is_author;
+        }
+        currentWorkflow = nextWf;
+        if (currentCourse) currentCourse.workflow = nextWf;
+        lastWorkflowSyncHash = computeWorkflowSyncHash(nextWf);
+        if (options.syncPayloadHash && blueprint && typeof getCurrentCoursePayload === "function") {
+          const curP = getCurrentCoursePayload();
+          if (curP) lastSavedPayloadHash = computeCourseHash(curP);
+        }
+      }
+
+      if (approvalsState && courseId && nextWf) {
+        const isResolved = isSyllabusWorkflowApproved(nextWf) || nextWf.resolved === true;
+        if (isResolved) {
+          approvalsState.pendingActionForMe = (approvalsState.pendingActionForMe || []).filter(
+            item => item && item.id !== courseId
+          );
+        }
+        [approvalsState.pendingActionForMe, approvalsState.mySubmissions, approvalsState.institutionalRequests].forEach(arr => {
+          if (!Array.isArray(arr)) return;
+          arr.forEach(item => {
+            if (item && item.id === courseId) {
+              item.workflow = nextWf;
+              item.change_detected = Boolean(nextWf.change_detected);
+              item.diff_count = Number(nextWf.diff_count || 0);
+              if (isResolved) {
+                item.user_can_act = false;
+                item.resolved = true;
+              }
+            }
+          });
+        });
+      }
+
+      if (courseId === currentCourseId) {
+        renderWorkflowStepper({ skipAckReload: true });
+        checkSyllabusLock();
+        checkClassRecordLock({ skipAckReload: true });
+        if (typeof updateSyllabusStepUI === "function" && currentRibbon === "ribbon-syllabus") {
+          updateSyllabusStepUI(currentSyllabusStep || "tab-syllabus");
+        }
+        if (typeof renderDashboard === "function") {
+          renderDashboard();
+        } else {
+          if (typeof renderDashSyllabusWorkflow === "function") renderDashSyllabusWorkflow(currentWorkflow);
+          if (typeof renderDashDeliveryTimeline === "function") renderDashDeliveryTimeline(currentGanttData);
+        }
+      }
+
+      if (typeof renderApprovalsList === "function") renderApprovalsList();
+      if (typeof loadCoursesList === "function") loadCoursesList(currentCourseId, false).catch(() => {});
+      if (typeof loadApprovalRequests === "function") loadApprovalRequests(true, true).catch(() => {});
+    },
+  };
 
   // Dispatch reminder email for a specific course
   async function sendCourseReminderDirect(courseId) {
@@ -19499,6 +19723,15 @@
             ` : ''}
           </div>
 
+          ${(window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.renderChangesDetectedBannerHtml === "function")
+            ? window.SyllabusReviewGuard.renderChangesDetectedBannerHtml(wf, c.id, {
+                canAct: Boolean(c.user_can_act || currentUser?.role === "admin"),
+                changeDetectedFallback: Boolean(c.change_detected),
+                diffCountFallback: c.diff_count,
+                context: "portal",
+              })
+            : ""}
+
           <!-- Signatures & Timestamps Sealed (when approved or partially signed) -->
           ${(wf.signatures && wf.signatures.length > 0) ? `
             <div style="margin-bottom:14px;">
@@ -19564,11 +19797,15 @@
                       <button class="btn btn-sm btn-secondary" disabled style="font-weight:700; cursor:not-allowed; opacity:0.65;" title="Awaiting at least 80% student acknowledgment signatures before faculty can endorse to Dean.">
                         ⏳ Awaiting 80% Student Signatures
                       </button>
-                    ` : `
-                      <button class="btn btn-sm btn-success" onclick="quickSignRequest('${c.id}', 'approve')" style="font-weight:700;">
-                        ✍️ ${status === 'for_committee_review' ? 'Sign & Approve Checklist' : (status === 'for_committee_chair' ? 'Endorse Review to Program Head' : (status === 'for_dean_approval' ? 'Approve & Lock Syllabus' : (status === 'for_qa_countersign' ? 'Countersign Syllabus' : (status === 'for_student_acknowledgment' ? 'Endorse to Dean for Signature' : 'Sign & Endorse'))))}
+                    ` : (status === 'for_dean_approval' ? `
+                      <button class="btn btn-sm btn-success" onclick="if(window.SyllabusReviewGuard){window.SyllabusReviewGuard.openSyllabusInspectionModal('${escapeHtml(c.id)}');}else{quickSignRequest('${escapeHtml(c.id)}','approve');}" style="font-weight:700;">
+                        ✍️ Approve &amp; Lock Syllabus
                       </button>
-                    `}
+                    ` : `
+                      <button class="btn btn-sm btn-success" onclick="quickSignRequest('${escapeHtml(c.id)}', 'approve')" style="font-weight:700;">
+                        ✍️ ${status === 'for_committee_review' ? 'Sign & Approve Checklist' : (status === 'for_committee_chair' ? 'Endorse Review to Program Head' : (status === 'for_qa_countersign' ? 'Countersign Syllabus' : (status === 'for_student_acknowledgment' ? 'Endorse to Dean for Signature' : 'Sign & Endorse')))}
+                      </button>
+                    `)}
                     <button class="btn btn-sm btn-danger" onclick="quickSignRequest('${c.id}', 'return')" style="font-weight:700;">
                       ↩️ Return for Revision
                     </button>
@@ -19618,8 +19855,24 @@
 
   async function quickSignRequest(courseId, decision) {
     try {
+      const portalItem = [
+        ...(approvalsState.pendingActionForMe || []),
+        ...(approvalsState.institutionalRequests || []),
+        ...(approvalsState.mySubmissions || []),
+      ].find(item => item && item.id === courseId);
+      const itemStatus = portalItem && portalItem.workflow && portalItem.workflow.status;
+
+      if (decision === "approve" && itemStatus === "for_dean_approval" && window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.openSyllabusInspectionModal === "function") {
+        window.SyllabusReviewGuard.openSyllabusInspectionModal(courseId);
+        return;
+      }
+
       if (courseId !== currentCourseId || !blueprint) {
         await loadCourse(courseId);
+      }
+      if (decision === "approve" && currentWorkflow && currentWorkflow.status === "for_dean_approval" && window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.openSyllabusInspectionModal === "function") {
+        window.SyllabusReviewGuard.openSyllabusInspectionModal(courseId);
+        return;
       }
       openSignatureModal(decision);
     } catch(err) {
@@ -22081,6 +22334,18 @@
   }
 
   function openSignatureModal(decision="approve") {
+    if (
+      decision === "approve" &&
+      currentWorkflow &&
+      currentWorkflow.status === "for_dean_approval" &&
+      currentCourseId &&
+      window.SyllabusReviewGuard &&
+      typeof window.SyllabusReviewGuard.openSyllabusInspectionModal === "function"
+    ) {
+      closeSignatureModal();
+      window.SyllabusReviewGuard.openSyllabusInspectionModal(currentCourseId);
+      return;
+    }
     const modal = document.getElementById("signatureModal");
     if (!modal) return;
     modal.style.display = "flex";
@@ -22140,6 +22405,18 @@
   }
 
   function toggleSigRemarksRequired(isReturn) {
+    if (
+      !isReturn &&
+      currentWorkflow &&
+      currentWorkflow.status === "for_dean_approval" &&
+      currentCourseId &&
+      window.SyllabusReviewGuard &&
+      typeof window.SyllabusReviewGuard.openSyllabusInspectionModal === "function"
+    ) {
+      closeSignatureModal();
+      window.SyllabusReviewGuard.openSyllabusInspectionModal(currentCourseId);
+      return;
+    }
     const badge = document.getElementById("sigRemarksReqBadge");
     if (badge) badge.style.display = isReturn ? "inline" : "none";
 
@@ -22205,17 +22482,36 @@
     }
 
     try {
+      const expectedHash = (currentWorkflow && (currentWorkflow.current_hash || currentWorkflow.content_hash)) || "";
       const res = await fetch(`/api/courses/${currentCourseId}/workflow/sign`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           decision,
           remarks,
+          expected_hash: expectedHash,
           signature_data: sigDataUrl,
           overall_recommendation: document.getElementById("sigOverallRecommendationSelect")?.value || "Approved",
         }),
       });
       const data = await res.json();
+      if (res.status === 409) {
+        closeSignatureModal();
+        if (currentWorkflow) {
+          currentWorkflow.change_detected = true;
+          if (Array.isArray(data.changes_diff)) currentWorkflow.changes_diff = data.changes_diff;
+          if (data.diff_count !== undefined) currentWorkflow.diff_count = data.diff_count;
+          if (data.current_hash) currentWorkflow.current_hash = data.current_hash;
+          if (data.submitted_hash) currentWorkflow.submitted_hash = data.submitted_hash;
+          if (data.last_modified_at) currentWorkflow.last_modified_at = data.last_modified_at;
+          if (data.last_modified_by) currentWorkflow.last_modified_by = data.last_modified_by;
+        }
+        renderWorkflowStepper({ skipAckReload: true });
+        if (typeof renderApprovalsList === "function") renderApprovalsList();
+        loadApprovalRequests(true, true).catch(() => {});
+        showLiveToast(data.error || "Changes detected since submission. Inspect the diff and choose 'Bypass Changes & Proceed' or 'Return for Revision'.", "warning", 7000);
+        return;
+      }
       if (!res.ok) {
         alert("Action Failed: " + (data.error || ""));
         return;
@@ -29760,6 +30056,14 @@ const _OCR_SECTION_LABELS = {
 };
 
 function openSyllabusOcrModal(sectionKey) {
+  if (typeof isSyllabusWorkflowLockedForEdits === "function" && isSyllabusWorkflowLockedForEdits()) {
+    if (typeof showLiveToast === "function") {
+      showLiveToast("🔒 OCR auto-fill is disabled while the syllabus is In Review or Approved.", "warning");
+    } else {
+      alert("OCR auto-fill is disabled while the syllabus is In Review or Approved.");
+    }
+    return;
+  }
   _ocrActiveSectionKey = sectionKey || "learning_plan";
   _ocrCurrentImageBase64 = "";
   _ocrCurrentImageMime = "image/png";
@@ -30780,6 +31084,14 @@ function _applyOcrReferencesAndPolicies(parsed, m, replaceMode) {
 
 function applySyllabusOcrToSection() {
   if (!blueprint) return;
+  if (typeof isSyllabusWorkflowLockedForEdits === "function" && isSyllabusWorkflowLockedForEdits()) {
+    if (typeof showLiveToast === "function") {
+      showLiveToast("🔒 Cannot apply OCR content: syllabus is currently locked while In Review or Approved.", "warning");
+    } else {
+      alert("Cannot apply OCR content: syllabus is currently locked while In Review or Approved.");
+    }
+    return;
+  }
   const resultEl = document.getElementById("syllabusOcrResultJson");
   let parsed = _ocrLastResultData;
   if (resultEl && resultEl.value.trim()) {
@@ -32420,6 +32732,7 @@ bindGridKeyboardNavigation(document);
 </div>
 
 <div id="liveToastContainer"></div>
+<script src="/static/syllabus_review_guard.js"></script>
 <script src="/static/clo_report_manager.js"></script>
 <script src="/static/grade_outcomes_charts.js"></script>
 <script src="/static/attendance_manager.js"></script>

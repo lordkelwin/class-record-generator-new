@@ -1,0 +1,1805 @@
+/* ==========================================================================
+   USeP College of Engineering — Syllabus Review Lock, Change Detection &
+   Mandatory Pre-Approval Inspection Guard
+   ========================================================================== */
+(function (global) {
+  "use strict";
+
+  const IN_REVIEW_STATUSES = [
+    "for_committee_review",
+    "for_committee_chair",
+    "for_program_head",
+    "for_qa_countersign",
+    "for_student_acknowledgment",
+    "for_dean_approval",
+    "revision_for_program_head",
+    "revision_for_associate_dean",
+    "revision_for_dean",
+  ];
+
+  const INSPECTION_MODAL_ID = "syllabusInspectionModal";
+  const STYLE_TAG_ID = "syllabusReviewGuardStyles";
+
+  const _modalState = {
+    courseId: null,
+    opts: {},
+    payload: null,
+    inspectedAt: "",
+    sigCanvas: null,
+    sigCtx: null,
+    sigDrawing: false,
+    sigHasDrawn: false,
+    useCustomSigPad: false,
+    isSubmitting: false,
+    conflictBannerMsg: "",
+  };
+
+  function _esc(val) {
+    if (typeof global.escapeHtml === "function") {
+      return global.escapeHtml(val == null ? "" : String(val));
+    }
+    return String(val == null ? "" : val)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function _toast(message, type) {
+    if (typeof global.showLiveToast === "function") {
+      global.showLiveToast(message, type || "info");
+    } else if (typeof global.showToast === "function") {
+      global.showToast(message, type || "info");
+    } else {
+      global.alert(message);
+    }
+  }
+
+  function _formatPst(isoStr) {
+    if (!isoStr) return "—";
+    if (typeof global.formatWorkflowTimestamp === "function") {
+      return global.formatWorkflowTimestamp(isoStr);
+    }
+    try {
+      const d = new Date(isoStr);
+      if (isNaN(d.getTime())) return String(isoStr);
+      return (
+        d.toLocaleString("en-US", {
+          timeZone: "Asia/Manila",
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: true,
+        }) + " PST"
+      );
+    } catch (e) {
+      return String(isoStr);
+    }
+  }
+
+  function _nowPstIso() {
+    try {
+      const now = new Date();
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Manila",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      }).formatToParts(now);
+      const map = {};
+      parts.forEach((p) => {
+        if (p.type !== "literal") map[p.type] = p.value;
+      });
+      const hh = map.hour === "24" ? "00" : map.hour;
+      return `${map.year}-${map.month}-${map.day}T${hh}:${map.minute}:${map.second}+08:00`;
+    } catch (e) {
+      return new Date().toISOString();
+    }
+  }
+
+  function _shortHash(h) {
+    if (!h) return "—";
+    const s = String(h).trim();
+    return s.length > 12 ? s.slice(0, 12) + "…" : s;
+  }
+
+  function _getHostState() {
+    if (global.__srgHostBridge && typeof global.__srgHostBridge.getState === "function") {
+      try {
+        return global.__srgHostBridge.getState() || {};
+      } catch (_) {}
+    }
+    return {
+      currentCourseId: global.currentCourseId || null,
+      currentWorkflow: global.currentWorkflow || null,
+      currentUser: global.CURRENT_USER || null,
+      approvalsState: global.approvalsState || null,
+    };
+  }
+
+  function _getCurrentUser() {
+    const host = _getHostState();
+    return host.currentUser || global.CURRENT_USER || null;
+  }
+
+  function _getActiveCourseId() {
+    const host = _getHostState();
+    return host.currentCourseId || global.currentCourseId || null;
+  }
+
+  function isInReview(wf) {
+    return Boolean(wf && IN_REVIEW_STATUSES.includes(wf.status));
+  }
+
+  function ensureStyles() {
+    if (document.getElementById(STYLE_TAG_ID)) return;
+    const style = document.createElement("style");
+    style.id = STYLE_TAG_ID;
+    style.textContent = `
+      /* Light Mode Styles for Syllabus Review Guard */
+      .srg-lock-banner--in-review {
+        background: #fffbeb !important;
+        border: 1.5px solid #f59e0b !important;
+        color: #78350f !important;
+      }
+      .srg-lock-banner--in-review h4 { color: #92400e !important; }
+      .srg-lock-banner--in-review .srg-lock-sub { color: #78350f !important; }
+      .srg-lock-banner--in-review .srg-lock-pill {
+        background: #fef3c7;
+        color: #92400e;
+        border: 1px solid #f59e0b;
+      }
+
+      .srg-lock-banner--approved {
+        background: #fef2f2 !important;
+        border: 1.5px solid #f87171 !important;
+        color: #7f1d1d !important;
+      }
+      .srg-lock-banner--approved h4 { color: #991b1b !important; }
+      .srg-lock-banner--approved .srg-lock-sub { color: #7f1d1d !important; }
+
+      .srg-lock-banner--revision {
+        background: #fffbeb !important;
+        border: 1.5px solid #f59e0b !important;
+        color: #78350f !important;
+      }
+      .srg-lock-banner--revision h4 { color: #92400e !important; }
+      .srg-lock-banner--revision .srg-lock-sub { color: #78350f !important; }
+      .srg-lock-banner--revision .srg-lock-pill {
+        background: #fef3c7;
+        color: #92400e;
+        border: 1px solid #f59e0b;
+      }
+
+      .srg-changes-alert {
+        background: #fffbeb;
+        border: 1.5px solid #f59e0b;
+        border-radius: 10px;
+        padding: 12px 14px;
+        margin-top: 10px;
+        margin-bottom: 10px;
+        color: #78350f;
+        box-shadow: 0 2px 6px rgba(245, 158, 11, 0.12);
+      }
+      .srg-changes-alert-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-bottom: 8px;
+      }
+      .srg-changes-title {
+        margin: 0;
+        font-size: 0.92rem;
+        font-weight: 800;
+        color: #92400e;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .srg-changes-meta {
+        font-size: 0.75rem;
+        color: #78350f;
+        margin-top: 3px;
+        line-height: 1.45;
+      }
+      .srg-badge-warn {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 0.7rem;
+        font-weight: 800;
+        background: #fef3c7;
+        color: #92400e;
+        border: 1px solid #f59e0b;
+      }
+      .srg-badge-info {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 0.7rem;
+        font-weight: 700;
+        background: #dbeafe;
+        color: #1e40af;
+        border: 1px solid #93c5fd;
+      }
+      .srg-badge-ok {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 0.7rem;
+        font-weight: 800;
+        background: #dcfce7;
+        color: #166534;
+        border: 1px solid #86efac;
+      }
+      .srg-badge-danger {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 0.7rem;
+        font-weight: 800;
+        background: #fee2e2;
+        color: #991b1b;
+        border: 1px solid #fca5a5;
+      }
+      .srg-diff-wrap {
+        overflow-x: auto;
+        border: 1px solid #fde68a;
+        border-radius: 8px;
+        background: #ffffff;
+        margin-top: 8px;
+      }
+      .srg-diff-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.76rem;
+        text-align: left;
+      }
+      .srg-diff-table th {
+        background: #fef3c7;
+        color: #78350f;
+        font-weight: 800;
+        padding: 7px 10px;
+        border-bottom: 1px solid #fde68a;
+        white-space: nowrap;
+      }
+      .srg-diff-table td {
+        padding: 7px 10px;
+        border-bottom: 1px solid #f1f5f9;
+        vertical-align: top;
+        color: #0f172a;
+        word-break: break-word;
+      }
+      .srg-diff-before {
+        background: #fef2f2;
+        color: #991b1b;
+        border-radius: 4px;
+        padding: 4px 6px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.72rem;
+        white-space: pre-wrap;
+      }
+      .srg-diff-after {
+        background: #f0fdf4;
+        color: #166534;
+        border-radius: 4px;
+        padding: 4px 6px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.72rem;
+        white-space: pre-wrap;
+      }
+      .srg-bypass-log {
+        margin-top: 8px;
+        background: #f8fafc;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        padding: 7px 10px;
+        font-size: 0.75rem;
+        color: #334155;
+      }
+      .srg-bypass-log summary {
+        cursor: pointer;
+        font-weight: 700;
+        color: #1e293b;
+      }
+      .srg-bypass-entry {
+        margin-top: 6px;
+        padding: 6px 8px;
+        border-left: 3px solid #f59e0b;
+        background: #ffffff;
+        border-radius: 4px;
+      }
+
+      /* Full-Screen / Wide Inspection Modal */
+      #${INSPECTION_MODAL_ID} {
+        position: fixed;
+        inset: 0;
+        background: rgba(15, 23, 42, 0.72);
+        backdrop-filter: blur(3px);
+        z-index: 1150;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+      }
+      .srg-modal-box {
+        background: #ffffff;
+        color: #0f172a;
+        border: 1px solid #cbd5e1;
+        border-radius: 14px;
+        width: min(1260px, 97vw);
+        height: min(94vh, 980px);
+        max-height: 95vh;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        box-shadow: 0 24px 60px rgba(15, 23, 42, 0.35);
+      }
+      .srg-modal-header {
+        background: linear-gradient(135deg, #7f1d1d 0%, #4c1d3d 48%, #1e3a8a 100%);
+        color: #ffffff;
+        padding: 14px 20px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        flex-shrink: 0;
+        border-bottom: 2px solid rgba(245, 158, 11, 0.55);
+      }
+      .srg-modal-header h3 {
+        margin: 0;
+        font-size: 1.08rem;
+        font-weight: 800;
+        color: #ffffff;
+      }
+      .srg-modal-sub {
+        font-size: 0.76rem;
+        color: #e2e8f0;
+        margin-top: 2px;
+      }
+      .srg-modal-close {
+        background: rgba(255, 255, 255, 0.16);
+        border: 1px solid rgba(255, 255, 255, 0.35);
+        color: #ffffff;
+        width: 32px;
+        height: 32px;
+        border-radius: 8px;
+        font-size: 1.25rem;
+        line-height: 1;
+        cursor: pointer;
+      }
+      .srg-modal-close:hover { background: rgba(255, 255, 255, 0.28); }
+      .srg-modal-body {
+        flex: 1;
+        overflow-y: auto;
+        padding: 16px 20px;
+        background: #f8fafc;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .srg-section-card {
+        background: #ffffff;
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        padding: 14px 16px;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+      }
+      .srg-section-title {
+        margin: 0 0 10px;
+        font-size: 0.92rem;
+        font-weight: 800;
+        color: #1e3a8a;
+        border-bottom: 1px solid #e2e8f0;
+        padding-bottom: 6px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .srg-info-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 10px;
+      }
+      .srg-kv {
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 7px;
+        padding: 8px 10px;
+        font-size: 0.78rem;
+      }
+      .srg-kv-label {
+        font-size: 0.68rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: #64748b;
+        margin-bottom: 2px;
+      }
+      .srg-kv-val {
+        color: #0f172a;
+        font-weight: 600;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .srg-table-wrap {
+        overflow-x: auto;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+      }
+      .srg-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.76rem;
+        text-align: left;
+      }
+      .srg-table th {
+        background: #f1f5f9;
+        color: #1e293b;
+        font-weight: 800;
+        padding: 7px 9px;
+        border-bottom: 1px solid #cbd5e1;
+        white-space: nowrap;
+      }
+      .srg-table td {
+        padding: 7px 9px;
+        border-bottom: 1px solid #e2e8f0;
+        vertical-align: top;
+        color: #0f172a;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .srg-rubric-box {
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        padding: 10px 12px;
+        margin-bottom: 10px;
+        background: #f8fafc;
+      }
+      .srg-modal-footer {
+        background: #ffffff;
+        border-top: 1.5px solid #cbd5e1;
+        padding: 12px 20px;
+        flex-shrink: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .srg-footer-grid {
+        display: grid;
+        grid-template-columns: 1.3fr 1fr;
+        gap: 14px;
+        align-items: start;
+      }
+      @media (max-width: 860px) {
+        .srg-footer-grid { grid-template-columns: 1fr; }
+      }
+      .srg-confirm-box {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 12px;
+        border-radius: 8px;
+        background: #eff6ff;
+        border: 1.5px solid #93c5fd;
+        font-size: 0.82rem;
+        font-weight: 700;
+        color: #1e3a8a;
+        cursor: pointer;
+      }
+      .srg-bypass-inline-box {
+        margin-top: 8px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: #fffbeb;
+        border: 1px solid #f59e0b;
+        color: #92400e;
+        font-size: 0.78rem;
+      }
+      .srg-sig-preview-box {
+        border: 1.5px dashed #94a3b8;
+        border-radius: 8px;
+        padding: 8px;
+        background: #f8fafc;
+        text-align: center;
+      }
+      .srg-conflict-banner {
+        background: #fef2f2;
+        border: 1.5px solid #ef4444;
+        border-radius: 9px;
+        padding: 10px 14px;
+        color: #991b1b;
+        font-size: 0.8rem;
+        font-weight: 700;
+      }
+
+      /* Night Mode ([data-theme="dark"]) — High Contrast Slate Tokens */
+      [data-theme="dark"] .srg-lock-banner--in-review {
+        background: rgba(245, 158, 11, 0.16) !important;
+        border-color: rgba(251, 191, 36, 0.48) !important;
+        color: #F8FAFC !important;
+      }
+      [data-theme="dark"] .srg-lock-banner--in-review h4 { color: #FCD34D !important; }
+      [data-theme="dark"] .srg-lock-banner--in-review .srg-lock-sub { color: #CBD5E1 !important; }
+      [data-theme="dark"] .srg-lock-banner--in-review .srg-lock-pill {
+        background: rgba(245, 158, 11, 0.22);
+        color: #FDE68A;
+        border-color: rgba(251, 191, 36, 0.45);
+      }
+
+      [data-theme="dark"] .srg-lock-banner--approved {
+        background: rgba(239, 68, 68, 0.16) !important;
+        border-color: rgba(248, 113, 113, 0.45) !important;
+        color: #F8FAFC !important;
+      }
+      [data-theme="dark"] .srg-lock-banner--approved h4 { color: #FCA5A5 !important; }
+      [data-theme="dark"] .srg-lock-banner--approved .srg-lock-sub { color: #CBD5E1 !important; }
+
+      [data-theme="dark"] .srg-lock-banner--revision {
+        background: rgba(245, 158, 11, 0.16) !important;
+        border-color: rgba(251, 191, 36, 0.48) !important;
+        color: #F8FAFC !important;
+      }
+      [data-theme="dark"] .srg-lock-banner--revision h4 { color: #FCD34D !important; }
+      [data-theme="dark"] .srg-lock-banner--revision .srg-lock-sub { color: #CBD5E1 !important; }
+      [data-theme="dark"] .srg-lock-banner--revision .srg-lock-pill {
+        background: rgba(245, 158, 11, 0.22);
+        color: #FDE68A;
+        border-color: rgba(251, 191, 36, 0.45);
+      }
+
+      [data-theme="dark"] .srg-changes-alert {
+        background: rgba(245, 158, 11, 0.14);
+        border-color: rgba(251, 191, 36, 0.45);
+        color: #F8FAFC;
+      }
+      [data-theme="dark"] .srg-changes-title { color: #FCD34D; }
+      [data-theme="dark"] .srg-changes-meta { color: #CBD5E1; }
+      [data-theme="dark"] .srg-badge-warn {
+        background: rgba(245, 158, 11, 0.22);
+        color: #FDE68A;
+        border-color: rgba(251, 191, 36, 0.45);
+      }
+      [data-theme="dark"] .srg-badge-info {
+        background: rgba(59, 130, 246, 0.22);
+        color: #BFDBFE;
+        border-color: rgba(96, 165, 250, 0.45);
+      }
+      [data-theme="dark"] .srg-badge-ok {
+        background: rgba(34, 197, 94, 0.22);
+        color: #86EFAC;
+        border-color: rgba(74, 222, 128, 0.45);
+      }
+      [data-theme="dark"] .srg-badge-danger {
+        background: rgba(239, 68, 68, 0.22);
+        color: #FCA5A5;
+        border-color: rgba(248, 113, 113, 0.45);
+      }
+      [data-theme="dark"] .srg-diff-wrap {
+        background: #0F172A;
+        border-color: #334155;
+      }
+      [data-theme="dark"] .srg-diff-table th {
+        background: #273549;
+        color: #FDE68A;
+        border-bottom-color: #334155;
+      }
+      [data-theme="dark"] .srg-diff-table td {
+        color: #F8FAFC;
+        border-bottom-color: #334155;
+      }
+      [data-theme="dark"] .srg-diff-before {
+        background: rgba(239, 68, 68, 0.16);
+        color: #FCA5A5;
+      }
+      [data-theme="dark"] .srg-diff-after {
+        background: rgba(34, 197, 94, 0.16);
+        color: #86EFAC;
+      }
+      [data-theme="dark"] .srg-bypass-log {
+        background: #1E293B;
+        border-color: #334155;
+        color: #CBD5E1;
+      }
+      [data-theme="dark"] .srg-bypass-log summary { color: #F8FAFC; }
+      [data-theme="dark"] .srg-bypass-entry {
+        background: #0F172A;
+        color: #CBD5E1;
+      }
+
+      [data-theme="dark"] .srg-modal-box {
+        background: #1E293B;
+        color: #F8FAFC;
+        border-color: #334155;
+      }
+      [data-theme="dark"] .srg-modal-body {
+        background: #0F172A;
+      }
+      [data-theme="dark"] .srg-section-card {
+        background: #1E293B;
+        border-color: #334155;
+        color: #F8FAFC;
+      }
+      [data-theme="dark"] .srg-section-title {
+        color: #93C5FD;
+        border-bottom-color: #334155;
+      }
+      [data-theme="dark"] .srg-kv {
+        background: #273549;
+        border-color: #334155;
+      }
+      [data-theme="dark"] .srg-kv-label { color: #CBD5E1; }
+      [data-theme="dark"] .srg-kv-val { color: #F8FAFC; }
+      [data-theme="dark"] .srg-table-wrap { border-color: #334155; }
+      [data-theme="dark"] .srg-table th {
+        background: #273549;
+        color: #F8FAFC;
+        border-bottom-color: #334155;
+      }
+      [data-theme="dark"] .srg-table td {
+        color: #CBD5E1;
+        border-bottom-color: #334155;
+      }
+      [data-theme="dark"] .srg-rubric-box {
+        background: #273549;
+        border-color: #334155;
+        color: #F8FAFC;
+      }
+      [data-theme="dark"] .srg-modal-footer {
+        background: #1E293B;
+        border-top-color: #334155;
+        color: #F8FAFC;
+      }
+      [data-theme="dark"] .srg-confirm-box {
+        background: rgba(59, 130, 246, 0.16);
+        border-color: rgba(96, 165, 250, 0.45);
+        color: #BFDBFE;
+      }
+      [data-theme="dark"] .srg-bypass-inline-box {
+        background: rgba(245, 158, 11, 0.16);
+        border-color: rgba(251, 191, 36, 0.45);
+        color: #FDE68A;
+      }
+      [data-theme="dark"] .srg-sig-preview-box {
+        background: #0F172A;
+        border-color: #334155;
+        color: #CBD5E1;
+      }
+      [data-theme="dark"] .srg-conflict-banner {
+        background: rgba(239, 68, 68, 0.18);
+        border-color: rgba(248, 113, 113, 0.5);
+        color: #FCA5A5;
+      }
+      [data-theme="dark"] #${INSPECTION_MODAL_ID} textarea,
+      [data-theme="dark"] #${INSPECTION_MODAL_ID} input[type="text"] {
+        background: #0F172A;
+        color: #F8FAFC;
+        border-color: #334155;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function _renderBypassAuditLogHtml(bypassLog) {
+    if (!Array.isArray(bypassLog) || bypassLog.length === 0) return "";
+    const entriesHtml = bypassLog
+      .slice()
+      .reverse()
+      .map((entry) => {
+        const who = entry.full_name || entry.username || "Signatory";
+        const role = entry.step_label || entry.role || "Reviewer";
+        const ts = _formatPst(entry.timestamp || entry.at);
+        const prevH = _shortHash(entry.previous_hash);
+        const currH = _shortHash(entry.current_hash);
+        const count = entry.diff_count != null ? entry.diff_count : (Array.isArray(entry.diff_summary) ? entry.diff_summary.length : 0);
+        const rem = entry.remarks ? `<div style="margin-top:3px;"><strong>Remarks:</strong> "${_esc(entry.remarks)}"</div>` : "";
+        const sumList = Array.isArray(entry.diff_summary) && entry.diff_summary.length
+          ? `<div style="margin-top:3px; opacity:0.9;"><strong>Fields:</strong> ${_esc(entry.diff_summary.slice(0, 6).join("; "))}${entry.diff_summary.length > 6 ? "…" : ""}</div>`
+          : "";
+        return `
+          <div class="srg-bypass-entry">
+            <div><strong>${_esc(who)}</strong> (${_esc(role)}) &bull; <span>${_esc(ts)}</span></div>
+            <div style="margin-top:2px;">Bypassed <strong>${_esc(count)}</strong> change(s) &bull; Hash: <code>${_esc(prevH)}</code> &rarr; <code>${_esc(currH)}</code></div>
+            ${rem}
+            ${sumList}
+          </div>
+        `;
+      })
+      .join("");
+
+    return `
+      <details class="srg-bypass-log">
+        <summary>📜 Bypass Audit Log (${bypassLog.length} entry${bypassLog.length === 1 ? "" : "ies"})</summary>
+        <div>${entriesHtml}</div>
+      </details>
+    `;
+  }
+
+  function _renderDiffRowsHtml(changesDiff) {
+    if (!Array.isArray(changesDiff) || changesDiff.length === 0) {
+      return `
+        <tr>
+          <td colspan="4" style="font-style:italic; opacity:0.85;">
+            Content hash mismatch detected against submitted baseline (no granular field diff entries available).
+          </td>
+        </tr>
+      `;
+    }
+    return changesDiff
+      .map((item) => {
+        const sec = item.section || "Syllabus";
+        const fld = item.label || item.field || "Field";
+        const beforeVal = item.before === undefined || item.before === null || item.before === "" ? "—" : String(item.before);
+        const afterVal = item.after === undefined || item.after === null || item.after === "" ? "—" : String(item.after);
+        return `
+          <tr>
+            <td style="font-weight:700; white-space:nowrap;">${_esc(sec)}</td>
+            <td style="font-weight:600;">${_esc(fld)}</td>
+            <td><div class="srg-diff-before">${_esc(beforeVal)}</div></td>
+            <td><div class="srg-diff-after">${_esc(afterVal)}</div></td>
+          </tr>
+        `;
+      })
+      .join("");
+  }
+
+  /**
+   * Renders the "Changes Detected Since Submission" alert, Before vs. After diff table,
+   * Bypass / Return action buttons, and collapsible Bypass Audit Log.
+   */
+  function renderChangesDetectedBannerHtml(wf, courseId, opts) {
+    ensureStyles();
+    const o = opts || {};
+    const workflow = wf || {};
+    const bypassLog = Array.isArray(workflow.change_bypass_log) ? workflow.change_bypass_log : [];
+    const changeDetected = Boolean(workflow.change_detected || o.changeDetectedFallback);
+
+    if (!changeDetected && bypassLog.length === 0) {
+      return "";
+    }
+
+    if (!changeDetected && bypassLog.length > 0) {
+      return _renderBypassAuditLogHtml(bypassLog);
+    }
+
+    const cid = courseId || _getActiveCourseId() || "";
+    const diffList = Array.isArray(workflow.changes_diff) ? workflow.changes_diff : [];
+    const diffCount = workflow.diff_count != null ? workflow.diff_count : (o.diffCountFallback != null ? o.diffCountFallback : diffList.length);
+    const subHash = _shortHash(workflow.submitted_hash);
+    const curHash = _shortHash(workflow.current_hash || workflow.content_hash);
+    const modBy = workflow.last_modified_by || (diffList[0] && diffList[0].changed_by) || "";
+    const modAt = workflow.last_modified_at || (diffList[0] && diffList[0].changed_at) || "";
+
+    const user = _getCurrentUser();
+    const canAct = o.canAct !== undefined
+      ? Boolean(o.canAct)
+      : Boolean(workflow.can_sign || (user && user.role === "admin"));
+    const showActions = o.showActions !== false && canAct && cid;
+    const hideReturnBtn = Boolean(o.hideReturnButton);
+    const safeCidAttr = _esc(cid).replace(/'/g, "\\'");
+
+    const bypassOnclick = o.inInspectionModal
+      ? `window.SyllabusReviewGuard._bypassInsideInspectionModal('${safeCidAttr}')`
+      : `window.SyllabusReviewGuard.bypassChangesFromUI('${safeCidAttr}')`;
+
+    const returnOnclick = o.context === "stepper" && typeof global.openSignatureModal === "function"
+      ? `openSignatureModal('return')`
+      : `if(typeof quickSignRequest==='function'){quickSignRequest('${safeCidAttr}','return');}else if(typeof openSignatureModal==='function'){openSignatureModal('return');}`;
+
+    return `
+      <div class="srg-changes-alert" data-course-id="${_esc(cid)}">
+        <div class="srg-changes-alert-head">
+          <div>
+            <h4 class="srg-changes-title">
+              <span>⚠️ Changes Detected Since Submission</span>
+              <span class="srg-badge-warn">${_esc(diffCount || diffList.length || 1)} Difference(s)</span>
+            </h4>
+            <div class="srg-changes-meta">
+              Submitted hash <code>${_esc(subHash)}</code> differs from current hash <code>${_esc(curHash)}</code>.
+              ${workflow.submitted_by_name ? `Submitted by <strong>${_esc(workflow.submitted_by_name)}</strong>${workflow.submitted_at ? ` (${_esc(_formatPst(workflow.submitted_at))})` : ""}. ` : ""}
+              ${modBy || modAt ? `Last modified${modBy ? ` by <strong>${_esc(modBy)}</strong>` : ""}${modAt ? ` at ${_esc(_formatPst(modAt))}` : ""}.` : ""}
+            </div>
+          </div>
+          ${showActions ? `
+            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+              <button type="button" class="btn btn-warning btn-sm" style="font-weight:700;" onclick="${bypassOnclick}">
+                ✅ Bypass Changes &amp; Proceed
+              </button>
+              ${hideReturnBtn ? "" : `
+                <button type="button" class="btn btn-danger btn-sm" style="font-weight:700;" onclick="${returnOnclick}">
+                  ↩️ Return for Revision
+                </button>
+              `}
+            </div>
+          ` : ""}
+        </div>
+
+        <div class="srg-diff-wrap">
+          <table class="srg-diff-table">
+            <thead>
+              <tr>
+                <th>Section</th>
+                <th>Field</th>
+                <th>Before (Submitted)</th>
+                <th>After (Current)</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${_renderDiffRowsHtml(diffList)}
+            </tbody>
+          </table>
+        </div>
+        ${_renderBypassAuditLogHtml(bypassLog)}
+      </div>
+    `;
+  }
+
+  function _syncWorkflowIntoLocalState(courseId, nextWf) {
+    if (!nextWf) return;
+    if (courseId && global.currentCourseId === courseId) {
+      const prevWf = global.currentWorkflow;
+      if (prevWf && nextWf.is_author === undefined && prevWf.is_author !== undefined) {
+        nextWf.is_author = prevWf.is_author;
+      }
+      global.currentWorkflow = nextWf;
+      if (global.currentCourse) global.currentCourse.workflow = nextWf;
+      if (typeof global.computeWorkflowSyncHash === "function") {
+        global.lastWorkflowSyncHash = global.computeWorkflowSyncHash(nextWf);
+      }
+    }
+    if (global.approvalsState && courseId) {
+      const lists = [
+        global.approvalsState.pendingActionForMe,
+        global.approvalsState.mySubmissions,
+        global.approvalsState.institutionalRequests,
+      ];
+      lists.forEach((arr) => {
+        if (!Array.isArray(arr)) return;
+        arr.forEach((item) => {
+          if (item && item.id === courseId) {
+            item.workflow = nextWf;
+            item.change_detected = Boolean(nextWf.change_detected);
+            item.diff_count = Number(nextWf.diff_count || 0);
+            if (nextWf.status === "approved" || nextWf.resolved === true) {
+              item.user_can_act = false;
+              item.resolved = true;
+            }
+          }
+        });
+      });
+      if (nextWf.status === "approved" || nextWf.resolved === true) {
+        global.approvalsState.pendingActionForMe = (global.approvalsState.pendingActionForMe || []).filter(
+          (item) => item && item.id !== courseId
+        );
+      }
+    }
+  }
+
+  function _refreshAllViewsAfterWorkflowChange(courseId, nextWf, options) {
+    if (global.__srgHostBridge && typeof global.__srgHostBridge.applyWorkflowUpdate === "function") {
+      global.__srgHostBridge.applyWorkflowUpdate(courseId, nextWf, options || {});
+      return;
+    }
+    if (typeof global.invalidateCourseCache === "function" && courseId) {
+      global.invalidateCourseCache(courseId);
+    }
+    _syncWorkflowIntoLocalState(courseId, nextWf);
+    if (typeof global.renderWorkflowStepper === "function") {
+      global.renderWorkflowStepper({ skipAckReload: true });
+    }
+    if (typeof global.checkSyllabusLock === "function") {
+      global.checkSyllabusLock();
+    }
+    if (typeof global.renderApprovalsList === "function") {
+      global.renderApprovalsList();
+    }
+    if (typeof global.loadApprovalRequests === "function") {
+      global.loadApprovalRequests(true, true).catch(() => {});
+    }
+  }
+
+  /**
+   * Calls POST /api/courses/<courseId>/workflow/bypass-changes with optional remarks.
+   */
+  async function bypassChangesFromUI(courseId, remarksOverride, refreshCallback) {
+    const cid = courseId || _getActiveCourseId();
+    if (!cid) return null;
+
+    let remarks = remarksOverride;
+    if (remarks === undefined || remarks === null) {
+      const entered = global.prompt(
+        "Bypass detected changes and proceed with review?\nOptional audit remarks (leave blank or enter reason):",
+        ""
+      );
+      if (entered === null) {
+        return null;
+      }
+      remarks = entered;
+    }
+
+    try {
+      const res = await fetch(`/api/courses/${encodeURIComponent(cid)}/workflow/bypass-changes`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ remarks: String(remarks || "").trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        _toast(data.error || "Failed to bypass detected changes.", "error");
+        return null;
+      }
+
+      _refreshAllViewsAfterWorkflowChange(cid, data.workflow || null);
+      _toast(data.message || "Changes bypassed and logged to audit trail.", "success");
+
+      if (typeof refreshCallback === "function") {
+        await refreshCallback(data);
+      }
+      return data;
+    } catch (err) {
+      console.error("Bypass changes error:", err);
+      _toast("Network error bypassing changes: " + err.message, "error");
+      return null;
+    }
+  }
+
+  function _ensureInspectionModalDom() {
+    ensureStyles();
+    let modal = document.getElementById(INSPECTION_MODAL_ID);
+    if (modal) return modal;
+
+    modal = document.createElement("div");
+    modal.id = INSPECTION_MODAL_ID;
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.setAttribute("aria-labelledby", "sylInspectModalTitle");
+    modal.onclick = function (e) {
+      if (e.target === modal) closeSyllabusInspectionModal();
+    };
+    modal.innerHTML = `
+      <div class="srg-modal-box">
+        <div class="srg-modal-header">
+          <div>
+            <h3 id="sylInspectModalTitle">🔍 Mandatory Syllabus Inspection &amp; Final Approval</h3>
+            <div id="sylInspectModalSubtitle" class="srg-modal-sub">Loading full syllabus snapshot...</div>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <a id="sylInspectPdfLink" href="#" target="_blank" class="btn btn-outline btn-sm" style="display:none;">📄 Download Syllabus PDF</a>
+            <button type="button" class="srg-modal-close" aria-label="Close" onclick="window.SyllabusReviewGuard.closeSyllabusInspectionModal()">&times;</button>
+          </div>
+        </div>
+        <div id="sylInspectBody" class="srg-modal-body"></div>
+        <div id="sylInspectFooter" class="srg-modal-footer"></div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+    return modal;
+  }
+
+  function closeSyllabusInspectionModal() {
+    const modal = document.getElementById(INSPECTION_MODAL_ID);
+    if (modal) modal.style.display = "none";
+    _modalState.isSubmitting = false;
+    _modalState.conflictBannerMsg = "";
+  }
+
+  function _renderKv(label, val) {
+    const display = val === undefined || val === null || String(val).trim() === "" ? "—" : String(val);
+    return `
+      <div class="srg-kv">
+        <div class="srg-kv-label">${_esc(label)}</div>
+        <div class="srg-kv-val">${_esc(display)}</div>
+      </div>
+    `;
+  }
+
+  function _renderInspectionBody(data) {
+    const meta = (data && data.metadata) || {};
+    const wf = (data && data.workflow) || {};
+    const changeInfo = (data && data.change_info) || {};
+    const cid = (data && data.course_id) || _modalState.courseId || "";
+
+    const courseCode = meta.course_code || data.course_code || "";
+    const courseTitle = meta.course_title || data.course_title || "";
+    const section = Array.isArray(meta.sections) && meta.sections.length ? meta.sections.join(", ") : (meta.section || data.section || "");
+    const programs = Array.isArray(meta.programs) && meta.programs.length ? meta.programs.join(", ") : (meta.program_code || data.program_code || "");
+    const semesterAy = meta.semester_ay || data.semester_ay || "";
+    const creditUnits = meta.credit_units || data.credit_units || "";
+    const facultyName = meta.faculty_name || data.faculty_name || data.owner || "";
+    const college = meta.college || data.college || "College of Engineering";
+
+    // Change detection or conflict banner
+    let changeBannerHtml = "";
+    if (_modalState.conflictBannerMsg) {
+      changeBannerHtml += `
+        <div class="srg-conflict-banner">
+          ⚠️ ${_esc(_modalState.conflictBannerMsg)}
+        </div>
+      `;
+    }
+    const mergedWf = Object.assign({}, wf, {
+      change_detected: Boolean(changeInfo.change_detected || wf.change_detected),
+      changes_diff: changeInfo.changes_diff || wf.changes_diff || [],
+      diff_count: changeInfo.diff_count != null ? changeInfo.diff_count : wf.diff_count,
+      submitted_hash: changeInfo.submitted_hash || wf.submitted_hash,
+      current_hash: changeInfo.current_hash || wf.current_hash || wf.content_hash,
+      last_modified_at: changeInfo.last_modified_at || wf.last_modified_at,
+      last_modified_by: changeInfo.last_modified_by || wf.last_modified_by,
+    });
+    changeBannerHtml += renderChangesDetectedBannerHtml(mergedWf, cid, {
+      canAct: Boolean(data.can_bypass_changes || data.user_can_act || (_getCurrentUser() && _getCurrentUser().role === "admin")),
+      inInspectionModal: true,
+      hideReturnButton: true,
+    });
+
+    // Prerequisites / Corequisites
+    const prereqRows = Array.isArray(meta.prereq_coreq_table) ? meta.prereq_coreq_table : [];
+    const prereqHtml = prereqRows.length
+      ? prereqRows
+          .map((r) => `${r.req_type || "Pre-req"}: ${r.course_code || ""} ${r.course_title || ""}`.trim())
+          .join("\n")
+      : `Prerequisites: ${meta.prerequisites || "None"}\nCorequisites: ${meta.corequisites || "None"}`;
+
+    // SDGs
+    const sdgRows = Array.isArray(meta.sdg_table) ? meta.sdg_table : [];
+    const sdgHtml = sdgRows.length
+      ? sdgRows.map((s) => `${s.sdg || s.code || ""} ${s.title || s.description || ""}`.trim()).join("\n")
+      : (meta.sdg_alignments || "—");
+
+    // 2. CLOs & PGO/PI/IGA/CDIO Alignment
+    const clos = Array.isArray(data.course_outcomes) ? data.course_outcomes : [];
+    const cloRowsHtml = clos.length
+      ? clos
+          .map((co) => {
+            const pgo = co.program_outcomes || co.pgo_code || "—";
+            const pi = co.performance_indicator || "—";
+            const iga = co.iga_aligned || co.iga || "—";
+            const cdio = co.cdio_skills || co.cdio_aligned || co.cdio || "—";
+            const ied = co.ied_level || co.ied || "—";
+            const targets = `${co.target_score_pct != null ? co.target_score_pct : 75}% score / ${co.target_class_pass_pct != null ? co.target_class_pass_pct : 50}% pass`;
+            return `
+              <tr>
+                <td style="font-weight:800; white-space:nowrap;">${_esc(co.co_id || "CLO")}</td>
+                <td>${_esc(co.description || "—")}</td>
+                <td>${_esc(pgo)}</td>
+                <td>${_esc(pi)}</td>
+                <td>${_esc(iga)}</td>
+                <td>${_esc(cdio)}</td>
+                <td style="font-weight:700; text-align:center;">${_esc(ied)}</td>
+                <td style="white-space:nowrap;">${_esc(targets)}</td>
+              </tr>
+            `;
+          })
+          .join("")
+      : `<tr><td colspan="8" style="text-align:center; font-style:italic;">No Course Learning Outcomes recorded.</td></tr>`;
+
+    // 3. Assessment Activities & Grading Plan + Terms
+    const acts = Array.isArray(meta.syllabus_assessment_activities) ? meta.syllabus_assessment_activities : [];
+    const actsRowsHtml = acts.length
+      ? acts
+          .map((a) => {
+            const itemsSummary = a.is_major_assessment
+              ? `Major (${a.major_scope || "independent"}: ${a.items_count || 1})`
+              : `Mid: ${a.items_midterm != null ? a.items_midterm : (a.items_per_term || 1)} / Fin: ${a.items_finals != null ? a.items_finals : (a.items_per_term || 1)}`;
+            return `
+              <tr>
+                <td style="font-weight:800;">${_esc(a.code || "—")}</td>
+                <td>${_esc(a.type || "Summative")}</td>
+                <td style="font-weight:600;">${_esc(a.activity || "—")}</td>
+                <td>${_esc(a.description || "—")}</td>
+                <td>${_esc(a.clo_aligned || "—")}</td>
+                <td>${_esc(itemsSummary)}</td>
+                <td style="font-weight:700;">${_esc(a.weight_pct != null ? a.weight_pct + "%" : "—")}</td>
+              </tr>
+            `;
+          })
+          .join("")
+      : `<tr><td colspan="7" style="text-align:center; font-style:italic;">No assessment activities declared.</td></tr>`;
+
+    const terms = Array.isArray(data.terms) ? data.terms : [];
+    const gradingScheme = meta.grading_scheme || "term_based";
+    const termsSummary = terms.length
+      ? terms.map((t) => `${t.name || t.term || "Term"}: ${t.weight_pct != null ? t.weight_pct + "%" : "—"}`).join(" • ")
+      : gradingScheme === "lecture_lab"
+        ? `Lecture: ${meta.lecture_weight != null ? meta.lecture_weight : 60}% • Laboratory: ${meta.lab_weight != null ? meta.lab_weight : 40}%`
+        : `Midterm: ${meta.midterm_weight != null ? meta.midterm_weight : 50}% • Finals: ${meta.finals_weight != null ? meta.finals_weight : 50}%`;
+
+    // 4. Measurement Rubrics
+    const rubrics = Array.isArray(data.rubrics) ? data.rubrics : [];
+    const rubricsHtml = rubrics.length
+      ? rubrics
+          .map((rub, idx) => {
+            const criteria = Array.isArray(rub.criteria) ? rub.criteria : [];
+            const acc = Array.isArray(rub.assessment_codes) && rub.assessment_codes.length
+              ? rub.assessment_codes.join(", ")
+              : (rub.assessment_code || "—");
+            const critRows = criteria.length
+              ? criteria
+                  .map((c) => {
+                    const wt = rub.scoring_mode === "points"
+                      ? `${c.max_points != null ? c.max_points : (c.weight_pct || 0)} pts`
+                      : `${c.weight_pct != null ? c.weight_pct : 0}%`;
+                    const descMap = c.descriptors || c.level_descriptions || {};
+                    const descTxt = typeof descMap === "object"
+                      ? Object.entries(descMap).map(([k, v]) => `${k}: ${v}`).join(" | ")
+                      : String(descMap || "");
+                    return `
+                      <tr>
+                        <td style="font-weight:700;">${_esc(c.name || c.criterion || "Criterion")}</td>
+                        <td style="white-space:nowrap; font-weight:700;">${_esc(wt)}</td>
+                        <td>${_esc(c.description || descTxt || "—")}</td>
+                      </tr>
+                    `;
+                  })
+                  .join("")
+              : `<tr><td colspan="3" style="font-style:italic;">No criteria defined.</td></tr>`;
+            return `
+              <div class="srg-rubric-box">
+                <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+                  <strong>Rubric #${idx + 1}: ${_esc(rub.title || "Untitled Rubric")}</strong>
+                  <span class="srg-badge-info">Mode: ${_esc(rub.scoring_mode || "percentage")} &bull; Assessments: ${_esc(acc)} &bull; CLOs: ${_esc(rub.clo_ids_str || "—")}</span>
+                </div>
+                <div class="srg-table-wrap">
+                  <table class="srg-table">
+                    <thead><tr><th>Criterion</th><th>Weight / Pts</th><th>Descriptors</th></tr></thead>
+                    <tbody>${critRows}</tbody>
+                  </table>
+                </div>
+              </div>
+            `;
+          })
+          .join("")
+      : `<div style="font-size:0.78rem; font-style:italic; opacity:0.8;">No measurement rubrics defined.</div>`;
+
+    // 5. Learning Plan Table
+    const lpRows = Array.isArray(meta.learning_plan_table) ? meta.learning_plan_table : [];
+    const lpHtml = lpRows.length
+      ? lpRows
+          .map(
+            (r, idx) => `
+            <tr>
+              <td style="font-weight:700; text-align:center;">${idx + 1}</td>
+              <td>${_esc(r.time_frame || "—")}</td>
+              <td>${_esc(r.ilo || "—")}</td>
+              <td style="font-weight:700;">${_esc(r.clo || "—")}</td>
+              <td>${_esc(r.topics || "—")}</td>
+              <td>${_esc(r.tla || "—")}</td>
+              <td>${_esc(r.required_reading || "—")}</td>
+              <td>${_esc(r.assessment_activities || "—")}</td>
+            </tr>
+          `
+          )
+          .join("")
+      : `<tr><td colspan="8" style="text-align:center; font-style:italic;">No Learning Plan entries recorded.</td></tr>`;
+
+    // 6. References & Course Policies
+    const refs = Array.isArray(meta.references_table) ? meta.references_table : [];
+    const refsHtml = refs.length
+      ? refs.map((r) => `<tr><td style="font-weight:700; width:90px;">${_esc(r.code || "—")}</td><td>${_esc(r.reference || "—")}</td></tr>`).join("")
+      : `<tr><td colspan="2" style="font-style:italic;">No references listed.</td></tr>`;
+
+    const pols = Array.isArray(meta.policies_table) ? meta.policies_table : [];
+    const polsHtml = pols.length
+      ? pols
+          .map(
+            (p, idx) => `
+            <tr>
+              <td style="font-weight:700; width:50px; text-align:center;">${_esc(p.number || String(idx + 1))}</td>
+              <td style="font-weight:700; width:220px;">${_esc(p.title || "Policy")}</td>
+              <td>${_esc(p.description || "—")}</td>
+            </tr>
+          `
+          )
+          .join("")
+      : `<tr><td colspan="3" style="font-style:italic;">No classroom policies listed.</td></tr>`;
+
+    // 7. Student Acknowledgment & Sealed Signatures
+    const ack = data.student_ack_stats || wf.student_ack_stats || {};
+    const totalAck = Number(ack.total_acknowledged || 0);
+    const totalStu = Number(ack.total_students || 0);
+    const ackPct = ack.percentage != null ? Number(ack.percentage) : (totalStu > 0 ? Math.round((totalAck / totalStu) * 100) : 0);
+    const minReq = ack.min_required != null ? ack.min_required : Math.ceil(totalStu * 0.8);
+    const meetsAck = Boolean(ack.meets_threshold);
+
+    const sigs = Array.isArray(wf.signatures) ? wf.signatures : [];
+    const sigsHtml = sigs.length
+      ? `<div class="srg-info-grid">${sigs
+          .map(
+            (s) => `
+          <div class="srg-kv">
+            <div class="srg-kv-label">${_esc(s.action_label || s.label || s.step || "Signatory")}</div>
+            <div class="srg-kv-val">${_esc(s.full_name || s.username || "—")}${s.title ? ` (${_esc(s.title)})` : ""}</div>
+            ${s.signature_data ? `<div style="margin:6px 0; text-align:center; background:#ffffff; border:1px dashed #cbd5e1; border-radius:4px; padding:4px;"><img src="${_esc(s.signature_data)}" alt="Signature" style="max-height:40px; max-width:100%; object-fit:contain;" /></div>` : ""}
+            <div style="font-size:0.7rem; opacity:0.85;">Signed: ${_esc(_formatPst(s.signed_at))}</div>
+            ${s.remarks ? `<div style="font-size:0.7rem; margin-top:3px; font-style:italic;">"${_esc(s.remarks)}"</div>` : ""}
+          </div>
+        `
+          )
+          .join("")}</div>`
+      : `<div style="font-size:0.78rem; font-style:italic; opacity:0.8;">No sealed signatures yet in this cycle.</div>`;
+
+    return `
+      ${changeBannerHtml}
+
+      <!-- 1. Institutional Header & Course Info -->
+      <div class="srg-section-card">
+        <div class="srg-section-title">
+          <span>🏛️ I. Institutional Header &amp; Course Information</span>
+          <span class="srg-badge-info">Hash: ${_esc(_shortHash(changeInfo.current_hash || wf.current_hash || wf.content_hash))}</span>
+        </div>
+        <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px; font-size:0.8rem;">
+          <div>
+            <strong>${_esc(meta.university || "University of Southeastern Philippines")}</strong> &bull;
+            ${_esc(college)} &bull; ${_esc(meta.campus || "Obrero Campus")}
+          </div>
+          <div>
+            <strong>Version:</strong> ${_esc(meta.version_number || "2026-1.0")} (${_esc(meta.version_note || "New")})
+          </div>
+        </div>
+        <div class="srg-info-grid">
+          ${_renderKv("Course Code", courseCode)}
+          ${_renderKv("Course Title", courseTitle)}
+          ${_renderKv("Program(s)", programs)}
+          ${_renderKv("Section(s)", section)}
+          ${_renderKv("Semester / AY", semesterAy)}
+          ${_renderKv("Credit Units & Format", `${creditUnits}${meta.lec_lab ? " (" + meta.lec_lab + ")" : ""}`)}
+          ${_renderKv("Year Level / Schedule / Room", `${meta.year_level || "—"} | ${meta.schedule || "—"} | ${meta.room || "—"}`)}
+          ${_renderKv("Faculty in Charge", `${facultyName}${meta.faculty_email ? "\n" + meta.faculty_email : ""}${meta.consultation_hours ? "\nConsult: " + meta.consultation_hours : ""}`)}
+          ${_renderKv("Program Head / Dean", `Program Head: ${meta.program_head || "—"}\nDean: ${meta.dean_name || "—"}`)}
+        </div>
+        <div class="srg-info-grid" style="margin-top:10px;">
+          ${_renderKv("Course Description", meta.course_description)}
+          ${_renderKv("Pre-requisites & Co-requisites", prereqHtml)}
+          ${_renderKv("SDG Alignments", sdgHtml)}
+          ${_renderKv("Student Workload", meta.workload_description)}
+          ${_renderKv("Passing Grade Conditions", `${meta.passing_grade_conditions || "Minimum passing mark applies."}\nBase Passing Cutoff: ${meta.passing_percentage || 75}%`)}
+        </div>
+      </div>
+
+      <!-- 2. Course Learning Outcomes & Alignment -->
+      <div class="srg-section-card">
+        <div class="srg-section-title">
+          <span>🎯 II. Course Learning Outcomes (CLOs) &amp; PGO / PI / IGA / CDIO Alignment</span>
+          <span class="srg-badge-info">${clos.length} CLO(s)</span>
+        </div>
+        <div class="srg-table-wrap">
+          <table class="srg-table">
+            <thead>
+              <tr>
+                <th>CLO</th>
+                <th>Description</th>
+                <th>PGO</th>
+                <th>Performance Indicator (PI)</th>
+                <th>IGA</th>
+                <th>CDIO</th>
+                <th>I-E-D</th>
+                <th>Targets</th>
+              </tr>
+            </thead>
+            <tbody>${cloRowsHtml}</tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 3. Assessment Activities & Grading Plan -->
+      <div class="srg-section-card">
+        <div class="srg-section-title">
+          <span>📊 III. Assessment Activities, Grading Plan &amp; Terms</span>
+          <span class="srg-badge-info">${_esc(gradingScheme)} &bull; ${_esc(termsSummary)}</span>
+        </div>
+        <div class="srg-table-wrap">
+          <table class="srg-table">
+            <thead>
+              <tr>
+                <th>Code</th>
+                <th>Type</th>
+                <th>Activity</th>
+                <th>Description</th>
+                <th>Aligned CLOs</th>
+                <th>Items / Scope</th>
+                <th>Weight</th>
+              </tr>
+            </thead>
+            <tbody>${actsRowsHtml}</tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 4. Measurement Rubrics -->
+      <div class="srg-section-card">
+        <div class="srg-section-title">
+          <span>📐 IV. Measurement System (Rubrics)</span>
+          <span class="srg-badge-info">${rubrics.length} Rubric(s)</span>
+        </div>
+        ${rubricsHtml}
+      </div>
+
+      <!-- 5. Learning Plan Table -->
+      <div class="srg-section-card">
+        <div class="srg-section-title">
+          <span>📅 V. Course Learning Plan</span>
+          <span class="srg-badge-info">${lpRows.length} Row(s)</span>
+        </div>
+        <div class="srg-table-wrap">
+          <table class="srg-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Time Frame</th>
+                <th>Intended Learning Outcomes (ILO)</th>
+                <th>CLOs</th>
+                <th>Topics</th>
+                <th>TLA</th>
+                <th>Required Reading</th>
+                <th>Assessment Activities</th>
+              </tr>
+            </thead>
+            <tbody>${lpHtml}</tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 6. References & Course Policies -->
+      <div class="srg-section-card">
+        <div class="srg-section-title">
+          <span>📚 VI. References &amp; Classroom Policies</span>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+          <div>
+            <div style="font-size:0.78rem; font-weight:700; margin-bottom:6px;">References (${refs.length})</div>
+            <div class="srg-table-wrap">
+              <table class="srg-table">
+                <thead><tr><th>Code</th><th>Citation</th></tr></thead>
+                <tbody>${refsHtml}</tbody>
+              </table>
+            </div>
+          </div>
+          <div>
+            <div style="font-size:0.78rem; font-weight:700; margin-bottom:6px;">Classroom Policies (${pols.length})</div>
+            <div class="srg-table-wrap">
+              <table class="srg-table">
+                <thead><tr><th>#</th><th>Policy</th><th>Details</th></tr></thead>
+                <tbody>${polsHtml}</tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 7. Student Acknowledgment & Sealed Signatures -->
+      <div class="srg-section-card">
+        <div class="srg-section-title">
+          <span>📜 VII. Student Acknowledgment (FM-USeP-MID-07) &amp; Sealed Signatures</span>
+          <span class="${meetsAck ? "srg-badge-ok" : "srg-badge-warn"}">
+            ${totalAck}/${totalStu} Students (${ackPct}%) — ${meetsAck ? "80% Threshold Met" : `Requires ${minReq} (80%)`}
+          </span>
+        </div>
+        ${!meetsAck && wf.status === "for_dean_approval" ? `
+          <div class="srg-conflict-banner" style="margin-bottom:10px;">
+            🔒 Student acknowledgment is below the 80% threshold (${totalAck}/${totalStu}, ${ackPct}%). Dean approval is blocked until at least ${minReq} students sign FM-USeP-MID-07.
+          </div>
+        ` : ""}
+        ${sigsHtml}
+      </div>
+    `;
+  }
+
+  function _renderInspectionFooter(data) {
+    const footer = document.getElementById("sylInspectFooter");
+    if (!footer) return;
+
+    const wf = (data && data.workflow) || {};
+    const changeInfo = (data && data.change_info) || {};
+    const hasChanges = Boolean(changeInfo.change_detected || wf.change_detected);
+    const ack = data.student_ack_stats || wf.student_ack_stats || {};
+    const isDeanStep = wf.status === "for_dean_approval";
+    const ackBlocked = Boolean(isDeanStep && ack && ack.meets_threshold === false);
+
+    const user = _getCurrentUser();
+    const hasSavedSig = Boolean(user && (user.signature_data || user.has_signature));
+    const savedSigImg = user && user.signature_data ? user.signature_data : "";
+
+    footer.innerHTML = `
+      <div class="srg-footer-grid">
+        <div>
+          <label class="srg-confirm-box" for="sylInspectConfirmChk">
+            <input type="checkbox" id="sylInspectConfirmChk" style="width:16px; height:16px; cursor:pointer;" />
+            <span>I have inspected and reviewed this syllabus</span>
+          </label>
+          ${hasChanges ? `
+            <div class="srg-bypass-inline-box">
+              <label style="display:flex; align-items:center; gap:7px; font-weight:700; cursor:pointer;">
+                <input type="checkbox" id="sylInspectBypassChk" style="width:15px; height:15px; cursor:pointer;" />
+                <span>Acknowledge &amp; bypass detected changes since submission to proceed with approval</span>
+              </label>
+              <input type="text" id="sylInspectBypassRemarks" placeholder="Optional bypass audit remarks..." style="width:100%; margin-top:6px; padding:5px 8px; border:1px solid #d97706; border-radius:6px; font-size:0.77rem;" />
+            </div>
+          ` : ""}
+          <div style="margin-top:8px;">
+            <label for="sylInspectRemarks" style="display:block; font-size:0.77rem; font-weight:700; margin-bottom:3px;">
+              Dean / Signatory Remarks <span style="font-weight:500; opacity:0.8;">(required when returning for revision)</span>:
+            </label>
+            <textarea id="sylInspectRemarks" rows="2" style="width:100%; padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px; font-size:0.78rem;" placeholder="Enter approval remarks or specific revision instructions..."></textarea>
+          </div>
+        </div>
+
+        <div>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+            <span style="font-size:0.77rem; font-weight:700;">Electronic Signature Seal:</span>
+            ${hasSavedSig ? `
+              <button type="button" id="sylInspectTogglePadBtn" class="btn btn-outline-secondary btn-sm" style="font-size:0.7rem; padding:2px 8px;">
+                Draw New Signature
+              </button>
+            ` : ""}
+          </div>
+
+          <div id="sylInspectSavedSigWrap" class="srg-sig-preview-box" style="display:${hasSavedSig ? "block" : "none"};">
+            ${savedSigImg
+              ? `<img src="${_esc(savedSigImg)}" alt="Saved E-Signature" style="max-height:56px; max-width:100%; object-fit:contain;" />`
+              : `<div style="font-size:0.76rem; font-weight:700;">✓ Saved profile e-signature on file</div>`}
+            <div style="font-size:0.7rem; margin-top:3px; opacity:0.85;">
+              Signed as <strong>${_esc((user && (user.full_name || user.username)) || "Signatory")}</strong>
+            </div>
+          </div>
+
+          <div id="sylInspectDrawPadWrap" class="srg-sig-preview-box" style="display:${hasSavedSig ? "none" : "block"};">
+            <canvas id="sylInspectSigCanvas" width="380" height="84" style="width:100%; height:84px; background:#ffffff; border-radius:4px; border:1px solid #cbd5e1; touch-action:none; cursor:crosshair; display:block;"></canvas>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px;">
+              <span style="font-size:0.69rem; opacity:0.8;">Draw your signature above</span>
+              <button type="button" id="sylInspectClearPadBtn" class="btn btn-outline-secondary btn-sm" style="font-size:0.69rem; padding:2px 7px;">Clear</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding-top:6px; border-top:1px solid rgba(148,163,184,0.3);">
+        <div style="font-size:0.72rem; opacity:0.8;">
+          SHA-256 hash sealed on approval: <code>${_esc(_shortHash(changeInfo.current_hash || wf.current_hash || wf.content_hash))}</code>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <button type="button" class="btn btn-light btn-sm" onclick="window.SyllabusReviewGuard.closeSyllabusInspectionModal()">Cancel</button>
+          <button type="button" id="sylInspectReturnBtn" class="btn btn-danger btn-sm" style="font-weight:700;">↩️ Return for Revision</button>
+          <button type="button" id="sylInspectApproveBtn" class="btn btn-success btn-sm" style="font-weight:800;" disabled>✅ Confirm Approve &amp; Lock Syllabus</button>
+        </div>
+      </div>
+    `;
+
+    _modalState.useCustomSigPad = !hasSavedSig;
+    _initInspectionSigPad();
+
+    const confirmChk = document.getElementById("sylInspectConfirmChk");
+    const bypassChk = document.getElementById("sylInspectBypassChk");
+    const approveBtn = document.getElementById("sylInspectApproveBtn");
+    const returnBtn = document.getElementById("sylInspectReturnBtn");
+    const togglePadBtn = document.getElementById("sylInspectTogglePadBtn");
+    const clearPadBtn = document.getElementById("sylInspectClearPadBtn");
+
+    function updateApproveBtnState() {
+      if (!approveBtn) return;
+      const confirmed = Boolean(confirmChk && confirmChk.checked);
+      const bypassReady = !hasChanges || Boolean(bypassChk && bypassChk.checked);
+      approveBtn.disabled = _modalState.isSubmitting || ackBlocked || !confirmed || !bypassReady;
+      if (ackBlocked) {
+        approveBtn.title = "Blocked until student acknowledgment reaches 80%.";
+      } else if (!confirmed) {
+        approveBtn.title = "Check 'I have inspected and reviewed this syllabus' to enable approval.";
+      } else if (!bypassReady) {
+        approveBtn.title = "Detected changes must be bypassed or returned for revision before approving.";
+      } else {
+        approveBtn.title = "Confirm Approve & Lock Syllabus";
+      }
+    }
+
+    if (confirmChk) confirmChk.onchange = updateApproveBtnState;
+    if (bypassChk) bypassChk.onchange = updateApproveBtnState;
+    updateApproveBtnState();
+
+    if (togglePadBtn) {
+      togglePadBtn.onclick = function () {
+        _modalState.useCustomSigPad = !_modalState.useCustomSigPad;
+        const savedWrap = document.getElementById("sylInspectSavedSigWrap");
+        const padWrap = document.getElementById("sylInspectDrawPadWrap");
+        if (savedWrap) savedWrap.style.display = _modalState.useCustomSigPad ? "none" : "block";
+        if (padWrap) padWrap.style.display = _modalState.useCustomSigPad ? "block" : "none";
+        togglePadBtn.textContent = _modalState.useCustomSigPad ? "Use Saved Signature" : "Draw New Signature";
+      };
+    }
+
+    if (clearPadBtn) {
+      clearPadBtn.onclick = _clearInspectionSigPad;
+    }
+
+    if (returnBtn) {
+      returnBtn.onclick = function () {
+        _submitInspectionDecision("return");
+      };
+    }
+
+    if (approveBtn) {
+      approveBtn.onclick = function () {
+        _submitInspectionDecision("approve");
+      };
+    }
+  }
+
+  function _initInspectionSigPad() {
+    const canvas = document.getElementById("sylInspectSigCanvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    _modalState.sigCanvas = canvas;
+    _modalState.sigCtx = ctx;
+    _modalState.sigDrawing = false;
+    _modalState.sigHasDrawn = false;
+    ctx.strokeStyle = "#0f172a";
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    function getPos(e) {
+      const rect = canvas.getBoundingClientRect();
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      return {
+        x: ((clientX - rect.left) / rect.width) * canvas.width,
+        y: ((clientY - rect.top) / rect.height) * canvas.height,
+      };
+    }
+
+    function start(e) {
+      e.preventDefault();
+      _modalState.sigDrawing = true;
+      const pos = getPos(e);
+      ctx.beginPath();
+      ctx.moveTo(pos.x, pos.y);
+    }
+    function move(e) {
+      if (!_modalState.sigDrawing) return;
+      e.preventDefault();
+      const pos = getPos(e);
+      ctx.lineTo(pos.x, pos.y);
+      ctx.stroke();
+      _modalState.sigHasDrawn = true;
+    }
+    function end() {
+      _modalState.sigDrawing = false;
+    }
+
+    canvas.onmousedown = start;
+    canvas.onmousemove = move;
+    canvas.onmouseup = end;
+    canvas.onmouseleave = end;
+    canvas.ontouchstart = start;
+    canvas.ontouchmove = move;
+    canvas.ontouchend = end;
+  }
+
+  function _clearInspectionSigPad() {
+    if (_modalState.sigCtx && _modalState.sigCanvas) {
+      _modalState.sigCtx.clearRect(0, 0, _modalState.sigCanvas.width, _modalState.sigCanvas.height);
+    }
+    _modalState.sigHasDrawn = false;
+  }
+
+  async function _loadAndRenderInspection(courseId) {
+    const bodyEl = document.getElementById("sylInspectBody");
+    const footerEl = document.getElementById("sylInspectFooter");
+    const subEl = document.getElementById("sylInspectModalSubtitle");
+    const pdfLink = document.getElementById("sylInspectPdfLink");
+
+    if (bodyEl) {
+      bodyEl.innerHTML = `<div style="padding:36px; text-align:center; font-weight:700;">⏳ Loading full syllabus inspection snapshot...</div>`;
+    }
+    if (footerEl) footerEl.innerHTML = "";
+
+    try {
+      const res = await fetch(`/api/courses/${encodeURIComponent(courseId)}/workflow/inspection`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (bodyEl) {
+          bodyEl.innerHTML = `<div class="srg-conflict-banner">Failed to load syllabus inspection: ${_esc(data.error || "HTTP " + res.status)}</div>`;
+        }
+        if (footerEl) {
+          footerEl.innerHTML = `<div style="display:flex; justify-content:flex-end;"><button type="button" class="btn btn-light btn-sm" onclick="window.SyllabusReviewGuard.closeSyllabusInspectionModal()">Close</button></div>`;
+        }
+        return;
+      }
+
+      _modalState.payload = data;
+      _modalState.inspectedAt = _nowPstIso();
+      if (subEl) {
+        const cc = data.course_code || (data.metadata && data.metadata.course_code) || "";
+        const ct = data.course_title || (data.metadata && data.metadata.course_title) || "";
+        const sec = data.section || (data.metadata && data.metadata.section) || "";
+        const stage = (data.workflow && data.workflow.status_label) || "Dean Approval";
+        subEl.textContent = `${cc}${sec ? " (" + sec + ")" : ""} — ${ct} • Stage: ${stage}`;
+      }
+      if (pdfLink) {
+        pdfLink.href = `/api/courses/${encodeURIComponent(courseId)}/export-pdf`;
+        pdfLink.style.display = "inline-flex";
+      }
+
+      if (bodyEl) bodyEl.innerHTML = _renderInspectionBody(data);
+      _renderInspectionFooter(data);
+    } catch (err) {
+      console.error("Failed to fetch syllabus inspection:", err);
+      if (bodyEl) {
+        bodyEl.innerHTML = `<div class="srg-conflict-banner">Network error loading syllabus inspection: ${_esc(err.message)}</div>`;
+      }
+    }
+  }
+
+  async function _bypassInsideInspectionModal(courseId) {
+    const remEl = document.getElementById("sylInspectBypassRemarks");
+    const remOverride = remEl && remEl.value.trim() ? remEl.value.trim() : undefined;
+    const res = await bypassChangesFromUI(courseId, remOverride, async () => {
+      _modalState.conflictBannerMsg = "";
+      await _loadAndRenderInspection(courseId);
+    });
+    return res;
+  }
+
+  async function _submitInspectionDecision(decision) {
+    const cid = _modalState.courseId;
+    const data = _modalState.payload || {};
+    const wf = data.workflow || {};
+    const changeInfo = data.change_info || {};
+    const hasChanges = Boolean(changeInfo.change_detected || wf.change_detected);
+    const currentHash = changeInfo.current_hash || wf.current_hash || wf.content_hash || "";
+
+    const remarksEl = document.getElementById("sylInspectRemarks");
+    const remarks = remarksEl ? remarksEl.value.trim() : "";
+
+    if (decision === "return" && !remarks) {
+      _toast("Please enter remarks explaining why the syllabus is being returned for revision.", "warning");
+      if (remarksEl) remarksEl.focus();
+      return;
+    }
+
+    const confirmChk = document.getElementById("sylInspectConfirmChk");
+    const bypassChk = document.getElementById("sylInspectBypassChk");
+    const bypassRemEl = document.getElementById("sylInspectBypassRemarks");
+
+    if (decision === "approve") {
+      if (!confirmChk || !confirmChk.checked) {
+        _toast("Please check 'I have inspected and reviewed this syllabus' before approving.", "warning");
+        return;
+      }
+      if (hasChanges && (!bypassChk || !bypassChk.checked)) {
+        _toast("Changes were detected since submission. Bypass changes or return for revision.", "warning");
+        return;
+      }
+    }
+
+    const user = _getCurrentUser();
+    let sigDataUrl = "";
+    if (_modalState.useCustomSigPad) {
+      if (decision === "approve" && !_modalState.sigHasDrawn && !(user && user.has_signature)) {
+        _toast("Please draw your e-signature before confirming approval.", "warning");
+        return;
+      }
+      if (_modalState.sigHasDrawn && _modalState.sigCanvas) {
+        sigDataUrl = _modalState.sigCanvas.toDataURL("image/png");
+      }
+    } else if (user && user.signature_data) {
+      sigDataUrl = user.signature_data;
+    }
+
+    const approveBtn = document.getElementById("sylInspectApproveBtn");
+    const returnBtn = document.getElementById("sylInspectReturnBtn");
+    _modalState.isSubmitting = true;
+    if (approveBtn) {
+      approveBtn.disabled = true;
+      if (decision === "approve") approveBtn.textContent = "Approving & Locking...";
+    }
+    if (returnBtn) {
+      returnBtn.disabled = true;
+      if (decision === "return") returnBtn.textContent = "Returning...";
+    }
+
+    try {
+      const bodyPayload = {
+        decision: decision,
+        remarks: remarks,
+        expected_hash: currentHash,
+        inspection_confirmed: decision === "approve",
+        inspected_at: _modalState.inspectedAt || _nowPstIso(),
+        bypass_changes: Boolean(decision === "approve" && hasChanges && bypassChk && bypassChk.checked),
+        bypass_remarks: bypassRemEl ? bypassRemEl.value.trim() : "",
+        signature_data: sigDataUrl,
+      };
+
+      const res = await fetch(`/api/courses/${encodeURIComponent(cid)}/workflow/sign`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bodyPayload),
+      });
+      const respJson = await res.json().catch(() => ({}));
+
+      if (res.status === 409) {
+        _modalState.isSubmitting = false;
+        _modalState.conflictBannerMsg =
+          respJson.error ||
+          "The syllabus was modified during inspection. Review the updated diff below and choose 'Bypass Changes & Proceed' or 'Return for Revision'.";
+        await _loadAndRenderInspection(cid);
+        _toast("Conflict (409): Syllabus changed during inspection. Live diff refreshed.", "warning");
+        return;
+      }
+
+      if (!res.ok) {
+        _modalState.isSubmitting = false;
+        if (approveBtn) {
+          approveBtn.textContent = "✅ Confirm Approve & Lock Syllabus";
+          approveBtn.disabled = !(confirmChk && confirmChk.checked) || (hasChanges && !(bypassChk && bypassChk.checked));
+        }
+        if (returnBtn) {
+          returnBtn.textContent = "↩️ Return for Revision";
+          returnBtn.disabled = false;
+        }
+        _toast(respJson.error || "Action failed.", "error");
+        return;
+      }
+
+      // 200 OK
+      closeSyllabusInspectionModal();
+      _refreshAllViewsAfterWorkflowChange(cid, respJson.workflow || null, { syncPayloadHash: true });
+      _toast(respJson.message || (decision === "return" ? "Syllabus returned for revision." : "Syllabus approved and locked!"), "success");
+
+      if (_modalState.opts && typeof _modalState.opts.onSuccess === "function") {
+        _modalState.opts.onSuccess(respJson);
+      }
+    } catch (err) {
+      console.error("Inspection decision error:", err);
+      _modalState.isSubmitting = false;
+      if (approveBtn) {
+        approveBtn.textContent = "✅ Confirm Approve & Lock Syllabus";
+        approveBtn.disabled = !(confirmChk && confirmChk.checked) || (hasChanges && !(bypassChk && bypassChk.checked));
+      }
+      if (returnBtn) {
+        returnBtn.textContent = "↩️ Return for Revision";
+        returnBtn.disabled = false;
+      }
+      _toast("Network error submitting decision: " + err.message, "error");
+    }
+  }
+
+  /**
+   * Opens the wide/full-screen mandatory syllabus inspection modal before Dean approval & lock.
+   */
+  async function openSyllabusInspectionModal(courseId, opts) {
+    const cid = courseId || _getActiveCourseId();
+    if (!cid) {
+      _toast("No active course selected.", "warning");
+      return;
+    }
+    const modal = _ensureInspectionModalDom();
+    _modalState.courseId = cid;
+    _modalState.opts = opts || {};
+    _modalState.payload = null;
+    _modalState.isSubmitting = false;
+    _modalState.conflictBannerMsg = "";
+    modal.style.display = "flex";
+    await _loadAndRenderInspection(cid);
+  }
+
+  global.SyllabusReviewGuard = {
+    IN_REVIEW_STATUSES: IN_REVIEW_STATUSES,
+    isInReview: isInReview,
+    renderChangesDetectedBannerHtml: renderChangesDetectedBannerHtml,
+    bypassChangesFromUI: bypassChangesFromUI,
+    openSyllabusInspectionModal: openSyllabusInspectionModal,
+    closeSyllabusInspectionModal: closeSyllabusInspectionModal,
+    _bypassInsideInspectionModal: _bypassInsideInspectionModal,
+  };
+})(window);

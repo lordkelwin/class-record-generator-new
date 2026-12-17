@@ -1566,14 +1566,33 @@ def api_update_course(course_id):
 
     data = request.get_json(silent=True) or {}
 
-    existing_doc = courses_store._find_course_raw(course_id)
-    if existing_doc:
+    existing = courses_store.find_course(course_id)
+    if existing:
+        if syllabus_workflow.is_syllabus_in_review(existing):
+            incoming_bp = data.get("blueprint") if data.get("blueprint") is not None else data.get("blueprint_dict")
+            locked_payload = {
+                "error": "Syllabus is currently In Review and locked against edits. Edits require the syllabus to be returned for revision by a reviewer.",
+                "locked": True,
+                "in_review": True,
+                "workflow_status": (existing.get("workflow") or {}).get("status"),
+            }
+            if incoming_bp is not None:
+                if syllabus_workflow.has_syllabus_modifications(existing.get("blueprint") or {}, incoming_bp):
+                    return jsonify(locked_payload), 423
+            existing_meta = (existing.get("blueprint") or {}).get("metadata") or {}
+            for _sk in ("course_code", "course_title", "semester_ay"):
+                if _sk in data and data.get(_sk) is not None:
+                    incoming_val = str(data.get(_sk)).strip()
+                    stored_val = str(existing.get(_sk) or existing_meta.get(_sk) or "").strip()
+                    if incoming_val != stored_val and (incoming_bp is None or incoming_val):
+                        return jsonify(locked_payload), 423
+
         step_target = request.args.get("target_step") or request.args.get("step") or data.get("target_step")
         if step_target and str(step_target) in ["2", "3", "4", "5", "6", "7", "8", "gantt", "tos"]:
             is_roster_or_step1 = bool(data.get("is_roster_update") or data.get("is_student_update"))
             if not is_roster_or_step1:
                 target_val = int(step_target) if str(step_target).isdigit() else str(step_target)
-                err = check_syllabus_approved_for_step(existing_doc, target_val)
+                err = check_syllabus_approved_for_step(existing, target_val)
                 if err:
                     return err
 
@@ -1628,7 +1647,15 @@ def api_patch_course_delta(course_id):
     ):
         clean_delta.pop(_protected_key, None)
 
-    updated, err_msg = courses_store.patch_course_delta(course_id, clean_delta, actor=username)
+    try:
+        updated, err_msg = courses_store.patch_course_delta(course_id, clean_delta, actor=username)
+    except syllabus_workflow.WorkflowLockedError as lock_err:
+        return jsonify({
+            "error": str(lock_err),
+            "locked": True,
+            "in_review": True,
+            "workflow_status": (existing_doc.get("workflow") or {}).get("status"),
+        }), 423
     if err_msg or not updated:
         code = 403 if err_msg and "locked" in err_msg.lower() else 400
         return jsonify({"error": err_msg or "Delta update failed."}), code
@@ -1922,6 +1949,8 @@ def api_get_workflow_requests():
     for c in all_courses:
         doc_raw = c.pop("doc_raw", None)
         wf = c.get("workflow") or {}
+        c["change_detected"] = bool(wf.get("change_detected"))
+        c["diff_count"] = int(wf.get("diff_count") or 0)
         cr_wf = c.get("class_record_workflow") or {}
         is_owner = (c.get("owner") == user["username"])
         authors = c.get("authors") or (courses_store.get_doc_authors(doc_raw) if doc_raw else [])
@@ -2326,11 +2355,105 @@ def api_save_evaluation_form(course_id):
 
 
 
+@app.route("/api/courses/<course_id>/workflow/inspection", methods=["GET"])
+def api_get_workflow_inspection(course_id):
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+
+    doc = courses_store.find_course(course_id)
+    if not doc:
+        return jsonify({"error": f"Course '{course_id}' not found."}), 404
+
+    is_admin = (user.get("role") == "admin")
+    u_lower = (user.get("username") or "").strip().lower()
+    owner_lower = (doc.get("owner") or "").strip().lower()
+    authors = courses_store.get_doc_authors(doc)
+    author_unames = {(a.get("username") or "").strip().lower() for a in authors}
+    is_author_or_owner = bool(u_lower) and (u_lower == owner_lower or u_lower in author_unames)
+    is_oversight = is_authorized_oversight_user(user)
+    can_act = syllabus_workflow.user_can_act(user, doc)
+
+    if not (is_admin or is_author_or_owner or is_oversight or can_act):
+        return jsonify({"error": "Forbidden: you are not authorized to inspect this syllabus."}), 403
+
+    payload = syllabus_workflow.build_inspection_payload(doc)
+    payload["user_can_act"] = bool(can_act)
+    payload["can_sign"] = bool(can_act)
+    payload["can_bypass_changes"] = bool(can_act or is_admin)
+    payload["fetched_at"] = time_utils.now_iso()
+    return jsonify(payload), 200
+
+
+@app.route("/api/courses/<course_id>/workflow/bypass-changes", methods=["POST"])
+def api_bypass_workflow_changes(course_id):
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+
+    doc = courses_store.find_course(course_id)
+    if not doc:
+        return jsonify({"error": f"Course '{course_id}' not found."}), 404
+
+    data = request.get_json(silent=True) or {}
+    remarks = (data.get("remarks") or data.get("bypass_remarks") or "").strip()
+
+    try:
+        res = syllabus_workflow.bypass_review_changes(doc, user, remarks=remarks)
+        courses_store.save_course_doc(doc, raise_on_db_error=True if config.USE_FIREBASE else False)
+
+        bypass_entry = res.get("bypass_entry")
+        if bypass_entry:
+            ccode = str(doc.get("course_code") or (doc.get("blueprint") or {}).get("metadata", {}).get("course_code") or "Course")
+            signer_uname = user.get("username") or ""
+            signer_name = user.get("full_name") or signer_uname or "Reviewer"
+            pst_stamp = time_utils.format_pst(bypass_entry.get("timestamp") or time_utils.now_iso())
+            authors = user_notifications.resolve_course_author_usernames(doc)
+            remark_suffix = f" Remarks: {remarks}" if remarks else ""
+            user_notifications.notify_users(
+                authors,
+                event_type="syllabus_changes_bypassed",
+                title=f"Syllabus Changes Bypassed: {ccode}",
+                message=f"{signer_name} acknowledged and bypassed syllabus changes during review for {ccode} at {pst_stamp}.{remark_suffix}",
+                target_ribbon="syllabus",
+                target_tab="tab-syllabus",
+                actor_username=signer_uname,
+                actor_name=signer_name,
+                doc=doc,
+            )
+
+        msg = (
+            "Detected syllabus changes acknowledged and bypassed with audit log entry."
+            if bypass_entry
+            else "Syllabus is already synchronized; no pending changes to bypass."
+        )
+        return jsonify({
+            "success": True,
+            "message": msg,
+            "bypass_entry": bypass_entry,
+            "workflow": syllabus_workflow.public_view(doc),
+        }), 200
+
+    except syllabus_workflow.WorkflowError as e:
+        err_msg = str(e)
+        is_perm_err = not (syllabus_workflow.user_can_act(user, doc) or user.get("role") == "admin")
+        if syllabus_workflow.is_syllabus_in_review(doc) and is_perm_err:
+            return jsonify({"error": err_msg}), 403
+        msg_l = err_msg.lower()
+        code = 403 if any(tok in msg_l for tok in ("only ", "authorized", "permission", "forbidden")) else 400
+        return jsonify({"error": err_msg}), code
+
+    except Exception as e:
+        return jsonify({"error": f"Failed to bypass syllabus changes: {e}"}), 500
+
+
 @app.route("/api/courses/<course_id>/workflow/sign", methods=["POST"])
 
 def api_sign_workflow_step(course_id):
 
     user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
 
     doc = courses_store.find_course(course_id)
 
@@ -2365,6 +2488,21 @@ def api_sign_workflow_step(course_id):
         user["signature_data"] = sig_data
 
     overall_rec = (data.get("overall_recommendation") or "").strip()
+    expected_hash = (data.get("expected_hash") or "").strip() or None
+    _bypass_raw = data.get("bypass_changes")
+    bypass_changes = (
+        _bypass_raw
+        if isinstance(_bypass_raw, bool)
+        else str(_bypass_raw or "").strip().lower() in ("1", "true", "yes")
+    )
+    bypass_remarks = (data.get("bypass_remarks") or "").strip()
+    _insp_raw = data.get("inspection_confirmed")
+    inspection_confirmed = (
+        _insp_raw
+        if isinstance(_insp_raw, bool)
+        else str(_insp_raw or "").strip().lower() in ("1", "true", "yes")
+    )
+    inspected_at = (data.get("inspected_at") or "").strip() or None
 
     # If syllabus already auto-transitioned to for_dean_approval and non-dean faculty author is endorsing student_ack
     wf_curr = syllabus_workflow.get_workflow(doc)
@@ -2390,7 +2528,18 @@ def api_sign_workflow_step(course_id):
 
     try:
 
-        wf = syllabus_workflow.sign(doc, user, decision=decision, remarks=remarks, overall_recommendation=overall_rec)
+        wf = syllabus_workflow.sign(
+            doc,
+            user,
+            decision=decision,
+            remarks=remarks,
+            overall_recommendation=overall_rec,
+            expected_hash=expected_hash,
+            bypass_changes=bypass_changes,
+            bypass_remarks=bypass_remarks,
+            inspection_confirmed=inspection_confirmed,
+            inspected_at=inspected_at,
+        )
 
         courses_store.save_course_doc(doc)
 
@@ -2521,6 +2670,10 @@ def api_sign_workflow_step(course_id):
             "workflow": syllabus_workflow.public_view(doc),
 
         })
+
+    except syllabus_workflow.WorkflowConflictError as ce:
+
+        return jsonify({"error": str(ce), **(ce.payload or {})}), 409
 
     except syllabus_workflow.WorkflowError as e:
 

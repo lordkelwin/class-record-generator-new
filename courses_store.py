@@ -1549,7 +1549,14 @@ def save_course(username: str, course_id: str, payload: Dict[str, Any]) -> Dict[
                     cur_acks[it_id]["signature_data"] = ack_val.get("signature_data")
 
     programs = payload.get("programs") or meta.get("programs") or []
-    sections = payload.get("sections") or meta.get("sections") or []
+    sections = payload.get("sections")
+    if not sections:
+        explicit_sec = payload.get("section") or meta.get("section")
+        existing_sec = existing.get("section") or ((existing.get("blueprint") or {}).get("metadata") or {}).get("section")
+        if payload.get("section") or (explicit_sec and existing_sec and explicit_sec != existing_sec):
+            sections = [s.strip() for s in str(section).split(",") if s.strip()]
+        else:
+            sections = meta.get("sections") or []
     if not sections and section:
         sections = [s.strip() for s in section.split(",") if s.strip()]
     elif sections:
@@ -1594,6 +1601,7 @@ def save_course(username: str, course_id: str, payload: Dict[str, Any]) -> Dict[
         wf["student_acknowledgments"] = [a for a in wf["student_acknowledgments"] if syllabus_workflow.normalize_student_ack_id(a.get("student_id")) not in removed_sids_set]
     bp_dict["student_acknowledgments"] = acks
 
+    last_mod_by = (username or "").strip() if isinstance(username, str) else username
     doc = {
         "id": safe_id,
         "owner": orig_owner,
@@ -1611,6 +1619,10 @@ def save_course(username: str, course_id: str, payload: Dict[str, Any]) -> Dict[
         "clo_report_workflow": clo_wf,
         "student_acknowledgments": acks,
     }
+    if last_mod_by:
+        doc["last_modified_by"] = last_mod_by
+    elif existing.get("last_modified_by"):
+        doc["last_modified_by"] = existing.get("last_modified_by")
     _sync_clo_report_workflow_mirror(doc)
     syllabus_workflow._sync_doc_workflow_flags(doc, wf)
 
@@ -1694,6 +1706,14 @@ def patch_course_delta(
     existing = _find_course_raw(safe_id)
     if not existing:
         return None, f"Course '{course_id}' not found."
+
+    if syllabus_workflow.is_syllabus_in_review(existing) and syllabus_workflow.delta_modifies_syllabus(
+        existing.get("blueprint") or {}, delta_payload
+    ):
+        raise syllabus_workflow.WorkflowLockedError(
+            "Syllabus is currently In Review and locked against edits. "
+            "Changes require the syllabus to be returned for revision by a reviewer."
+        )
 
     doc = copy.deepcopy(existing)
     orig_owner = doc.get("owner") or actor or "default"
@@ -1965,6 +1985,7 @@ def patch_course_delta(
             logger.debug("CLO narrative refresh skipped in patch_course_delta: %s", _clo_err)
     now_iso = time_utils.now_iso()
     doc["updated_at"] = now_iso
+    doc["last_modified_by"] = actor or doc.get("last_modified_by") or orig_owner
     _sync_clo_report_workflow_mirror(doc)
     syllabus_workflow._sync_doc_workflow_flags(doc, wf)
 
@@ -1982,6 +2003,7 @@ def patch_course_delta(
             import firebase_persistence
             field_updates: Dict[str, Any] = {
                 "updated_at": now_iso,
+                "last_modified_by": doc["last_modified_by"],
                 "blueprint": doc["blueprint"],
             }
             if top_section is not None:
@@ -2545,7 +2567,7 @@ def list_all_workflow_courses() -> List[Dict[str, Any]]:
                 if isinstance(db_doc, dict):
                     cid = db_doc.get("id") or db_doc.get("course_id")
                     if cid and cid in docs_by_id:
-                        docs_by_id[cid] = _prefer_fresher_course_doc(docs_by_id.get(cid), db_doc)
+                        docs_by_id[cid] = _prefer_fresher_course_doc(db_doc, docs_by_id.get(cid))
         except Exception as _db_err:
             logger.debug("Could not merge SQLite courses in list_all_workflow_courses: %s", _db_err)
 

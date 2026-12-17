@@ -101,6 +101,14 @@ STATUS_LABELS = {
 
 REVISION_STATUSES = {"revision_for_program_head", "revision_for_associate_dean", "revision_for_dean"}
 EDITABLE_STATUSES = {"draft", "returned"}
+IN_REVIEW_STATUSES = {
+    "for_committee_review",
+    "for_committee_chair",
+    "for_program_head",
+    "for_qa_countersign",
+    "for_student_acknowledgment",
+    "for_dean_approval",
+} | REVISION_STATUSES
 
 # Metadata fields that belong to the individual class/section (not the syllabus content)
 # and may still be edited after the syllabus is locked.
@@ -266,6 +274,9 @@ def _sync_doc_workflow_flags(doc: Dict[str, Any], wf: Dict[str, Any]) -> None:
         wf["dean_approved_by"] = None
         wf["dean_approved_by_name"] = None
         wf["is_pending"] = False
+        wf["inspected_at"] = None
+        wf["dean_inspected_at"] = None
+        doc["inspected_at"] = None
 
     doc["workflow_status"] = status
     doc["approval_stage"] = approval_stage
@@ -276,6 +287,8 @@ def _sync_doc_workflow_flags(doc: Dict[str, Any], wf: Dict[str, Any]) -> None:
     doc["dean_approved_by"] = wf.get("dean_approved_by")
     doc["resolved"] = bool(is_approved_status)
     doc["is_pending"] = bool(is_active_pending)
+    if wf.get("inspected_at") is not None:
+        doc["inspected_at"] = wf.get("inspected_at")
     if is_approved_status:
         doc["status"] = "Approved"
     elif status == "returned":
@@ -408,6 +421,8 @@ def default_workflow() -> Dict[str, Any]:
         "status_label": STATUS_LABELS["draft"],
         "cycle": 1,
         "content_hash": None,
+        "submitted_hash": None,
+        "submitted_snapshot": None,
         "submitted_at": None,
         "submitted_by": None,
         "submitted_by_name": None,
@@ -422,6 +437,11 @@ def default_workflow() -> Dict[str, Any]:
         "dean_approved_at": None,
         "dean_approved_by": None,
         "dean_approved_by_name": None,
+        "inspected_at": None,
+        "dean_inspected_at": None,
+        "last_bypass_at": None,
+        "last_bypass_by": None,
+        "change_bypass_log": [],
         "signatures": [],  # current-cycle signatures [{step, role, username, full_name, title, decision, remarks, signed_at, signature_data, content_hash}]
         "checklist": {"responses": {}, "comments": {}, "overall_recommendation": "", "general_remarks": "",
                       "updated_by": None, "updated_at": None},
@@ -494,6 +514,13 @@ def is_syllabus_locked(doc: Dict[str, Any]) -> bool:
     return get_workflow(doc)["status"] not in EDITABLE_STATUSES
 
 
+def is_syllabus_in_review(doc: Dict[str, Any]) -> bool:
+    """Return True when the syllabus workflow status is actively In Review."""
+    if not isinstance(doc, dict):
+        return False
+    return get_workflow(doc).get("status") in IN_REVIEW_STATUSES
+
+
 def is_approved(doc: Dict[str, Any]) -> bool:
     wf = get_workflow(doc)
     status = wf.get("status")
@@ -513,9 +540,23 @@ def is_approved(doc: Dict[str, Any]) -> bool:
 # --------------------------------------------------------------------------
 # Syllabus snapshot / integrity hash
 # --------------------------------------------------------------------------
+_NON_SYLLABUS_DELTA_BP_KEYS = {
+    "students",
+    "categories",
+    "clo_report",
+    "cqi_plan",
+    "student_acknowledgments",
+    "removed_student_ids",
+    "_clo_report_workflow",
+    "class_record_initialized",
+}
+
+
 def syllabus_portion(bp: Dict[str, Any]) -> Dict[str, Any]:
     """The part of the blueprint that constitutes the syllabus (what gets reviewed & locked)."""
-    meta = {k: v for k, v in (bp.get("metadata") or {}).items() if k not in SECTION_LEVEL_META_FIELDS}
+    bp = bp if isinstance(bp, dict) else {}
+    excluded_meta = SECTION_LEVEL_META_FIELDS | CLO_REPORT_META_FIELDS
+    meta = {k: v for k, v in (bp.get("metadata") or {}).items() if k not in excluded_meta}
     return {
         "metadata": meta,
         "course_outcomes": bp.get("course_outcomes") or [],
@@ -527,6 +568,66 @@ def syllabus_portion(bp: Dict[str, Any]) -> Dict[str, Any]:
 def compute_hash(bp: Dict[str, Any]) -> str:
     raw = json.dumps(syllabus_portion(bp), sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def has_syllabus_modifications(stored_bp: Dict[str, Any], incoming_bp: Dict[str, Any]) -> bool:
+    """Return True when the canonical syllabus hash of incoming_bp differs from stored_bp."""
+    return compute_hash(stored_bp or {}) != compute_hash(incoming_bp or {})
+
+
+def delta_modifies_syllabus(stored_bp: Dict[str, Any], delta_payload: Dict[str, Any]) -> bool:
+    """
+    Simulate applying delta_payload onto a deepcopy of stored_bp (ignoring non-syllabus keys)
+    and return True if the canonical syllabus hash changes or if blueprint_patch modifies `tos`.
+    """
+    base_bp = stored_bp if isinstance(stored_bp, dict) else {}
+    payload = delta_payload if isinstance(delta_payload, dict) else {}
+    simulated_bp = copy.deepcopy(base_bp)
+
+    bp_patch = payload.get("blueprint_patch")
+    if isinstance(bp_patch, dict):
+        if "tos" in bp_patch and base_bp.get("tos") != bp_patch.get("tos"):
+            return True
+        for k, v in bp_patch.items():
+            if k in _NON_SYLLABUS_DELTA_BP_KEYS:
+                continue
+            if k in ("metadata", "course_info", "grading_plan") and isinstance(v, dict) and isinstance(simulated_bp.get(k), dict):
+                simulated_bp[k].update(copy.deepcopy(v))
+            else:
+                simulated_bp[k] = copy.deepcopy(v)
+
+    sim_meta = simulated_bp.setdefault("metadata", {})
+    if not isinstance(sim_meta, dict):
+        sim_meta = {}
+        simulated_bp["metadata"] = sim_meta
+
+    top_title = payload.get("course_title") if "course_title" in payload else payload.get("title")
+    top_code = payload.get("course_code") if "course_code" in payload else payload.get("code")
+    top_credit_units = payload.get("credit_units")
+    top_sem_ay = payload.get("semester_ay")
+    if not top_sem_ay:
+        sem_part = str(payload.get("semester") or "").strip()
+        ay_part = str(payload.get("academic_year") or "").strip()
+        if sem_part and ay_part:
+            top_sem_ay = f"{sem_part}, {ay_part}"
+        elif sem_part or ay_part:
+            top_sem_ay = sem_part or ay_part
+    top_programs = payload.get("programs")
+
+    if top_title is not None:
+        sim_meta["course_title"] = str(top_title).strip()
+    if top_code is not None:
+        sim_meta["course_code"] = str(top_code).strip()
+    if top_credit_units is not None:
+        sim_meta["credit_units"] = copy.deepcopy(top_credit_units)
+    if top_sem_ay:
+        sim_meta["semester_ay"] = str(top_sem_ay).strip()
+    if top_programs is not None:
+        sim_meta["programs"] = copy.deepcopy(top_programs)
+        if isinstance(top_programs, list):
+            sim_meta["program_code"] = ", ".join(str(p).strip() for p in top_programs if str(p).strip())
+
+    return has_syllabus_modifications(base_bp, simulated_bp)
 
 
 def enforce_locks(stored_doc: Dict[str, Any], incoming_bp: Dict[str, Any]) -> Dict[str, Any]:
@@ -675,6 +776,19 @@ class WorkflowError(Exception):
     pass
 
 
+class WorkflowLockedError(WorkflowError):
+    """Raised (423 Locked) when attempting to modify a syllabus while In Review."""
+    pass
+
+
+class WorkflowConflictError(WorkflowError):
+    """Raised (409 Conflict) when review changes are detected or hash changed during inspection."""
+
+    def __init__(self, message: str, payload: Optional[Dict[str, Any]] = None):
+        super().__init__(message)
+        self.payload = payload or {}
+
+
 def _log(wf, by, action, remarks="", step=None):
     wf["history"].append({"at": _now(), "by": by, "action": action, "step": step, "remarks": remarks, "cycle": wf.get("cycle", 1)})
 
@@ -756,15 +870,19 @@ def submit(doc: Dict[str, Any], user: Dict[str, Any],
         wf["is_awaiting_coauthors"] = False
         wf["status"] = WORKFLOW_STEPS[0]["status"]
         wf["content_hash"] = compute_hash(bp)
+        wf["submitted_hash"] = wf["content_hash"]
+        wf["submitted_snapshot"] = copy.deepcopy(syllabus_portion(bp))
         wf["submitted_at"] = now_ts
         wf["step_entered_at"] = now_ts
-        wf["submitted_by"] = ", ".join(a.get("username") or a.get("name") for a in authors)
-        wf["submitted_by_name"] = ", ".join(a.get("name") for a in authors)
+        wf["submitted_by"] = user.get("username") or ""
+        wf["submitted_by_name"] = user.get("full_name") or user.get("username") or ""
+        wf.setdefault("change_bypass_log", [])
         wf["signatures"] = []
         wf["approved_at"] = None
         _sync_doc_workflow_flags(doc, wf)
+        authors_display = ", ".join(a.get("name") for a in authors if a.get("name")) or wf["submitted_by_name"]
         _log(wf, user["username"], "submitted",
-             remarks=f"All {len(authors)} faculty author(s) confirmed submission: {wf['submitted_by_name']}.",
+             remarks=f"All {len(authors)} faculty author(s) confirmed submission: {authors_display}.",
              step="faculty")
         return wf
 
@@ -1067,9 +1185,573 @@ def sync_student_ack_threshold_transition(
 
     return True, stats
 
-def sign(doc: Dict[str, Any], user: Dict[str, Any], decision: str, remarks: str,
-         required_item_ids: Optional[List[str]] = None,
-         overall_recommendation: Optional[str] = None) -> Dict[str, Any]:
+# --------------------------------------------------------------------------
+# Syllabus diff, change detection, bypass audit log & inspection payload
+# --------------------------------------------------------------------------
+_DIFF_META_LABELS: Dict[str, str] = {
+    "course_code": "Course Code",
+    "course_title": "Course Title",
+    "course_description": "Course Description",
+    "credit_units": "Credit Units",
+    "lecture_units": "Lecture Units",
+    "lab_units": "Laboratory Units",
+    "lec_lab": "Course Mode (Lecture/Lab)",
+    "semester_ay": "Semester & Academic Year",
+    "program_code": "Program Code",
+    "program_name": "Program Name",
+    "programs": "Programs",
+    "program_names": "Program Names",
+    "college": "College",
+    "department": "Department",
+    "campus": "Campus",
+    "academic_unit": "Academic Unit",
+    "faculty_name": "Faculty Name",
+    "faculty_rank": "Faculty Rank",
+    "faculty_email": "Faculty Email",
+    "faculty_contact": "Faculty Contact",
+    "program_head": "Program Head",
+    "program_heads": "Program Heads",
+    "dean_name": "Dean Name",
+    "prerequisites": "Pre-requisites",
+    "corequisites": "Co-requisites",
+    "prereq_coreq_table": "Pre-requisites & Co-requisites Table",
+    "contact_hours": "Contact Hours",
+    "consultation_hours": "Consultation Hours",
+    "workload_description": "Course Workload Description",
+    "passing_grade_conditions": "Passing Grade Conditions",
+    "version_number": "Syllabus Version Number",
+    "version_note": "Revision Status Note",
+    "describe_revision": "Revision Description",
+    "year_level": "Year Level",
+    "office": "Office",
+    "university": "University",
+    "address": "Address",
+    "authors": "Syllabus Authors",
+    "pgo_mapping": "PGO Mapping",
+    "pgo_pi": "PGO / Performance Indicators",
+    "pgo_pi_mappings": "PGO / PI / CLO Mappings",
+    "iga_mapping": "IGA Mapping",
+    "iga_framework": "IGA Framework",
+    "cdio_mapping": "CDIO Mapping",
+    "sdg_table": "SDG Alignment Table",
+    "sdg_alignments": "SDG Alignments",
+    "program_outcomes": "Program Graduate Outcomes (PGOs)",
+    "peo_mapping": "PEO Mapping",
+    "clo_pgo_mapping": "CLO-PGO Mapping",
+    "clo_iga_mapping": "CLO-IGA Mapping",
+    "clo_cdio_mapping": "CLO-CDIO Mapping",
+    "syllabus_assessment_activities": "Assessment Activities (Part VI)",
+    "grading_plan": "Grading Plan",
+    "grading_system_type": "Grading System Type",
+    "midterm_weight": "Midterm Weight (%)",
+    "finals_weight": "Finals Weight (%)",
+    "project_weight": "Project Weight (%)",
+    "lecture_weight": "Lecture Weight (%)",
+    "lab_weight": "Laboratory Weight (%)",
+    "learning_plan_table": "Learning Plan Table",
+    "learning_plan_topics": "Learning Plan Topics",
+    "references": "References",
+    "references_table": "References Table",
+    "policies": "Course Policies",
+    "policies_table": "Course Policies Table",
+    "classroom_policies": "Classroom Policies",
+}
+
+_DIFF_MAPPING_KEYS = {
+    "pgo_mapping",
+    "pgo_pi",
+    "pgo_pi_mappings",
+    "iga_mapping",
+    "iga_framework",
+    "cdio_mapping",
+    "sdg_table",
+    "sdg_alignments",
+    "program_outcomes",
+    "peo_mapping",
+    "clo_pgo_mapping",
+    "clo_iga_mapping",
+    "clo_cdio_mapping",
+}
+_DIFF_ASSESSMENT_KEYS = {
+    "syllabus_assessment_activities",
+    "grading_plan",
+    "grading_system_type",
+    "midterm_weight",
+    "finals_weight",
+    "project_weight",
+    "lecture_weight",
+    "lab_weight",
+}
+_DIFF_LEARNING_PLAN_KEYS = {"learning_plan_table", "learning_plan_topics"}
+_DIFF_REF_POLICY_KEYS = {"references", "references_table", "policies", "policies_table", "classroom_policies"}
+
+
+def _truncate_diff_str(text: str, max_len: int = 400) -> str:
+    s = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not s:
+        return "(empty)"
+    if len(s) <= max_len:
+        return s
+    return s[: max_len - 3].rstrip() + "..."
+
+
+def _summarize_dict_item(item: Dict[str, Any]) -> str:
+    if not isinstance(item, dict):
+        return str(item)
+    for primary in ("co_id", "id", "code", "rubric_id", "term_name", "sdg", "number"):
+        if item.get(primary):
+            head = str(item[primary]).strip()
+            break
+    else:
+        head = ""
+    parts = []
+    for k in (
+        "title", "name", "activity", "description", "statement", "topics",
+        "ilo", "topic", "week", "time_frame", "reference", "program_outcomes",
+        "performance_indicator", "iga_aligned", "weight_pct", "type",
+        "clo_aligned", "used_for", "course_code",
+    ):
+        v = item.get(k)
+        if v not in (None, "", [], {}):
+            if k == "weight_pct":
+                parts.append(f"{v}%")
+            else:
+                parts.append(str(v).strip())
+        if len(parts) >= 4:
+            break
+    if not parts:
+        compact = json.dumps(item, ensure_ascii=False, sort_keys=True, default=str)
+        return compact
+    body = " | ".join(parts)
+    return f"{head}: {body}" if head else body
+
+
+def _format_diff_value(val: Any, max_len: int = 400) -> str:
+    if val is None or val == "":
+        return "(empty)"
+    if isinstance(val, bool):
+        return "Yes" if val else "No"
+    if isinstance(val, (int, float)):
+        return str(val)
+    if isinstance(val, str):
+        return _truncate_diff_str(val, max_len=max_len)
+    if isinstance(val, list):
+        if not val:
+            return "(none)"
+        formatted_items = []
+        for elem in val:
+            if isinstance(elem, dict):
+                formatted_items.append(_summarize_dict_item(elem))
+            else:
+                formatted_items.append(str(elem).strip())
+        return _truncate_diff_str("; ".join(formatted_items), max_len=max_len)
+    if isinstance(val, dict):
+        if not val:
+            return "(none)"
+        return _truncate_diff_str(
+            json.dumps(val, ensure_ascii=False, sort_keys=True, default=str),
+            max_len=max_len,
+        )
+    return _truncate_diff_str(str(val), max_len=max_len)
+
+
+def _format_clo_entry(co: Any) -> str:
+    if not isinstance(co, dict):
+        return _format_diff_value(co)
+    cid = co.get("co_id") or co.get("id") or "CLO"
+    desc = co.get("description") or co.get("statement") or ""
+    extras = []
+    if co.get("program_outcomes"):
+        extras.append(f"PGO: {co['program_outcomes']}")
+    if co.get("performance_indicator"):
+        extras.append(f"PI: {co['performance_indicator']}")
+    if co.get("iga_aligned"):
+        extras.append(f"IGA: {co['iga_aligned']}")
+    if co.get("ied_level") or co.get("ied"):
+        extras.append(f"IED: {co.get('ied_level') or co.get('ied')}")
+    if co.get("target_score_pct") is not None:
+        extras.append(f"Target Score: {co['target_score_pct']}%")
+    if co.get("target_class_pass_pct") is not None:
+        extras.append(f"Target Pass: {co['target_class_pass_pct']}%")
+    base = f"{cid}: {desc}".strip() if desc else str(cid)
+    if extras:
+        base = f"{base} ({'; '.join(extras)})"
+    return _truncate_diff_str(base)
+
+
+def _human_field_label(key: str) -> str:
+    if key in _DIFF_META_LABELS:
+        return _DIFF_META_LABELS[key]
+    return key.replace("_", " ").strip().title()
+
+
+def compute_syllabus_diff(
+    before_portion: Optional[Dict[str, Any]],
+    after_portion: Optional[Dict[str, Any]],
+    changed_by: str = "",
+    changed_at: str = "",
+) -> List[Dict[str, Any]]:
+    """
+    Compare two canonical syllabus portions into human-readable structured diff entries
+    covering Metadata, CLOs, Mappings, Assessments/Grading, Rubrics, Learning Plan, and References/Policies.
+    """
+    before = before_portion if isinstance(before_portion, dict) else {}
+    after = after_portion if isinstance(after_portion, dict) else {}
+    excluded_meta = SECTION_LEVEL_META_FIELDS | CLO_REPORT_META_FIELDS
+
+    b_meta_raw = before.get("metadata") if isinstance(before.get("metadata"), dict) else {}
+    a_meta_raw = after.get("metadata") if isinstance(after.get("metadata"), dict) else {}
+    b_meta = {k: v for k, v in b_meta_raw.items() if k not in excluded_meta}
+    a_meta = {k: v for k, v in a_meta_raw.items() if k not in excluded_meta}
+
+    diffs: List[Dict[str, Any]] = []
+    by_str = str(changed_by or "")
+    at_str = str(changed_at or "")
+
+    def _add_entry(section: str, field: str, label: str, b_val: Any, a_val: Any) -> None:
+        diffs.append({
+            "section": section,
+            "field": field,
+            "label": label,
+            "before": b_val if isinstance(b_val, str) and len(b_val) <= 400 and b_val.startswith("(") else _format_diff_value(b_val),
+            "after": a_val if isinstance(a_val, str) and len(a_val) <= 400 and a_val.startswith("(") else _format_diff_value(a_val),
+            "changed_by": by_str,
+            "changed_at": at_str,
+        })
+
+    # 1. Course Information & Metadata (excluding specialized sections)
+    specialized_meta = _DIFF_MAPPING_KEYS | _DIFF_ASSESSMENT_KEYS | _DIFF_LEARNING_PLAN_KEYS | _DIFF_REF_POLICY_KEYS
+    for key in sorted(set(b_meta.keys()) | set(a_meta.keys())):
+        if key in specialized_meta:
+            continue
+        if b_meta.get(key) != a_meta.get(key):
+            _add_entry(
+                "Course Information & Metadata",
+                f"metadata.{key}",
+                _human_field_label(key),
+                b_meta.get(key),
+                a_meta.get(key),
+            )
+
+    # 2. Course Learning Outcomes (CLOs)
+    b_clos = before.get("course_outcomes") or []
+    a_clos = after.get("course_outcomes") or []
+    if b_clos != a_clos:
+        b_map: Dict[str, Any] = {}
+        a_map: Dict[str, Any] = {}
+        b_order: List[str] = []
+        a_order: List[str] = []
+        for idx, item in enumerate(b_clos):
+            cid = str(item.get("co_id") or item.get("id") or f"CLO#{idx + 1}") if isinstance(item, dict) else f"CLO#{idx + 1}"
+            if cid in b_map:
+                cid = f"{cid}#{idx + 1}"
+            b_map[cid] = item
+            b_order.append(cid)
+        for idx, item in enumerate(a_clos):
+            cid = str(item.get("co_id") or item.get("id") or f"CLO#{idx + 1}") if isinstance(item, dict) else f"CLO#{idx + 1}"
+            if cid in a_map:
+                cid = f"{cid}#{idx + 1}"
+            a_map[cid] = item
+            a_order.append(cid)
+
+        seen_clos = set()
+        for cid in b_order + [c for c in a_order if c not in b_map]:
+            if cid in seen_clos:
+                continue
+            seen_clos.add(cid)
+            in_b = cid in b_map
+            in_a = cid in a_map
+            if in_b and not in_a:
+                diffs.append({
+                    "section": "Course Learning Outcomes (CLOs)",
+                    "field": f"course_outcomes.{cid}",
+                    "label": f"{cid} (Removed)",
+                    "before": _format_clo_entry(b_map[cid]),
+                    "after": "(removed)",
+                    "changed_by": by_str,
+                    "changed_at": at_str,
+                })
+            elif in_a and not in_b:
+                diffs.append({
+                    "section": "Course Learning Outcomes (CLOs)",
+                    "field": f"course_outcomes.{cid}",
+                    "label": f"{cid} (Added)",
+                    "before": "(none)",
+                    "after": _format_clo_entry(a_map[cid]),
+                    "changed_by": by_str,
+                    "changed_at": at_str,
+                })
+            elif b_map[cid] != a_map[cid]:
+                diffs.append({
+                    "section": "Course Learning Outcomes (CLOs)",
+                    "field": f"course_outcomes.{cid}",
+                    "label": cid,
+                    "before": _format_clo_entry(b_map[cid]),
+                    "after": _format_clo_entry(a_map[cid]),
+                    "changed_by": by_str,
+                    "changed_at": at_str,
+                })
+        if not any(d["section"] == "Course Learning Outcomes (CLOs)" for d in diffs):
+            _add_entry("Course Learning Outcomes (CLOs)", "course_outcomes", "Course Learning Outcomes Order", b_clos, a_clos)
+
+    def _get_section_val(portion_dict: Dict[str, Any], meta_dict: Dict[str, Any], key: str) -> Any:
+        if key in meta_dict:
+            return meta_dict.get(key)
+        return portion_dict.get(key)
+
+    # 3. PGO / PI / IGA / CDIO Mappings
+    for key in sorted(_DIFF_MAPPING_KEYS):
+        bv = _get_section_val(before, b_meta, key)
+        av = _get_section_val(after, a_meta, key)
+        if bv != av:
+            _add_entry("PGO / PI / IGA / CDIO Mappings", f"metadata.{key}", _human_field_label(key), bv, av)
+
+    # 4. Assessment Activities & Grading Plan
+    for key in sorted(_DIFF_ASSESSMENT_KEYS):
+        bv = _get_section_val(before, b_meta, key)
+        av = _get_section_val(after, a_meta, key)
+        if bv != av:
+            _add_entry("Assessment Activities & Grading Plan", f"metadata.{key}", _human_field_label(key), bv, av)
+    if (before.get("terms") or []) != (after.get("terms") or []):
+        _add_entry("Assessment Activities & Grading Plan", "terms", "Term Weights", before.get("terms") or [], after.get("terms") or [])
+
+    # 5. Measurement Rubrics
+    b_rubs = before.get("rubrics") or []
+    a_rubs = after.get("rubrics") or []
+    if b_rubs != a_rubs:
+        b_rmap: Dict[str, Any] = {}
+        a_rmap: Dict[str, Any] = {}
+        for idx, r in enumerate(b_rubs):
+            rk = str(r.get("rubric_id") or r.get("title") or f"Rubric#{idx + 1}") if isinstance(r, dict) else f"Rubric#{idx + 1}"
+            if rk in b_rmap:
+                rk = f"{rk}#{idx + 1}"
+            b_rmap[rk] = r
+        for idx, r in enumerate(a_rubs):
+            rk = str(r.get("rubric_id") or r.get("title") or f"Rubric#{idx + 1}") if isinstance(r, dict) else f"Rubric#{idx + 1}"
+            if rk in a_rmap:
+                rk = f"{rk}#{idx + 1}"
+            a_rmap[rk] = r
+        for rk in list(b_rmap.keys()) + [k for k in a_rmap.keys() if k not in b_rmap]:
+            if rk in b_rmap and rk not in a_rmap:
+                _add_entry("Measurement Rubrics", f"rubrics.{rk}", f"Rubric: {rk} (Removed)", b_rmap[rk], "(removed)")
+            elif rk in a_rmap and rk not in b_rmap:
+                _add_entry("Measurement Rubrics", f"rubrics.{rk}", f"Rubric: {rk} (Added)", "(none)", a_rmap[rk])
+            elif b_rmap[rk] != a_rmap[rk]:
+                r_title = (a_rmap[rk].get("title") if isinstance(a_rmap[rk], dict) else None) or rk
+                _add_entry("Measurement Rubrics", f"rubrics.{rk}", f"Rubric: {r_title}", b_rmap[rk], a_rmap[rk])
+
+    # 6. Learning Plan
+    b_lp = _get_section_val(before, b_meta, "learning_plan_table") or []
+    a_lp = _get_section_val(after, a_meta, "learning_plan_table") or []
+    if b_lp != a_lp:
+        if isinstance(b_lp, list) and isinstance(a_lp, list):
+            max_rows = max(len(b_lp), len(a_lp))
+            for idx in range(max_rows):
+                b_row = b_lp[idx] if idx < len(b_lp) else None
+                a_row = a_lp[idx] if idx < len(a_lp) else None
+                if b_row != a_row:
+                    if b_row is None:
+                        _add_entry("Learning Plan", f"metadata.learning_plan_table[{idx}]", f"Learning Plan Row #{idx + 1} (Added)", "(none)", a_row)
+                    elif a_row is None:
+                        _add_entry("Learning Plan", f"metadata.learning_plan_table[{idx}]", f"Learning Plan Row #{idx + 1} (Removed)", b_row, "(removed)")
+                    else:
+                        _add_entry("Learning Plan", f"metadata.learning_plan_table[{idx}]", f"Learning Plan Row #{idx + 1}", b_row, a_row)
+        else:
+            _add_entry("Learning Plan", "metadata.learning_plan_table", "Learning Plan Table", b_lp, a_lp)
+
+    b_lpt = _get_section_val(before, b_meta, "learning_plan_topics")
+    a_lpt = _get_section_val(after, a_meta, "learning_plan_topics")
+    if b_lpt != a_lpt:
+        _add_entry("Learning Plan", "metadata.learning_plan_topics", "Learning Plan Topics", b_lpt, a_lpt)
+
+    # 7. References & Policies
+    for key in sorted(_DIFF_REF_POLICY_KEYS):
+        bv = _get_section_val(before, b_meta, key)
+        av = _get_section_val(after, a_meta, key)
+        if bv != av:
+            _add_entry("References & Policies", f"metadata.{key}", _human_field_label(key), bv, av)
+
+    return diffs
+
+
+def detect_review_changes(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Compare current blueprint syllabus hash against the submission snapshot hash while In Review.
+    Returns change status, hashes, and structured field-level diffs if modified.
+    """
+    if not isinstance(doc, dict):
+        return {
+            "change_detected": False,
+            "submitted_hash": "",
+            "current_hash": "",
+            "changes_diff": [],
+            "diff_count": 0,
+            "last_modified_at": None,
+            "last_modified_by": None,
+        }
+    wf = get_workflow(doc)
+    bp = doc.get("blueprint") or {}
+    current_hash = compute_hash(bp)
+    submitted_hash = wf.get("submitted_hash") or wf.get("content_hash") or ""
+    change_detected = bool(is_syllabus_in_review(doc) and submitted_hash and current_hash != submitted_hash)
+
+    changed_by = doc.get("last_modified_by") or wf.get("last_modified_by") or ""
+    changed_at = doc.get("updated_at") or wf.get("updated_at") or ""
+
+    changes_diff: List[Dict[str, Any]] = []
+    if change_detected:
+        snapshot = wf.get("submitted_snapshot")
+        if isinstance(snapshot, dict) and snapshot:
+            changes_diff = compute_syllabus_diff(
+                snapshot,
+                syllabus_portion(bp),
+                changed_by=changed_by,
+                changed_at=changed_at,
+            )
+        if not changes_diff:
+            changes_diff = [{
+                "section": "Syllabus Content",
+                "field": "content_hash",
+                "label": "Submitted Syllabus Snapshot",
+                "before": f"Submitted hash {submitted_hash[:12]}..." if submitted_hash else "Submitted snapshot unavailable",
+                "after": f"Current hash {current_hash[:12]}..." if current_hash else "Modified",
+                "changed_by": changed_by,
+                "changed_at": changed_at,
+            }]
+
+    return {
+        "change_detected": change_detected,
+        "submitted_hash": submitted_hash,
+        "current_hash": current_hash,
+        "changes_diff": changes_diff,
+        "diff_count": len(changes_diff),
+        "last_modified_at": doc.get("updated_at"),
+        "last_modified_by": doc.get("last_modified_by"),
+    }
+
+
+def bypass_review_changes(doc: Dict[str, Any], user: Dict[str, Any], remarks: str = "") -> Dict[str, Any]:
+    """
+    Allow an authorized signatory (or admin) to acknowledge and bypass detected syllabus changes
+    during review, logging an immutable PST audit entry and re-syncing the submitted snapshot/hash.
+    """
+    if not is_syllabus_in_review(doc):
+        raise WorkflowError("Bypass changes is only allowed while the syllabus is In Review.")
+    is_admin = isinstance(user, dict) and user.get("role") == "admin"
+    if not (user_can_act(user, doc) or is_admin):
+        raise WorkflowError("Only the assigned reviewer for the current step (or an administrator) can bypass detected changes.")
+
+    wf = get_workflow(doc)
+    info = detect_review_changes(doc)
+    if not info["change_detected"]:
+        return {"already_synced": True, "workflow": wf, "bypass_entry": None}
+
+    step = current_step(wf)
+    now_iso = _now()
+    uname = (user or {}).get("username") or ""
+    fname = (user or {}).get("full_name") or uname
+    step_key = step["key"] if step else (wf.get("status") or "")
+    step_lbl = step["label"] if step else status_label(wf.get("status") or "")
+    role_val = (user or {}).get("position_title") or (step["role"] if step else "") or (user or {}).get("role") or ""
+    clean_remarks = (remarks or "").strip()
+
+    diff_summary = [
+        {
+            "section": d.get("section", ""),
+            "field": d.get("field", ""),
+            "label": d.get("label", ""),
+            "before": d.get("before", ""),
+            "after": d.get("after", ""),
+        }
+        for d in (info.get("changes_diff") or [])[:25]
+    ]
+
+    entry = {
+        "action": "bypass_changes",
+        "step": step_key,
+        "step_label": step_lbl,
+        "username": uname,
+        "full_name": fname,
+        "role": role_val,
+        "remarks": clean_remarks,
+        "previous_hash": info["submitted_hash"],
+        "current_hash": info["current_hash"],
+        "diff_count": info["diff_count"],
+        "diff_summary": diff_summary,
+        "timestamp": now_iso,
+    }
+
+    wf.setdefault("change_bypass_log", []).append(entry)
+    wf.setdefault("history", []).append({
+        "at": now_iso,
+        "by": uname,
+        "action": "bypass_changes",
+        "step": step_key,
+        "remarks": clean_remarks or f"Bypassed {info['diff_count']} detected syllabus change(s) and proceeded.",
+        "cycle": wf.get("cycle", 1),
+        "previous_hash": info["submitted_hash"],
+        "current_hash": info["current_hash"],
+        "diff_count": info["diff_count"],
+    })
+
+    wf["submitted_hash"] = info["current_hash"]
+    wf["content_hash"] = info["current_hash"]
+    wf["submitted_snapshot"] = copy.deepcopy(syllabus_portion(doc.get("blueprint") or {}))
+    wf["last_bypass_at"] = now_iso
+    wf["last_bypass_by"] = uname
+    _sync_doc_workflow_flags(doc, wf)
+
+    return {"already_synced": False, "workflow": wf, "bypass_entry": entry}
+
+
+def _build_signature_entry(
+    step_key: str,
+    role: str,
+    label: str,
+    action_label: str,
+    user_canonical: str,
+    user: Dict[str, Any],
+    remarks: str,
+    content_hash: str,
+    signed_at: str,
+    inspection_confirmed: bool = False,
+    inspected_at: Optional[str] = None,
+) -> Dict[str, Any]:
+    sig_entry: Dict[str, Any] = {
+        "step": step_key,
+        "role": role,
+        "label": label,
+        "action_label": action_label,
+        "username": user_canonical,
+        "full_name": user.get("full_name") or user["username"],
+        "title": user.get("position_title") or label,
+        "decision": "approved",
+        "remarks": remarks or "",
+        "signed_at": signed_at,
+        "signature_data": user.get("signature_data") or "",
+        "content_hash": content_hash,
+    }
+    if inspection_confirmed or (inspected_at and str(inspected_at).strip()):
+        sig_entry["inspection_confirmed"] = True
+        sig_entry["inspected_at"] = (
+            str(inspected_at).strip() if (inspected_at and str(inspected_at).strip()) else signed_at
+        )
+    return sig_entry
+
+
+def sign(
+    doc: Dict[str, Any],
+    user: Dict[str, Any],
+    decision: str,
+    remarks: str,
+    required_item_ids: Optional[List[str]] = None,
+    overall_recommendation: Optional[str] = None,
+    expected_hash: Optional[str] = None,
+    bypass_changes: bool = False,
+    bypass_remarks: str = "",
+    inspection_confirmed: bool = False,
+    inspected_at: Optional[str] = None,
+) -> Dict[str, Any]:
     """decision: 'approve' (sign & forward) or 'return' (send back for revision)."""
     wf = get_workflow(doc)
     step = current_step(wf)
@@ -1079,14 +1761,6 @@ def sign(doc: Dict[str, Any], user: Dict[str, Any], decision: str, remarks: str,
         return handle_revision_action(doc, user, action=decision, remarks=remarks)
     if not user_can_act(user, doc, step):
         raise WorkflowError(f"Only the {step['label']} assigned to this program/college can act on this step.")
-    if decision == "approve" and not user.get("has_signature"):
-        raise WorkflowError("Please upload or draw your e-signature first (My E-Signature).")
-
-    bp = doc.get("blueprint") or {}
-    if not wf.get("content_hash"):
-        wf["content_hash"] = compute_hash(bp)
-    elif compute_hash(bp) != wf.get("content_hash"):
-        raise WorkflowError("The syllabus content changed after submission. It must be resubmitted.")
 
     if decision == "return":
         if not (remarks or "").strip():
@@ -1096,12 +1770,35 @@ def sign(doc: Dict[str, Any], user: Dict[str, Any], decision: str, remarks: str,
         wf["signatures"] = []
         wf["author_submissions"] = {}
         wf["is_awaiting_coauthors"] = False
+        wf["is_locked"] = False
+        wf["is_pending"] = False
         _sync_doc_workflow_flags(doc, wf)
         _log(wf, user["username"], "returned", remarks=remarks, step=step["key"])
         return wf
 
     if decision != "approve":
         raise WorkflowError("Unknown decision.")
+    if not user.get("has_signature"):
+        raise WorkflowError("Please upload or draw your e-signature first (My E-Signature).")
+
+    bp = doc.get("blueprint") or {}
+    if not wf.get("content_hash"):
+        wf["content_hash"] = compute_hash(bp)
+    if not wf.get("submitted_hash"):
+        wf["submitted_hash"] = wf["content_hash"]
+
+    change_info = detect_review_changes(doc)
+    expected_clean = str(expected_hash or "").strip()
+    if expected_clean and expected_clean != change_info["current_hash"]:
+        raise WorkflowConflictError(
+            "The syllabus was modified while you were reviewing it. Please inspect the updated changes before approving.",
+            payload={"conflict": True, "reason": "hash_changed_during_inspection", **change_info},
+        )
+    if change_info["change_detected"] and not bypass_changes:
+        raise WorkflowConflictError(
+            "Changes were detected in the syllabus since submission. Inspect the changes and choose 'Bypass Changes & Proceed' or 'Return for Revision'.",
+            payload={"conflict": True, "reason": "changes_detected_since_submission", **change_info},
+        )
 
     # 80% Student Acknowledgment Threshold Enforcement
     if step["key"] == "student_ack" and decision == "approve":
@@ -1122,7 +1819,6 @@ def sign(doc: Dict[str, Any], user: Dict[str, Any], decision: str, remarks: str,
                 f"Minimum required: {stats['min_required']} students)."
             )
 
-
     if step.get("requires_checklist"):
         cl = wf.get("checklist")
         if not cl:
@@ -1138,25 +1834,37 @@ def sign(doc: Dict[str, Any], user: Dict[str, Any], decision: str, remarks: str,
         elif not cl.get("overall_recommendation"):
             cl["overall_recommendation"] = "Approved" if decision == "approve" else "Revise and Resubmit"
 
+    if change_info["change_detected"] and bypass_changes:
+        bypass_review_changes(doc, user, remarks=bypass_remarks or remarks)
+
     import auth
     user_canonical = auth.LEGACY_USERNAME_ALIASES.get(user["username"], user["username"])
+    now_ts = _now()
+
+    has_inspection = bool(inspection_confirmed or (inspected_at and str(inspected_at).strip()))
+    effective_inspected_at = (
+        str(inspected_at).strip() if (inspected_at and str(inspected_at).strip()) else now_ts
+    ) if has_inspection else None
+
+    if has_inspection and effective_inspected_at:
+        wf["inspected_at"] = effective_inspected_at
+        doc["inspected_at"] = effective_inspected_at
 
     # Handle Step 1: committee_members review
     if step["key"] == "committee_members":
-        wf["signatures"].append({
-            "step": "committee_members",
-            "role": "review_committee",
-            "label": "Review Committee Member",
-            "action_label": "Reviewed by",
-            "username": user_canonical,
-            "full_name": user.get("full_name") or user["username"],
-            "title": user.get("position_title") or "Review Committee Member",
-            "decision": "approved",
-            "remarks": remarks or "",
-            "signed_at": _now(),
-            "signature_data": user.get("signature_data") or "",
-            "content_hash": wf["content_hash"],
-        })
+        wf["signatures"].append(_build_signature_entry(
+            step_key="committee_members",
+            role="review_committee",
+            label="Review Committee Member",
+            action_label="Reviewed by",
+            user_canonical=user_canonical,
+            user=user,
+            remarks=remarks,
+            content_hash=wf["content_hash"],
+            signed_at=now_ts,
+            inspection_confirmed=has_inspection,
+            inspected_at=effective_inspected_at,
+        ))
         _log(wf, user["username"], "signed", remarks=remarks, step="committee_members")
 
         comm_list = wf.get("committee_members") or []
@@ -1174,45 +1882,42 @@ def sign(doc: Dict[str, Any], user: Dict[str, Any], decision: str, remarks: str,
 
     # Handle Step 2: committee_chair endorsement
     if step["key"] == "committee_chair":
-        wf["signatures"].append({
-            "step": "committee_chair",
-            "role": "review_committee_chair",
-            "label": "Review Committee Chair",
-            "action_label": "Endorsed by Chair",
-            "username": user_canonical,
-            "full_name": user.get("full_name") or user["username"],
-            "title": user.get("position_title") or "Review Committee Chair",
-            "decision": "approved",
-            "remarks": remarks or "",
-            "signed_at": _now(),
-            "signature_data": user.get("signature_data") or "",
-            "content_hash": wf["content_hash"],
-        })
+        wf["signatures"].append(_build_signature_entry(
+            step_key="committee_chair",
+            role="review_committee_chair",
+            label="Review Committee Chair",
+            action_label="Endorsed by Chair",
+            user_canonical=user_canonical,
+            user=user,
+            remarks=remarks,
+            content_hash=wf["content_hash"],
+            signed_at=now_ts,
+            inspection_confirmed=has_inspection,
+            inspected_at=effective_inspected_at,
+        ))
         _log(wf, user["username"], "signed", remarks=remarks, step="committee_chair")
         wf["status"] = "for_program_head"
         wf["step_entered_at"] = _now()
         _sync_doc_workflow_flags(doc, wf)
         return wf
 
-    # Steps 3-5: Program Head, QA Head, Dean
-    wf["signatures"].append({
-        "step": step["key"],
-        "role": step["role"],
-        "label": step["label"],
-        "action_label": step["action_label"],
-        "username": user_canonical,
-        "full_name": user.get("full_name") or user["username"],
-        "title": user.get("position_title") or step["label"],
-        "decision": "approved",
-        "remarks": remarks or "",
-        "signed_at": _now(),
-        "signature_data": user.get("signature_data") or "",
-        "content_hash": wf["content_hash"],
-    })
+    # Steps 3-6: Program Head, QA Head, Student Ack, Dean
+    wf["signatures"].append(_build_signature_entry(
+        step_key=step["key"],
+        role=step["role"],
+        label=step["label"],
+        action_label=step["action_label"],
+        user_canonical=user_canonical,
+        user=user,
+        remarks=remarks,
+        content_hash=wf["content_hash"],
+        signed_at=now_ts,
+        inspection_confirmed=has_inspection,
+        inspected_at=effective_inspected_at,
+    ))
     _log(wf, user["username"], "signed", remarks=remarks, step=step["key"])
 
     idx = WORKFLOW_STEPS.index(step)
-    now_ts = _now()
     if idx + 1 < len(WORKFLOW_STEPS):
         wf["status"] = WORKFLOW_STEPS[idx + 1]["status"]
         wf["step_entered_at"] = now_ts
@@ -1230,6 +1935,8 @@ def sign(doc: Dict[str, Any], user: Dict[str, Any], decision: str, remarks: str,
         wf["dean_approved_by_name"] = user.get("full_name") or user.get("username")
         wf["approved_at"] = now_ts
         wf["step_entered_at"] = None
+        if has_inspection and effective_inspected_at:
+            wf["dean_inspected_at"] = effective_inspected_at
         _sync_doc_workflow_flags(doc, wf)
         _log(wf, user["username"], "approved", step=step["key"])
         try:
@@ -1273,6 +1980,8 @@ def public_view(doc: Dict[str, Any]) -> Dict[str, Any]:
     if wf.get("is_awaiting_coauthors") and wf["status"] == "draft":
         status_lbl = f"Draft (Awaiting Co-Authors: {len(submitted_authors)}/{len(authors)} Submitted)"
 
+    change_info = detect_review_changes(doc)
+
     return {
         "authors": authors,
         "author_submissions": author_submissions,
@@ -1289,6 +1998,7 @@ def public_view(doc: Dict[str, Any]) -> Dict[str, Any]:
         "status": wf["status"],
         "approval_stage": wf.get("approval_stage") or wf["status"],
         "status_label": status_lbl,
+        "in_review": is_syllabus_in_review(doc),
         "locked": wf["status"] not in EDITABLE_STATUSES,
         "is_locked": wf["status"] not in EDITABLE_STATUSES,
         "is_pending": bool(wf["is_pending"]) if "is_pending" in wf else (wf["status"] not in EDITABLE_STATUSES and wf["status"] != "approved"),
@@ -1298,12 +2008,22 @@ def public_view(doc: Dict[str, Any]) -> Dict[str, Any]:
         "dean_approved_at": wf.get("dean_approved_at") or doc.get("dean_approved_at") or wf.get("approved_at"),
         "dean_approved_by": wf.get("dean_approved_by") or doc.get("dean_approved_by"),
         "dean_approved_by_name": wf.get("dean_approved_by_name"),
+        "inspected_at": wf.get("inspected_at") or doc.get("inspected_at"),
+        "dean_inspected_at": wf.get("dean_inspected_at"),
         "cycle": wf.get("cycle", 1),
         "current_step": step["key"] if step else None,
         "current_step_label": step["label"] if step else None,
         "submitted_at": wf.get("submitted_at"),
         "submitted_by": wf.get("submitted_by"),
         "submitted_by_name": wf.get("submitted_by_name"),
+        "submitted_hash": change_info["submitted_hash"],
+        "current_hash": change_info["current_hash"],
+        "change_detected": change_info["change_detected"],
+        "changes_diff": change_info["changes_diff"],
+        "diff_count": change_info["diff_count"],
+        "change_bypass_log": wf.get("change_bypass_log") or [],
+        "last_bypass_at": wf.get("last_bypass_at"),
+        "last_bypass_by": wf.get("last_bypass_by"),
         "assigned_committee": wf.get("assigned_committee"),
         "assigned_committee_name": wf.get("assigned_committee_name"),
         "submission_notes": wf.get("submission_notes"),
@@ -1319,6 +2039,39 @@ def public_view(doc: Dict[str, Any]) -> Dict[str, Any]:
         "revision_request": wf.get("revision_request"),
         "is_revision_pending": wf.get("status") in REVISION_STATUSES,
         "steps": [{"key": s["key"], "label": s["label"], "action_label": s["action_label"], "role": s["role"]} for s in WORKFLOW_STEPS],
+    }
+
+
+def build_inspection_payload(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Build the full structured syllabus inspection payload for mandatory signatory review
+    prior to approval and locking.
+    """
+    course_doc = doc if isinstance(doc, dict) else {}
+    bp = course_doc.get("blueprint") if isinstance(course_doc.get("blueprint"), dict) else {}
+    meta = copy.deepcopy(bp.get("metadata") if isinstance(bp.get("metadata"), dict) else {})
+    wf_pub = public_view(course_doc)
+    change_info = detect_review_changes(course_doc)
+
+    return {
+        "course_id": course_doc.get("id") or course_doc.get("course_id") or "",
+        "course_code": (meta.get("course_code") or course_doc.get("course_code") or "").strip(),
+        "course_title": (meta.get("course_title") or course_doc.get("course_title") or "").strip(),
+        "section": (meta.get("section") or course_doc.get("section") or "").strip(),
+        "semester_ay": (meta.get("semester_ay") or course_doc.get("semester_ay") or "").strip(),
+        "credit_units": meta.get("credit_units") or course_doc.get("credit_units") or "",
+        "program_code": (meta.get("program_code") or course_doc.get("program_code") or course_doc.get("program") or "").strip(),
+        "college": (meta.get("college") or course_doc.get("college") or "").strip(),
+        "owner": course_doc.get("owner") or "",
+        "faculty_name": meta.get("faculty_name") or course_doc.get("faculty_name") or course_doc.get("owner") or "",
+        "metadata": meta,
+        "course_outcomes": copy.deepcopy(bp.get("course_outcomes") or []),
+        "rubrics": copy.deepcopy(bp.get("rubrics") or []),
+        "terms": copy.deepcopy(bp.get("terms") or []),
+        "tos": copy.deepcopy(bp.get("tos") if bp.get("tos") is not None else course_doc.get("tos")),
+        "student_ack_stats": wf_pub.get("student_ack_stats") or get_student_acknowledgment_stats(course_doc),
+        "workflow": wf_pub,
+        "change_info": change_info,
     }
 
 
