@@ -24,7 +24,7 @@ class TestCourseDeliveryGanttModule(unittest.TestCase):
         self.client = app.test_client()
 
     def test_stepper_tab_placement_and_numbering(self):
-        """Verifies Step 3: Delivery Timeline tab in ribbon stepper with sequential 1-10 order."""
+        """Verifies Step 3: Delivery Timeline tab in ribbon stepper with sequential 1-11 order."""
         with open("templates/index.html", "r", encoding="utf-8") as f:
             content = f.read()
 
@@ -38,6 +38,7 @@ class TestCourseDeliveryGanttModule(unittest.TestCase):
             "stepBtnTabAssessments",
             "stepBtnTabGantt",
             "stepBtnTabGradebook",
+            "stepBtnTabAssessmentUploads",
             "stepBtnTabAttendance",
             "stepBtnTabReceiptAck",
             "stepBtnTabTos",
@@ -53,13 +54,14 @@ class TestCourseDeliveryGanttModule(unittest.TestCase):
             self.assertGreater(btn_pos, pos, f"Button {btn_id} must appear in order")
             pos = btn_pos
 
-        # Check sequential badge numbers 1 to 10
+        # Check sequential badge numbers 1 to 11
         matches = re.findall(r'<button[^>]+id="([^"]+)"[^>]*>.*?<span class="step-num">([^<]+)</span>', steps_html, re.DOTALL)
-        self.assertEqual(len(matches), 10)
+        self.assertEqual(len(matches), 11)
         self.assertEqual(matches[2], ("stepBtnTabGantt", "3"))
-        self.assertEqual(matches[4], ("stepBtnTabAttendance", "5"))
-        self.assertEqual(matches[8], ("stepBtnTabCdioIga", "9"))
-        self.assertEqual(matches[9], ("stepBtnTabCqi", "10"))
+        self.assertEqual(matches[4], ("stepBtnTabAssessmentUploads", "5"))
+        self.assertEqual(matches[5], ("stepBtnTabAttendance", "6"))
+        self.assertEqual(matches[9], ("stepBtnTabCdioIga", "10"))
+        self.assertEqual(matches[10], ("stepBtnTabCqi", "11"))
 
         # Check click handler
         self.assertIn('onclick="switchSyllabusStep(\'tab-gantt\')"', steps_html)

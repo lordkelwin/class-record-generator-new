@@ -887,9 +887,154 @@ def _parse_clo_targets(co: Dict[str, Any]) -> Tuple[float, float]:
     return round(score_tgt, 2), round(class_tgt, 2)
 
 
+def _empty_evidence_index() -> Dict[str, Any]:
+    return {
+        "by_clo": {},
+        "by_cdio": {},
+        "by_iga": {},
+        "by_assessment_key": {},
+        "uploaded_items": [],
+        "missing_items": [],
+        "stats": {
+            "total_slots": 0,
+            "uploaded_slots": 0,
+            "pending_slots": 0,
+            "completion_pct": 0.0,
+            "total_files": 0,
+        },
+    }
+
+
+def _load_assessment_evidence_index(
+    course_doc: Dict[str, Any],
+    assessment_uploads: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Lazily fetches assessment upload evidence index; never fails when uploads or module are absent."""
+    preloaded = assessment_uploads
+    if preloaded is None and isinstance(course_doc, dict):
+        if isinstance(course_doc.get("assessment_uploads"), list):
+            preloaded = course_doc.get("assessment_uploads")
+        else:
+            bp = course_doc.get("blueprint")
+            if isinstance(bp, dict) and isinstance(bp.get("assessment_uploads"), list):
+                preloaded = bp.get("assessment_uploads")
+    try:
+        import assessment_uploads_engine
+        if preloaded is not None:
+            idx = assessment_uploads_engine.build_assessment_evidence_index(course_doc, uploads=preloaded)
+        else:
+            idx = assessment_uploads_engine.build_assessment_evidence_index(course_doc)
+        if isinstance(idx, dict):
+            return idx
+    except Exception as exc:
+        logger.debug("Assessment uploads evidence unavailable in cdio_iga_engine: %s", exc)
+    return _empty_evidence_index()
+
+
+def _format_missing_assessment_label(item: Any) -> str:
+    if not isinstance(item, dict):
+        return str(item or "").strip()
+    a_code = str(item.get("assessment_code") or "").strip().upper()
+    a_type = str(item.get("assessment_type") or "").strip().upper()
+    item_id = str(item.get("item_id") or "").strip()
+    title = str(item.get("title") or "").strip()
+    prefix_parts: List[str] = []
+    if a_code:
+        prefix_parts.append(a_code)
+    elif a_type:
+        prefix_parts.append(a_type)
+    if item_id and item_id.upper() != a_code:
+        prefix_parts.append(item_id)
+    prefix = " ".join(prefix_parts).strip()
+    if title and title.lower() not in prefix.lower():
+        return f"{prefix}: {title}" if prefix else title
+    return prefix or title or "Assessment"
+
+
+def _collect_outcome_evidence(
+    evidence_index: Dict[str, Any],
+    direct_bucket_key: str,
+    outcome_code: str,
+    aligned_clos: List[str],
+    prefix_match: bool = False,
+) -> Tuple[List[Dict[str, Any]], List[str], str]:
+    """
+    Collects deduplicated `evidence_files` and `missing_assessments` labels for an
+    IGA or CDIO outcome (directly via `by_iga`/`by_cdio` or transitively via `aligned_clos`).
+    """
+    code_up = str(outcome_code or "").strip().upper()
+    clos_up = {str(c or "").strip().upper() for c in (aligned_clos or []) if str(c or "").strip()}
+
+    by_direct = evidence_index.get(direct_bucket_key) if isinstance(evidence_index.get(direct_bucket_key), dict) else {}
+    by_clo = evidence_index.get("by_clo") if isinstance(evidence_index.get("by_clo"), dict) else {}
+
+    def _matches_code(candidate: Any) -> bool:
+        c_up = str(candidate or "").strip().upper()
+        if not c_up or not code_up:
+            return False
+        if c_up == code_up:
+            return True
+        if prefix_match and c_up.startswith(f"{code_up}."):
+            return True
+        return False
+
+    evidence_files: List[Dict[str, Any]] = []
+    seen_files = set()
+
+    def _add_upload(u: Any) -> None:
+        if not isinstance(u, dict):
+            return
+        uid = str(u.get("upload_id") or "").strip()
+        dedupe_k = uid or (
+            str(u.get("assessment_key") or "").strip(),
+            str(u.get("filename") or "").strip(),
+            str(u.get("item_id") or "").strip(),
+        )
+        if dedupe_k in seen_files:
+            return
+        seen_files.add(dedupe_k)
+        evidence_files.append(dict(u))
+
+    def _unwrap_bucket_files(val: Any) -> List[Dict[str, Any]]:
+        if isinstance(val, dict):
+            raw = val.get("files") or val.get("uploaded_items") or []
+            return [x for x in raw if isinstance(x, dict)]
+        if isinstance(val, list):
+            return [x for x in val if isinstance(x, dict)]
+        return []
+
+    for k, items in by_direct.items():
+        if _matches_code(k):
+            for u in _unwrap_bucket_files(items):
+                _add_upload(u)
+
+    for k, items in by_clo.items():
+        if str(k or "").strip().upper() in clos_up:
+            for u in _unwrap_bucket_files(items):
+                _add_upload(u)
+
+    missing_labels: List[str] = []
+    seen_missing = set()
+    missing_field = "aligned_iga" if direct_bucket_key == "by_iga" else "aligned_cdio"
+    for mi in (evidence_index.get("missing_items") or []):
+        if not isinstance(mi, dict):
+            continue
+        direct_codes = mi.get(missing_field) or []
+        mi_clos = {str(c or "").strip().upper() for c in (mi.get("aligned_clos") or []) if str(c or "").strip()}
+        if any(_matches_code(dc) for dc in direct_codes) or bool(clos_up & mi_clos):
+            lbl = _format_missing_assessment_label(mi)
+            if lbl and lbl not in seen_missing:
+                seen_missing.add(lbl)
+                missing_labels.append(lbl)
+
+    evidence_status = "Evidenced" if evidence_files else "No file uploaded yet"
+    return evidence_files, missing_labels, evidence_status
+
+
 def compute_course_cdio_iga_report(
     course_doc: Dict[str, Any],
     accdb_lookup: Optional[Dict[str, Dict[str, Any]]] = None,
+    assessment_uploads: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Computes bottom-up CDIO Syllabus 3.0 and USeP IGA quantification for a single course.
@@ -899,6 +1044,8 @@ def compute_course_cdio_iga_report(
         course_doc = {}
     if accdb_lookup is None:
         accdb_lookup = pgo_assessment._build_accdb_course_lookup()
+
+    evidence_index = _load_assessment_evidence_index(course_doc, assessment_uploads=assessment_uploads)
 
     cid = str(course_doc.get("id") or course_doc.get("course_id") or "")
     bp = course_doc.get("blueprint") if isinstance(course_doc.get("blueprint"), dict) else {}
@@ -1101,6 +1248,14 @@ def compute_course_cdio_iga_report(
             if status == "Met":
                 iga_met_count += 1
 
+        ev_files, ev_missing, ev_status = _collect_outcome_evidence(
+            evidence_index,
+            "by_iga",
+            g_code,
+            gb["aligned_clos"],
+            prefix_match=False,
+        )
+
         iga_results.append({
             "code": g_code,
             "title": gb["title"],
@@ -1115,6 +1270,9 @@ def compute_course_cdio_iga_report(
             "students_met": gb["students_met"],
             "student_count": n_eval,
             "status": status,
+            "evidence_files": ev_files,
+            "missing_assessments": ev_missing,
+            "evidence_status": ev_status,
         })
 
     # Finalize CDIO results
@@ -1147,6 +1305,14 @@ def compute_course_cdio_iga_report(
         if status == "Met":
             cdio_met_count += 1
 
+        ev_files, ev_missing, ev_status = _collect_outcome_evidence(
+            evidence_index,
+            "by_cdio",
+            std_code,
+            cb["aligned_clos"],
+            prefix_match=True,
+        )
+
         cdio_results.append({
             "code": std_code,
             "section_id": cb["section_id"],
@@ -1163,6 +1329,9 @@ def compute_course_cdio_iga_report(
             "students_met": cb["students_met"],
             "student_count": n_eval,
             "status": status,
+            "evidence_files": ev_files,
+            "missing_assessments": ev_missing,
+            "evidence_status": ev_status,
         })
 
     # Finalize CDIO Sections (1-4)
@@ -1181,6 +1350,22 @@ def compute_course_cdio_iga_report(
             sec_status = "Met"
         else:
             sec_status = "Not Met"
+        sec_ev_files: List[Dict[str, Any]] = []
+        sec_seen_files = set()
+        sec_ev_missing: List[str] = []
+        sec_seen_missing = set()
+        for r in sec_stds:
+            for u in (r.get("evidence_files") or []):
+                uid = str(u.get("upload_id") or "").strip()
+                dk = uid or (str(u.get("assessment_key") or ""), str(u.get("filename") or ""), str(u.get("item_id") or ""))
+                if dk not in sec_seen_files:
+                    sec_seen_files.add(dk)
+                    sec_ev_files.append(u)
+            for lbl in (r.get("missing_assessments") or []):
+                if lbl not in sec_seen_missing:
+                    sec_seen_missing.add(lbl)
+                    sec_ev_missing.append(lbl)
+
         cdio_sections.append({
             "section_id": sid,
             "title": sec["title"],
@@ -1189,6 +1374,9 @@ def compute_course_cdio_iga_report(
             "mapped_standards_count": len(sec_stds),
             "met_standards_count": len(met_stds),
             "status": sec_status,
+            "evidence_files": sec_ev_files,
+            "missing_assessments": sec_ev_missing,
+            "evidence_status": "Evidenced" if sec_ev_files else "No file uploaded yet",
         })
 
     # CQI Gap Feed (actionable gaps for Not Met IGA & CDIO outcomes)
@@ -1231,6 +1419,14 @@ def compute_course_cdio_iga_report(
 
     iga_avg_att = round(sum(mapped_iga_att_rates) / len(mapped_iga_att_rates), 1) if mapped_iga_att_rates else 0.0
     cdio_avg_att = round(sum(mapped_cdio_att_rates) / len(mapped_cdio_att_rates), 1) if mapped_cdio_att_rates else 0.0
+    raw_stats = evidence_index.get("stats") if isinstance(evidence_index.get("stats"), dict) else {}
+    evidence_summary = {
+        "total_slots": int(raw_stats.get("total_slots") or 0),
+        "uploaded_slots": int(raw_stats.get("uploaded_slots") or 0),
+        "pending_slots": int(raw_stats.get("pending_slots") or 0),
+        "completion_pct": float(raw_stats.get("completion_pct") or 0.0),
+        "total_files": int(raw_stats.get("total_files") or 0),
+    }
 
     return {
         "course_id": cid,
@@ -1249,6 +1445,7 @@ def compute_course_cdio_iga_report(
             "cdio_met_count": cdio_met_count,
             "cdio_avg_attainment_pct": cdio_avg_att,
         },
+        "evidence_summary": evidence_summary,
         "iga_results": iga_results,
         "cdio_sections": cdio_sections,
         "cdio_results": cdio_results,

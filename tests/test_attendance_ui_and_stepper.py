@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """
-Frontend Stepper & Lifecycle Hook Tests for Step 5: Attendance
+Frontend Stepper & Lifecycle Hook Tests for Step 6: Attendance
 ==============================================================
 Verifies:
 1. All inline <script> blocks in templates/index.html (with Jinja expressions stripped) pass `node --check`.
-2. `stepBtnTabAttendance` (Step 5) sits immediately after `stepBtnTabGradebook` (Step 4) and
-   immediately before `stepBtnTabReceiptAck` (Step 6), followed sequentially through `stepBtnTabCqi` (Step 10).
+2. `stepBtnTabAttendance` (Step 6) sits immediately after `stepBtnTabAssessmentUploads` (Step 5) and
+   immediately before `stepBtnTabReceiptAck` (Step 7), followed sequentially through `stepBtnTabCqi` (Step 11).
 3. `#tab-attendance` sits immediately before `#tab-receipt-ack` with `#classRecordLockBannerAttendance`
    (Dark-mode-compatible `.lock-barrier-banner`) and `#attendanceConsoleMount`.
 4. `/static/attendance_manager.js` script tag and all stepper/course lifecycle hooks
@@ -65,7 +65,7 @@ class TestAttendanceUIAndStepper(unittest.TestCase):
                 )
 
     def test_stepper_button_order_and_step_5_placement(self):
-        """stepBtnTabAttendance must be Step 5 immediately before stepBtnTabReceiptAck (Step 6)."""
+        """stepBtnTabAssessmentUploads must be Step 5 and stepBtnTabAttendance Step 6 before stepBtnTabReceiptAck (Step 7)."""
         m = re.search(
             r'<div class="ribbon-group-content ribbon-steps">(.*?)</div>\s*</div>',
             self.html,
@@ -84,12 +84,13 @@ class TestAttendanceUIAndStepper(unittest.TestCase):
             ("stepBtnTabAssessments", "2", "Assessments (FA/SA)"),
             ("stepBtnTabGantt", "3", "Delivery Timeline"),
             ("stepBtnTabGradebook", "4", "Class Record"),
-            ("stepBtnTabAttendance", "5", "Attendance"),
-            ("stepBtnTabReceiptAck", "6", "Receipt of Scores &amp; Paper"),
-            ("stepBtnTabTos", "7", "Table of Specifications"),
-            ("stepBtnTabCloreport", "8", "CLO Report"),
-            ("stepBtnTabCdioIga", "9", "CDIO &amp; IGA Report"),
-            ("stepBtnTabCqi", "10", "CQI Plan"),
+            ("stepBtnTabAssessmentUploads", "5", "Assessment Uploads"),
+            ("stepBtnTabAttendance", "6", "Attendance"),
+            ("stepBtnTabReceiptAck", "7", "Receipt of Scores &amp; Paper"),
+            ("stepBtnTabTos", "8", "Table of Specifications"),
+            ("stepBtnTabCloreport", "9", "CLO Report"),
+            ("stepBtnTabCdioIga", "10", "CDIO &amp; IGA Report"),
+            ("stepBtnTabCqi", "11", "CQI Plan"),
         ]
         self.assertEqual(len(matches), len(expected))
         for idx, (exp_id, exp_num, exp_lbl) in enumerate(expected):
@@ -98,18 +99,22 @@ class TestAttendanceUIAndStepper(unittest.TestCase):
             self.assertEqual(got_num.strip(), exp_num)
             self.assertEqual(got_lbl.strip(), exp_lbl)
 
+        self.assertIn("onclick=\"switchSyllabusStep('tab-assessment-uploads')\"", steps_html)
         self.assertIn("onclick=\"switchSyllabusStep('tab-attendance')\"", steps_html)
 
     def test_tab_attendance_panel_before_receipt_ack(self):
-        """#tab-attendance must sit immediately before #tab-receipt-ack with lock banner and mount."""
+        """#tab-assessment-uploads sits after #tab-gradebook, and #tab-attendance sits immediately before #tab-receipt-ack."""
         idx_gradebook = self.html.find('<div id="tab-gradebook"')
+        idx_uploads = self.html.find('<div id="tab-assessment-uploads"')
         idx_attendance = self.html.find('<div id="tab-attendance"')
         idx_receipt = self.html.find('<div id="tab-receipt-ack"')
 
         self.assertNotEqual(idx_gradebook, -1)
+        self.assertNotEqual(idx_uploads, -1)
         self.assertNotEqual(idx_attendance, -1)
         self.assertNotEqual(idx_receipt, -1)
-        self.assertGreater(idx_attendance, idx_gradebook)
+        self.assertGreater(idx_uploads, idx_gradebook)
+        self.assertGreater(idx_attendance, idx_uploads)
         self.assertLess(idx_attendance, idx_receipt)
 
         # Ensure no other tab-panel sits between #tab-attendance and #tab-receipt-ack
@@ -128,11 +133,12 @@ class TestAttendanceUIAndStepper(unittest.TestCase):
         """Verify /static/attendance_manager.js tag and stepper/course lifecycle hooks."""
         self.assertIn('<script src="/static/attendance_manager.js"></script>', self.html)
         self.assertIn("'tab-attendance': 'stepBtnTabAttendance'", self.html)
-        self.assertIn("'tab-attendance': 'Step 5: Attendance'", self.html)
-        self.assertIn("'tab-receipt-ack': 'Step 6: Receipt of Scores & Paper'", self.html)
-        self.assertIn("'tab-cqi': 'Step 10: Continuous Quality Improvement (CQI) Plan'", self.html)
+        self.assertIn("'tab-assessment-uploads': 'Step 5: Assessment Uploads'", self.html)
+        self.assertIn("'tab-attendance': 'Step 6: Attendance'", self.html)
+        self.assertIn("'tab-receipt-ack': 'Step 7: Receipt of Scores & Paper'", self.html)
+        self.assertIn("'tab-cqi': 'Step 11: Continuous Quality Improvement (CQI) Plan'", self.html)
 
-        # Ribbon context actions for Step 5 Attendance
+        # Ribbon context actions for Step 6 Attendance
         self.assertIn("stepTabId === 'tab-attendance'", self.html)
         self.assertIn("Start QR Attendance", self.html)
         self.assertIn("Make-Up Class", self.html)
@@ -149,7 +155,7 @@ class TestAttendanceUIAndStepper(unittest.TestCase):
         self.assertIn("AttendanceManager?.loadForCourse", self.html)
 
     def test_rendered_index_includes_attendance_stepper_and_script(self):
-        """Logged-in faculty gets Step 5 Attendance stepper, tab panel, and manager script."""
+        """Logged-in faculty gets Step 5 Assessment Uploads, Step 6 Attendance stepper, tab panels, and manager scripts."""
         with self.client.session_transaction() as sess:
             sess["username"] = "faculty_tano"
             sess["role"] = "faculty"
@@ -157,10 +163,12 @@ class TestAttendanceUIAndStepper(unittest.TestCase):
         res = self.client.get("/")
         self.assertEqual(res.status_code, 200)
         html = res.data.decode("utf-8")
+        self.assertIn('id="stepBtnTabAssessmentUploads"', html)
         self.assertIn('id="stepBtnTabAttendance"', html)
         self.assertIn('id="tab-attendance"', html)
         self.assertIn('id="attendanceConsoleMount"', html)
         self.assertIn('/static/attendance_manager.js', html)
+        self.assertIn('/static/assessment_uploads_manager.js', html)
 
 
 if __name__ == "__main__":

@@ -5830,6 +5830,7 @@ def api_get_course_clo_report(course_id):
     bp = doc.get("blueprint") or {}
     meta = bp.get("metadata") or {}
     wf = doc.get("workflow") or {}
+    ev_idx = _safe_course_assessment_evidence_index(doc)
     return jsonify({
         "success": True,
         "course_id": doc.get("id") or course_id,
@@ -5841,6 +5842,8 @@ def api_get_course_clo_report(course_id):
             "status": wf.get("status", "draft"),
             "approved_at": wf.get("dean_approved_at") or wf.get("approved_at"),
         },
+        "evidence_index": ev_idx,
+        "assessment_evidence": ev_idx,
         **synced,
     })
 
@@ -5889,6 +5892,7 @@ def api_sync_course_clo_report(course_id):
     clo_rep_resp = _normalize_clo_report_state(updated_bp.get("clo_report") or synced["clo_report"], co_ids=synced_co_ids)
     clo_view = clo_report_workflow.public_clo_report_workflow_view(updated, user)
     wf = updated.get("workflow") or {}
+    ev_idx = _safe_course_assessment_evidence_index(updated)
     return jsonify({
         "success": True,
         "course_id": updated.get("id") or course_id,
@@ -5906,6 +5910,8 @@ def api_sync_course_clo_report(course_id):
             "status": wf.get("status", "draft"),
             "approved_at": wf.get("dean_approved_at") or wf.get("approved_at"),
         },
+        "evidence_index": ev_idx,
+        "assessment_evidence": ev_idx,
     })
 
 
@@ -6299,6 +6305,10 @@ def api_course_cdio_iga_report(course_id):
 
     try:
         report = cdio_iga_engine.compute_course_cdio_iga_report(doc)
+        ev_idx = _safe_course_assessment_evidence_index(doc)
+        if isinstance(report, dict):
+            report["evidence_index"] = ev_idx
+            report["assessment_evidence"] = ev_idx
         return jsonify(report)
     except Exception as exc:
         app.logger.exception("Course CDIO/IGA report failed for %s: %s", course_id, exc)
@@ -7859,6 +7869,7 @@ def api_synthesize_course_cqi_plan(course_id):
         "revisit_status": existing["revisit_status"] if existing else "Upcoming",
     })
     courses_store.save_course_doc(doc)
+    ev_idx = _safe_course_assessment_evidence_index(doc)
 
     return jsonify({
         "success": True,
@@ -7867,6 +7878,8 @@ def api_synthesize_course_cqi_plan(course_id):
         "cqi_plan_record": plan_rec,
         "cdio_iga_gaps": draft.get("cdio_iga_gaps") or [],
         "three_source_summary": draft["three_source_summary"],
+        "evidence_index": ev_idx,
+        "assessment_evidence": ev_idx,
     })
 
 
@@ -9259,6 +9272,348 @@ def api_attendance_public_confirm(session_token):
     ):
         _store_session_att_receipt(session_token, payload["already_confirmed"])
     return jsonify(payload), status_code
+
+
+# =========================================================================
+# ASSESSMENT EVIDENCE UPLOADS (PRIVATE STORAGE + SLOT SYNC + RBAC)
+# =========================================================================
+
+def _safe_course_assessment_evidence_index(doc: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        import assessment_uploads_engine
+        return assessment_uploads_engine.build_assessment_evidence_index(doc)
+    except Exception as exc:
+        app.logger.debug("Non-fatal assessment evidence index error: %s", exc)
+        return {
+            "by_clo": {},
+            "by_cdio": {},
+            "by_iga": {},
+            "by_assessment_key": {},
+            "uploaded_items": [],
+            "missing_items": [],
+            "stats": {
+                "total_slots": 0,
+                "uploaded_slots": 0,
+                "pending_slots": 0,
+                "completion_pct": 0.0,
+                "total_files": 0,
+                "unlinked_files": 0,
+            },
+        }
+
+
+def _user_can_view_assessment_uploads(user: Optional[Dict[str, Any]], doc: Dict[str, Any]) -> bool:
+    """Allow course owner/co-author, admin, review committee, or oversight leadership; block students & unrelated faculty."""
+    if not user:
+        return False
+    role = (user.get("role") or "").strip().lower()
+    if role == "student":
+        return False
+    if _user_can_edit_course(user, doc):
+        return True
+    if is_authorized_oversight_user(user):
+        return True
+    if (
+        syllabus_workflow.user_can_act(user, doc)
+        or class_record_workflow.user_can_sign_class_record(user, doc)
+        or clo_report_workflow.user_can_review_clo_report(user, doc)
+    ):
+        return True
+    w_roles = {str(r).strip().lower() for r in (user.get("workflow_roles") or []) if str(r).strip()}
+    if w_roles.intersection({"review_committee", "committee_chair"}):
+        return True
+    return False
+
+
+def _require_assessment_uploads_read(
+    course_id: str,
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[Tuple[Any, int]]]:
+    user = current_user()
+    if not user:
+        return None, None, (jsonify({"error": "Authentication required."}), 401)
+    if (user.get("role") or "").strip().lower() == "student":
+        return user, None, (
+            jsonify({"error": "Forbidden: Assessment uploads are restricted to Faculty and Academic Leadership."}),
+            403,
+        )
+    doc = courses_store.find_course(course_id)
+    if not doc:
+        return user, None, (jsonify({"error": f"Course '{course_id}' not found."}), 404)
+    if not _user_can_view_assessment_uploads(user, doc):
+        return user, doc, (
+            jsonify({"error": "Forbidden: you do not have access to this course's assessment uploads."}),
+            403,
+        )
+    return user, doc, None
+
+
+def _require_assessment_uploads_write(
+    course_id: str,
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[Tuple[Any, int]]]:
+    user = current_user()
+    if not user:
+        return None, None, (jsonify({"error": "Authentication required."}), 401)
+    if (user.get("role") or "").strip().lower() == "student":
+        return user, None, (
+            jsonify({"error": "Forbidden: Students cannot modify course assessment uploads."}),
+            403,
+        )
+    if not user.get("can_access_faculty_tools", True):
+        return user, None, (
+            jsonify({"error": "Staff accounts have oversight access only and cannot modify course assessment uploads."}),
+            403,
+        )
+    doc = courses_store.find_course(course_id)
+    if not doc:
+        return user, None, (jsonify({"error": f"Course '{course_id}' not found."}), 404)
+    if not _user_can_edit_course(user, doc):
+        return user, doc, (
+            jsonify({"error": "Forbidden: you do not own or co-author this course."}),
+            403,
+        )
+    return user, doc, None
+
+
+def _upload_belongs_to_course(rec: Optional[Dict[str, Any]], doc: Dict[str, Any], route_course_id: str) -> bool:
+    if not isinstance(rec, dict):
+        return False
+    rec_cid = str(rec.get("course_id") or "").strip()
+    if not rec_cid:
+        return False
+    valid_cids = {
+        str(doc.get("id") or "").strip(),
+        str(doc.get("course_id") or "").strip(),
+        str(route_course_id or "").strip(),
+    }
+    valid_cids.discard("")
+    return rec_cid in valid_cids
+
+
+@app.route("/api/courses/<course_id>/assessment-uploads", methods=["GET"])
+def api_list_course_assessment_uploads(course_id):
+    _user, doc, err = _require_assessment_uploads_read(course_id)
+    if err:
+        return err
+
+    import assessment_uploads_engine
+    payload = assessment_uploads_engine.build_assessment_uploads_payload(doc)
+    return jsonify({"success": True, **payload}), 200
+
+
+@app.route("/api/courses/<course_id>/assessment-uploads", methods=["POST"])
+@faculty_tools_required
+def api_upload_course_assessment_files(course_id):
+    user, doc, err = _require_assessment_uploads_write(course_id)
+    if err:
+        return err
+
+    import assessment_uploads_engine
+    import db_persistence
+
+    uploaded_files = [f for f in request.files.getlist("files") if f and f.filename]
+    if not uploaded_files:
+        uploaded_files = [f for f in request.files.getlist("file") if f and f.filename]
+    if not uploaded_files:
+        return jsonify({"error": "No file provided for upload."}), 400
+
+    req_key = str(request.form.get("assessment_key") or "").strip()
+    req_cat_id = str(request.form.get("category_id") or "").strip()
+    req_item_id = str(request.form.get("item_id") or "").strip()
+    replace_upload_id = str(request.form.get("replace_upload_id") or "").strip()
+    extract_sync = str(request.form.get("extract_sync") or "").strip().lower() in ("1", "true", "yes")
+
+    declared_pre = assessment_uploads_engine.build_declared_assessment_slots(doc, uploads=[])
+    slots = declared_pre.get("slots") or []
+
+    matched_slot: Optional[Dict[str, Any]] = None
+    if req_key:
+        matched_slot = next((s for s in slots if s["assessment_key"] == req_key), None)
+    if matched_slot is None and (req_cat_id or req_item_id):
+        matched_slot = next(
+            (
+                s for s in slots
+                if s["category_id"].lower() == req_cat_id.lower()
+                and s["item_id"].lower() == req_item_id.lower()
+            ),
+            None,
+        )
+    if matched_slot is None and req_item_id:
+        item_matches = [s for s in slots if s["item_id"].lower() == req_item_id.lower()]
+        if len(item_matches) == 1:
+            matched_slot = item_matches[0]
+
+    if matched_slot is None and not req_key and not req_item_id:
+        return jsonify({"error": "assessment_key or item_id is required."}), 400
+
+    # Validate every file before persisting any bytes
+    validated_items: List[Tuple[bytes, Dict[str, Any]]] = []
+    for f_storage in uploaded_files:
+        raw_bytes = f_storage.read()
+        raw_ct = str(getattr(f_storage, "mimetype", "") or getattr(f_storage, "content_type", "") or "").strip()
+        try:
+            meta_v = assessment_uploads_engine.validate_upload_file(
+                f_storage.filename,
+                raw_bytes,
+                content_type=raw_ct,
+            )
+        except ValueError as val_err:
+            return jsonify({"error": str(val_err)}), 400
+        validated_items.append((raw_bytes, meta_v))
+
+    eff_cid = str(doc.get("id") or doc.get("course_id") or course_id).strip()
+    if matched_slot is not None:
+        eff_key = matched_slot["assessment_key"]
+        eff_cat_id = matched_slot["category_id"]
+        eff_item_id = matched_slot["item_id"]
+        eff_code = matched_slot["assessment_code"]
+        eff_type = matched_slot["assessment_type"]
+        eff_term = matched_slot["term"]
+        eff_title = matched_slot["title"]
+        eff_clos = list(matched_slot["aligned_clos"])
+        eff_cdio = list(matched_slot["aligned_cdio"])
+        eff_iga = list(matched_slot["aligned_iga"])
+    else:
+        eff_key = req_key or f"{req_cat_id}::{req_item_id}"
+        eff_cat_id = req_cat_id or (eff_key.split("::", 1)[0] if "::" in eff_key else "")
+        eff_item_id = req_item_id or (eff_key.split("::", 1)[1] if "::" in eff_key else eff_key)
+        eff_code = str(request.form.get("assessment_code") or "").strip()
+        eff_type = str(request.form.get("assessment_type") or "").strip()
+        eff_term = str(request.form.get("term") or "").strip()
+        eff_title = str(request.form.get("title") or eff_item_id).strip()
+        eff_clos = []
+        eff_cdio = []
+        eff_iga = []
+
+    if replace_upload_id:
+        old_rec = db_persistence.get_assessment_upload_db(replace_upload_id)
+        if _upload_belongs_to_course(old_rec, doc, course_id):
+            assessment_uploads_engine.delete_upload_binary(old_rec)
+            db_persistence.delete_assessment_upload_db(replace_upload_id)
+
+    pst_fmt = getattr(time_utils, "format_pst_datetime", None) or time_utils.format_pst
+    created_records: List[Dict[str, Any]] = []
+
+    for raw_bytes, meta_v in validated_items:
+        upload_id = f"up_{secrets.token_hex(8)}"
+        safe_fn = meta_v["safe_filename"]
+        ct = meta_v["content_type"]
+        uploaded_at = time_utils.now_iso()
+        uploaded_at_display = pst_fmt(uploaded_at)
+
+        storage_info = assessment_uploads_engine.store_upload_binary(
+            course_id=eff_cid,
+            assessment_key=eff_key,
+            upload_id=upload_id,
+            filename=safe_fn,
+            raw_bytes=raw_bytes,
+            content_type=ct,
+        )
+
+        record = db_persistence.save_assessment_upload_db({
+            "upload_id": upload_id,
+            "course_id": eff_cid,
+            "assessment_key": eff_key,
+            "category_id": eff_cat_id,
+            "item_id": eff_item_id,
+            "assessment_code": eff_code,
+            "assessment_type": eff_type,
+            "term": eff_term,
+            "title": eff_title,
+            "filename": safe_fn,
+            "content_type": ct,
+            "file_size": meta_v["file_size"],
+            "storage_backend": storage_info["storage_backend"],
+            "storage_path": storage_info["storage_path"],
+            "aligned_clos": eff_clos,
+            "aligned_cdio": eff_cdio,
+            "aligned_iga": eff_iga,
+            "extracted_context": "",
+            "context_status": "pending",
+            "uploaded_by": user.get("username") or "",
+            "uploaded_by_name": user.get("full_name") or user.get("username") or "",
+            "uploaded_at": uploaded_at,
+            "uploaded_at_display": uploaded_at_display,
+        })
+
+        assessment_uploads_engine.schedule_context_extraction_async(
+            upload_id=upload_id,
+            raw_bytes=raw_bytes,
+            filename=safe_fn,
+            content_type=ct,
+            run_sync=extract_sync,
+        )
+        if extract_sync:
+            refreshed = db_persistence.get_assessment_upload_db(upload_id)
+            if refreshed:
+                record = refreshed
+        created_records.append(record)
+
+    payload = assessment_uploads_engine.build_assessment_uploads_payload(doc)
+    return jsonify({
+        "success": True,
+        "upload": created_records[0],
+        "uploads": created_records,
+        **payload,
+    }), 201
+
+
+@app.route("/api/courses/<course_id>/assessment-uploads/<upload_id>/file", methods=["GET"])
+def api_download_course_assessment_file(course_id, upload_id):
+    _user, doc, err = _require_assessment_uploads_read(course_id)
+    if err:
+        return err
+
+    import assessment_uploads_engine
+    import db_persistence
+
+    rec = db_persistence.get_assessment_upload_db(upload_id)
+    if not _upload_belongs_to_course(rec, doc, course_id):
+        return jsonify({"error": f"Assessment upload '{upload_id}' not found for this course."}), 404
+
+    raw_bytes = assessment_uploads_engine.read_upload_binary(rec)
+    if raw_bytes is None:
+        return jsonify({"error": "Uploaded file binary could not be located."}), 404
+
+    is_download = str(request.args.get("download") or "").strip().lower() in ("1", "true", "yes")
+    disp = "attachment" if is_download else "inline"
+    safe_fn = assessment_uploads_engine._sanitize_filename(rec.get("filename") or "upload.bin")
+    ct = str(rec.get("content_type") or "application/octet-stream").strip()
+
+    return Response(
+        raw_bytes,
+        status=200,
+        mimetype=ct,
+        headers={
+            "Content-Disposition": f'{disp}; filename="{safe_fn}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.route("/api/courses/<course_id>/assessment-uploads/<upload_id>", methods=["DELETE"])
+@faculty_tools_required
+def api_delete_course_assessment_upload(course_id, upload_id):
+    _user, doc, err = _require_assessment_uploads_write(course_id)
+    if err:
+        return err
+
+    import assessment_uploads_engine
+    import db_persistence
+
+    rec = db_persistence.get_assessment_upload_db(upload_id)
+    if not _upload_belongs_to_course(rec, doc, course_id):
+        return jsonify({"error": f"Assessment upload '{upload_id}' not found for this course."}), 404
+
+    assessment_uploads_engine.delete_upload_binary(rec)
+    db_persistence.delete_assessment_upload_db(upload_id)
+
+    payload = assessment_uploads_engine.build_assessment_uploads_payload(doc)
+    return jsonify({
+        "success": True,
+        "deleted_upload_id": upload_id,
+        **payload,
+    }), 200
 
 
 if __name__ == "__main__":

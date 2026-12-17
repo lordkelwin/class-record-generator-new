@@ -315,9 +315,170 @@ def _extract_recommended_actions(
     return actions
 
 
+def _empty_evidence_index() -> Dict[str, Any]:
+    return {
+        "by_clo": {},
+        "by_cdio": {},
+        "by_iga": {},
+        "by_assessment_key": {},
+        "uploaded_items": [],
+        "missing_items": [],
+        "stats": {
+            "total_slots": 0,
+            "uploaded_slots": 0,
+            "pending_slots": 0,
+            "completion_pct": 0.0,
+            "total_files": 0,
+        },
+    }
+
+
+def _load_assessment_evidence_index(
+    doc: Optional[Dict[str, Any]],
+    assessment_uploads: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    if not isinstance(doc, dict):
+        return _empty_evidence_index()
+    preloaded = assessment_uploads
+    if preloaded is None:
+        if isinstance(doc.get("assessment_uploads"), list):
+            preloaded = doc.get("assessment_uploads")
+        else:
+            bp = doc.get("blueprint")
+            if isinstance(bp, dict) and isinstance(bp.get("assessment_uploads"), list):
+                preloaded = bp.get("assessment_uploads")
+    try:
+        import assessment_uploads_engine
+        if preloaded is not None:
+            idx = assessment_uploads_engine.build_assessment_evidence_index(doc, uploads=preloaded)
+        else:
+            idx = assessment_uploads_engine.build_assessment_evidence_index(doc)
+        if isinstance(idx, dict):
+            return idx
+    except Exception as exc:
+        logger.debug("Assessment uploads evidence unavailable in cqi_archive: %s", exc)
+    return _empty_evidence_index()
+
+
+def _extract_immutable_assessment_evidence(
+    doc: Optional[Dict[str, Any]],
+    assessment_uploads: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """
+    Captures immutable assessment upload snapshots and coverage stats for an archived cycle
+    or comparison offering. Always non-blocking when zero uploads exist.
+    """
+    idx = _load_assessment_evidence_index(doc, assessment_uploads=assessment_uploads)
+    raw_stats = idx.get("stats") if isinstance(idx.get("stats"), dict) else {}
+    coverage = {
+        "total_slots": int(raw_stats.get("total_slots") or 0),
+        "uploaded_slots": int(raw_stats.get("uploaded_slots") or 0),
+        "pending_slots": int(raw_stats.get("pending_slots") or 0),
+        "completion_pct": float(raw_stats.get("completion_pct") or 0.0),
+        "total_files": int(raw_stats.get("total_files") or 0),
+    }
+
+    def _item_key(u: Dict[str, Any]) -> Any:
+        uid = str(u.get("upload_id") or "").strip()
+        if uid:
+            return ("id", uid)
+        return (
+            "tup",
+            str(u.get("assessment_key") or "").strip(),
+            str(u.get("filename") or "").strip(),
+            str(u.get("item_id") or "").strip(),
+        )
+
+    clos_by_k: Dict[Any, List[str]] = {}
+    cdio_by_k: Dict[Any, List[str]] = {}
+    iga_by_k: Dict[Any, List[str]] = {}
+    def _unwrap_bucket_items(val: Any) -> List[Dict[str, Any]]:
+        if isinstance(val, dict):
+            raw = val.get("files") or val.get("uploaded_items") or []
+            return [x for x in raw if isinstance(x, dict)]
+        if isinstance(val, list):
+            return [x for x in val if isinstance(x, dict)]
+        return []
+
+    for bucket_name, target_map in (("by_clo", clos_by_k), ("by_cdio", cdio_by_k), ("by_iga", iga_by_k)):
+        bucket = idx.get(bucket_name)
+        if not isinstance(bucket, dict):
+            continue
+        for code, items in bucket.items():
+            code_str = str(code or "").strip()
+            if not code_str:
+                continue
+            for u in _unwrap_bucket_items(items):
+                k = _item_key(u)
+                lst = target_map.setdefault(k, [])
+                if code_str not in lst:
+                    lst.append(code_str)
+
+    linked: List[Dict[str, Any]] = []
+    seen = set()
+    candidates: List[Dict[str, Any]] = [
+        u for u in (idx.get("uploaded_items") or []) if isinstance(u, dict)
+    ]
+    if not candidates:
+        for bucket_name in ("by_clo", "by_cdio", "by_iga", "by_assessment_key"):
+            bucket = idx.get(bucket_name)
+            if isinstance(bucket, dict):
+                for items in bucket.values():
+                    candidates.extend(_unwrap_bucket_items(items))
+
+    for u in candidates:
+        k = _item_key(u)
+        if k in seen:
+            continue
+        seen.add(k)
+
+        aligned_clos: List[str] = []
+        for c in list(u.get("aligned_clos") or []) + clos_by_k.get(k, []):
+            cs = str(c or "").strip().upper()
+            if cs and cs not in aligned_clos:
+                aligned_clos.append(cs)
+
+        aligned_cdio: List[str] = []
+        for c in list(u.get("aligned_cdio") or []) + cdio_by_k.get(k, []):
+            cs = str(c or "").strip()
+            if cs and cs not in aligned_cdio:
+                aligned_cdio.append(cs)
+
+        aligned_iga: List[str] = []
+        for c in list(u.get("aligned_iga") or []) + iga_by_k.get(k, []):
+            cs = str(c or "").strip().upper()
+            if cs and cs not in aligned_iga:
+                aligned_iga.append(cs)
+
+        raw_snippet = str(u.get("context_snippet") or u.get("extracted_context") or "").strip()
+        clean_snippet = " ".join(raw_snippet.split())
+        if len(clean_snippet) > 200:
+            clean_snippet = clean_snippet[:197].rstrip() + "..."
+
+        linked.append({
+            "upload_id": str(u.get("upload_id") or "").strip(),
+            "assessment_key": str(u.get("assessment_key") or "").strip(),
+            "item_id": str(u.get("item_id") or "").strip(),
+            "assessment_code": str(u.get("assessment_code") or "").strip(),
+            "assessment_type": str(u.get("assessment_type") or "").strip(),
+            "term": str(u.get("term") or "").strip(),
+            "title": str(u.get("title") or "").strip(),
+            "filename": str(u.get("filename") or "").strip(),
+            "aligned_clos": aligned_clos,
+            "aligned_cdio": aligned_cdio,
+            "aligned_iga": aligned_iga,
+            "uploaded_at_display": str(u.get("uploaded_at_display") or "").strip(),
+            "context_snippet": clean_snippet,
+            "download_url": str(u.get("download_url") or "").strip(),
+        })
+
+    return linked, coverage
+
+
 def maybe_archive_completed_cycle(
     doc: Optional[Dict[str, Any]],
     cqi_plan: Optional[Dict[str, Any]] = None,
+    assessment_uploads: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Idempotently archives a completed CQI cycle when BOTH Step 7 CLO Assessment Report
@@ -348,6 +509,10 @@ def maybe_archive_completed_cycle(
         or db_persistence.get_archived_cqi_cycle_by_course_db(course_id)
     )
     if existing:
+        if "linked_assessment_evidence" not in existing or "evidence_coverage" not in existing:
+            ev_list, ev_cov = _extract_immutable_assessment_evidence(doc, assessment_uploads=assessment_uploads)
+            existing.setdefault("linked_assessment_evidence", ev_list)
+            existing.setdefault("evidence_coverage", ev_cov)
         return existing
 
     archived_at = time_utils.now_iso()
@@ -375,6 +540,9 @@ def maybe_archive_completed_cycle(
     clo_wf = doc.get("clo_report_workflow") if isinstance(doc.get("clo_report_workflow"), dict) else (bp.get("_clo_report_workflow") or {})
     baseline_metrics = _extract_baseline_clo_metrics(doc, cqi_plan=plan)
     recommended_actions = _extract_recommended_actions(doc, cqi_plan=plan)
+    linked_evidence, evidence_coverage = _extract_immutable_assessment_evidence(
+        doc, assessment_uploads=assessment_uploads
+    )
 
     record = {
         "archive_id": archive_id,
@@ -396,13 +564,19 @@ def maybe_archive_completed_cycle(
         "revisit_due_date": revisit_due_date,
         "baseline_clo_metrics": baseline_metrics,
         "recommended_actions": recommended_actions,
+        "linked_assessment_evidence": linked_evidence,
+        "evidence_coverage": evidence_coverage,
         "overall_revisit_status": "Pending",
         "overall_effectiveness_summary": "",
         "revisit_reminder_sent_at": None,
         "revisit_evaluated_by": None,
         "revisit_evaluated_at": None,
     }
-    return db_persistence.save_archived_cqi_cycle_db(record)
+    saved = db_persistence.save_archived_cqi_cycle_db(record)
+    if isinstance(saved, dict):
+        saved.setdefault("linked_assessment_evidence", linked_evidence)
+        saved.setdefault("evidence_coverage", evidence_coverage)
+    return saved
 
 
 def evaluate_archive_revisit_due(
@@ -601,6 +775,39 @@ def build_revisit_comparison(
             "status": status,
         })
 
+    current_evidence: List[Dict[str, Any]] = []
+    current_evidence_coverage: Dict[str, Any] = copy.deepcopy(_empty_evidence_index()["stats"])
+    if isinstance(current_course_doc, dict):
+        current_evidence, current_evidence_coverage = _extract_immutable_assessment_evidence(current_course_doc)
+        if current_meta is not None:
+            current_meta["assessment_evidence"] = current_evidence
+            current_meta["evidence_coverage"] = current_evidence_coverage
+
+    if isinstance(archive_rec.get("linked_assessment_evidence"), list):
+        baseline_evidence = copy.deepcopy(archive_rec.get("linked_assessment_evidence") or [])
+        if isinstance(archive_rec.get("evidence_coverage"), dict):
+            baseline_evidence_coverage = copy.deepcopy(archive_rec["evidence_coverage"])
+        else:
+            baseline_evidence_coverage = {
+                "total_slots": len(baseline_evidence),
+                "uploaded_slots": len(baseline_evidence),
+                "pending_slots": 0,
+                "completion_pct": 100.0 if baseline_evidence else 0.0,
+                "total_files": len(baseline_evidence),
+            }
+    else:
+        baseline_evidence = []
+        baseline_evidence_coverage = copy.deepcopy(_empty_evidence_index()["stats"])
+        arch_cid = str(archive_rec.get("course_id") or "").strip()
+        if arch_cid:
+            try:
+                import courses_store
+                arch_doc = courses_store.find_course(arch_cid)
+                if isinstance(arch_doc, dict):
+                    baseline_evidence, baseline_evidence_coverage = _extract_immutable_assessment_evidence(arch_doc)
+            except Exception:
+                pass
+
     return {
         "archive_id": archive_rec.get("archive_id") or "",
         "course_id": archive_rec.get("course_id") or "",
@@ -622,15 +829,24 @@ def build_revisit_comparison(
             "revisit_due_at": archive_rec.get("revisit_due_at") or "",
             "revisit_due_date": archive_rec.get("revisit_due_date") or "",
             "revisit_due_display": time_utils.format_pst(archive_rec.get("revisit_due_at") or archive_rec.get("revisit_due_date") or ""),
+            "linked_assessment_evidence": baseline_evidence,
+            "evidence_coverage": baseline_evidence_coverage,
         },
         "current_offering": current_meta,
         "clo_comparisons": clo_comparisons,
         "recommended_actions": copy.deepcopy(archive_rec.get("recommended_actions") or []),
+        "linked_assessment_evidence": baseline_evidence,
+        "evidence_coverage": baseline_evidence_coverage,
+        "current_assessment_evidence": current_evidence,
+        "current_evidence_coverage": current_evidence_coverage,
         "overall_revisit_status": archive_rec.get("overall_revisit_status") or "Pending",
         "overall_effectiveness_summary": archive_rec.get("overall_effectiveness_summary") or "",
         "revisit_evaluated_by": archive_rec.get("revisit_evaluated_by"),
         "revisit_evaluated_at": archive_rec.get("revisit_evaluated_at"),
     }
+
+
+get_revisit_comparison_data = build_revisit_comparison
 
 
 def dispatch_due_revisit_notifications(

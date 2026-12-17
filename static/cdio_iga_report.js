@@ -1,5 +1,5 @@
 /* ==========================================================================
-   USeP CoE — Step 8: Course-Level CDIO Syllabus 3.0 & USeP IGA Report
+   USeP CoE — Step 10: Course-Level CDIO Syllabus 3.0 & USeP IGA Report
    Consumes:
      GET /api/courses/<course_id>/cdio-iga-report
      GET /api/courses/<course_id>/export-cdio-iga-report?format=xlsx|csv
@@ -160,7 +160,10 @@
         attainment_rate_pct: null,
         students_met: 0,
         student_count: 0,
-        status: "Unmapped"
+        status: "Unmapped",
+        evidence_files: [],
+        missing_assessments: [],
+        evidence_status: "No file uploaded yet"
       });
     });
     Object.keys(byCode).forEach(code => {
@@ -191,7 +194,10 @@
         attainment_rate_pct: null,
         students_met: 0,
         student_count: 0,
-        status: "Unmapped"
+        status: "Unmapped",
+        evidence_files: [],
+        missing_assessments: [],
+        evidence_status: "No file uploaded yet"
       });
     });
     Object.keys(byCode).forEach(code => {
@@ -208,6 +214,34 @@
     if (!valid.length) return null;
     const total = valid.reduce((acc, r) => acc + Number(r.avg_score), 0);
     return total / valid.length;
+  }
+
+  function renderEvidenceCell(evidenceFiles, missingAssessments, courseId) {
+    const files = Array.isArray(evidenceFiles) ? evidenceFiles : [];
+    const missing = Array.isArray(missingAssessments) ? missingAssessments : [];
+    const cid = courseId || state.courseId || globalScope.currentCourseId || "";
+    if (!files.length) {
+      return '<span class="evidence-empty-pill" style="display:inline-block; padding:2px 8px; border-radius:999px; font-size:0.70rem; font-weight:700; background:var(--usep-surface-subtle, #f1f5f9); color:var(--usep-muted, #64748b); border:1px solid var(--usep-border, #cbd5e1); white-space:nowrap;">No file uploaded yet</span>';
+    }
+    const chips = files.map(f => {
+      const uid = f.upload_id || "";
+      const href = f.download_url || (cid && uid ? `/api/courses/${encodeURIComponent(cid)}/assessment-uploads/${encodeURIComponent(uid)}/file` : "#");
+      const aType = String(f.assessment_type || "").toUpperCase();
+      const code = [aType, f.item_id || f.assessment_code].filter(Boolean).join(" ");
+      const fname = String(f.filename || "Attachment");
+      const shortName = fname.length > 20 ? fname.slice(0, 17) + "..." : fname;
+      const label = code ? `${code}: ${shortName}` : shortName;
+      const isFa = aType === "FA";
+      const bg = isFa ? "var(--usep-info-bg, #eff6ff)" : "var(--usep-success-bg, #dcfce7)";
+      const fg = isFa ? "var(--usep-info-dark, #1e3a8a)" : "var(--usep-success-dark, #166534)";
+      const br = isFa ? "var(--usep-info-border, #bfdbfe)" : "var(--usep-success-border, #bbf7d0)";
+      const tip = [fname, f.uploaded_at_display, f.context_snippet].filter(Boolean).join(" — ");
+      return `<a href="${esc(href)}" target="_blank" rel="noopener" title="${esc(tip)}" style="display:inline-flex; align-items:center; gap:3px; padding:2px 7px; border-radius:999px; font-size:0.68rem; font-weight:700; text-decoration:none; background:${bg}; color:${fg}; border:1px solid ${br}; margin:1px 2px 1px 0;">📎 ${esc(label)}</a>`;
+    });
+    if (missing.length > 0) {
+      chips.push(`<span style="display:inline-block; font-size:0.68rem; color:var(--usep-muted, #64748b); font-weight:600; margin-left:2px;" title="${esc(missing.join(", "))}">+${missing.length} pending</span>`);
+    }
+    return `<div style="display:flex; flex-wrap:wrap; align-items:center; gap:2px; min-width:140px;">${chips.join("")}</div>`;
   }
 
   function getContainer() {
@@ -228,7 +262,7 @@
     if (container) {
       container.innerHTML = `
         <div class="card" style="padding:28px; text-align:center; color:var(--usep-muted, #64748b);">
-          Select a course and open Step 8 to compute CDIO &amp; IGA attainment metrics.
+          Select a course and open Step 10 to compute CDIO &amp; IGA attainment metrics.
         </div>`;
     }
   }
@@ -241,7 +275,7 @@
     if (!cid) {
       container.innerHTML = `
         <div class="card" style="padding:28px; text-align:center; color:var(--usep-muted, #64748b);">
-          Please select or create a course first to view the Step 8 CDIO &amp; IGA Assessment Report.
+          Please select or create a course first to view the Step 10 CDIO &amp; IGA Assessment Report.
         </div>`;
       return;
     }
@@ -318,6 +352,18 @@
     const cdioMappedCount = summary.cdio_mapped_count != null ? num(summary.cdio_mapped_count) : mappedCdios.length;
     const cdioMetCount = summary.cdio_met_count != null ? num(summary.cdio_met_count) : mappedCdios.filter(r => String(r.status).toLowerCase() === "met").length;
 
+    const cid = data.course_id || state.courseId || globalScope.currentCourseId || "";
+    const evSummary = data.evidence_summary || {};
+    const evTotal = num(evSummary.total_slots, 0);
+    const evUploaded = num(evSummary.uploaded_slots, 0);
+    const evFiles = num(evSummary.total_files, 0);
+    const evPct = Number.isFinite(Number(evSummary.completion_pct))
+      ? Number(evSummary.completion_pct)
+      : (evTotal > 0 ? (evUploaded / evTotal) * 100 : 0);
+    const evidenceCoverageText = evTotal > 0
+      ? `📎 Evidence: ${evUploaded}/${evTotal} slots (${evPct.toFixed(0)}%) · ${evFiles} file${evFiles === 1 ? "" : "s"}`
+      : `📎 Evidence: ${evFiles} file${evFiles === 1 ? "" : "s"} uploaded`;
+
     const headerMeta = [
       data.program_code ? `Program: ${data.program_code}` : "",
       data.section ? `Section: ${data.section}` : "",
@@ -386,6 +432,7 @@
           <td style="text-align:center; font-weight:700;">${isMapped ? fmtScore(r.avg_score) : "—"}</td>
           <td>${renderAttainmentBar(r.attainment_rate_pct, r.target_class_pass_pct, isMapped, r.status)}</td>
           <td style="text-align:center; font-weight:600;">${studentsText}</td>
+          <td>${renderEvidenceCell(r.evidence_files, r.missing_assessments, cid)}</td>
           <td style="text-align:center;">${renderStatusBadge(r.status, isMapped)}</td>
         </tr>
       `;
@@ -418,6 +465,7 @@
           <td style="text-align:center; white-space:nowrap;">${renderItuBadges(r.itu_levels)} ${renderIedBadges(r.ied_levels)}</td>
           <td style="text-align:center; font-weight:700;">${isMapped ? fmtScore(r.avg_score) : "—"}</td>
           <td>${renderAttainmentBar(r.attainment_rate_pct, r.target_class_pass_pct, isMapped, r.status)}</td>
+          <td>${renderEvidenceCell(r.evidence_files, r.missing_assessments, cid)}</td>
           <td style="text-align:center;">${cdioStatusBadge}</td>
         </tr>
       `;
@@ -441,7 +489,7 @@
           </div>
         `).join("")
       : `<div style="padding:14px; border-radius:8px; background:var(--usep-success-bg, #f0fdf4); border:1px solid var(--usep-success-border, #bbf7d0); color:var(--usep-success-dark, #166534); font-size:0.84rem; font-weight:600;">
-           ✔ All mapped IGA and CDIO outcomes meet or exceed their target class attainment thresholds. You can still review or synthesize Step 9 CQI enhancements anytime.
+           ✔ All mapped IGA and CDIO outcomes meet or exceed their target class attainment thresholds. You can still review or synthesize Step 11 CQI enhancements anytime.
          </div>`;
 
     // Student breakdown columns (union of keys across student_rows + mapped items)
@@ -456,11 +504,14 @@
       <div class="card" style="background:linear-gradient(135deg, #0f172a 0%, #1e3a8a 60%, #0f766e 100%); color:#ffffff; border-radius:12px; margin-bottom:16px;">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
           <div>
-            <div style="font-size:0.74rem; text-transform:uppercase; letter-spacing:0.06em; color:#bfdbfe; font-weight:700;">Step 8 · Outcomes-Based Quantification</div>
+            <div style="font-size:0.74rem; text-transform:uppercase; letter-spacing:0.06em; color:#bfdbfe; font-weight:700;">Step 10 · Outcomes-Based Quantification</div>
             <h2 style="margin:2px 0 4px; color:#ffffff; font-size:1.2rem;">
               🧩 CDIO Syllabus 3.0 &amp; USeP IGA Report — ${esc(data.course_code || "")} ${data.course_title ? "· " + esc(data.course_title) : ""}
             </h2>
-            <div style="font-size:0.80rem; color:#e2e8f0;">${esc(headerMeta)}</div>
+            <div style="display:flex; align-items:center; flex-wrap:wrap; gap:8px;">
+              <span style="font-size:0.80rem; color:#e2e8f0;">${esc(headerMeta)}</span>
+              <span id="cdioIgaEvidenceCoveragePill" class="badge" style="background:rgba(255,255,255,0.16); color:#f8fafc; border:1px solid rgba(255,255,255,0.3); font-size:0.72rem; font-weight:700; padding:2px 9px; border-radius:999px;">${esc(evidenceCoverageText)}</span>
+            </div>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
             <button type="button" class="btn btn-light btn-sm" onclick="window.CdioIgaReport.loadAndRender('${esc(data.course_id || state.courseId)}', true)" style="font-weight:700;">
@@ -473,7 +524,7 @@
               📄 Export CSV (.csv)
             </button>
             <button type="button" class="btn btn-warning btn-sm" onclick="window.CdioIgaReport.feedGapsToCqi()" style="font-weight:700; color:#0f172a;">
-              ➡️ Feed Gaps to CQI Plan (Step 9)
+              ➡️ Feed Gaps to CQI Plan (Step 11)
             </button>
           </div>
         </div>
@@ -523,6 +574,7 @@
                 <th style="text-align:center;">Mean Score</th>
                 <th>Target % vs Actual Attainment %</th>
                 <th style="text-align:center;">Students Met</th>
+                <th>Assessment Evidence</th>
                 <th style="text-align:center;">Status</th>
               </tr>
             </thead>
@@ -563,10 +615,11 @@
                 <th style="text-align:center;">I/T/U &amp; I/E/D</th>
                 <th style="text-align:center;">Mean Score</th>
                 <th>Attainment % vs Target %</th>
+                <th>Assessment Evidence</th>
                 <th style="text-align:center;">Status</th>
               </tr>
             </thead>
-            <tbody>${cdioTableRowsHtml || '<tr><td colspan="9" style="text-align:center; color:var(--usep-muted, #64748b); padding:16px;">No CDIO standards match the active filter.</td></tr>'}</tbody>
+            <tbody>${cdioTableRowsHtml || '<tr><td colspan="10" style="text-align:center; color:var(--usep-muted, #64748b); padding:16px;">No CDIO standards match the active filter.</td></tr>'}</tbody>
           </table>
         </div>
       </div>
@@ -576,10 +629,10 @@
         <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
           <div>
             <h2 style="margin:0 0 2px;">🔄 CQI Gap Feed (IGA &amp; CDIO Action Items)</h2>
-            <div style="font-size:0.78rem; color:var(--usep-text-secondary, #475569);">Automatically feeds unattained IGA and CDIO Syllabus 3.0 outcomes into Step 9 CQI synthesis.</div>
+            <div style="font-size:0.78rem; color:var(--usep-text-secondary, #475569);">Automatically feeds unattained IGA and CDIO Syllabus 3.0 outcomes into Step 11 CQI synthesis.</div>
           </div>
           <button type="button" class="btn btn-primary btn-sm" onclick="window.CdioIgaReport.feedGapsToCqi()" style="font-weight:700;">
-            ➡️ Open Step 9: CQI Plan &amp; Synthesize
+            ➡️ Open Step 11: CQI Plan &amp; Synthesize
           </button>
         </div>
         <div>${gapFeedHtml}</div>

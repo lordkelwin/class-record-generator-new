@@ -218,8 +218,114 @@ def _student_has_item_clo_score(st_obj: Any, item: Any, clo_id: str) -> bool:
     return False
 
 
+def _empty_evidence_index() -> Dict[str, Any]:
+    return {
+        "by_clo": {},
+        "by_cdio": {},
+        "by_iga": {},
+        "by_assessment_key": {},
+        "uploaded_items": [],
+        "missing_items": [],
+        "stats": {
+            "total_slots": 0,
+            "uploaded_slots": 0,
+            "pending_slots": 0,
+            "completion_pct": 0.0,
+            "total_files": 0,
+        },
+    }
+
+
+def _load_assessment_evidence_index(
+    doc_or_bp: Any,
+    assessment_uploads: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Lazily builds assessment evidence index; returns an empty index on any fallback."""
+    if hasattr(doc_or_bp, "to_dict") and callable(doc_or_bp.to_dict):
+        doc_or_bp = doc_or_bp.to_dict()
+
+    bp = _extract_blueprint(doc_or_bp)
+    if isinstance(doc_or_bp, dict) and isinstance(doc_or_bp.get("blueprint"), dict):
+        course_doc = doc_or_bp
+    elif isinstance(doc_or_bp, dict):
+        course_doc = {
+            "id": doc_or_bp.get("id") or doc_or_bp.get("course_id") or "",
+            "course_id": doc_or_bp.get("course_id") or doc_or_bp.get("id") or "",
+            "blueprint": bp,
+        }
+    else:
+        course_doc = {"blueprint": {}}
+
+    preloaded = assessment_uploads
+    if preloaded is None and isinstance(doc_or_bp, dict):
+        if isinstance(doc_or_bp.get("assessment_uploads"), list):
+            preloaded = doc_or_bp.get("assessment_uploads")
+        elif isinstance(bp, dict) and isinstance(bp.get("assessment_uploads"), list):
+            preloaded = bp.get("assessment_uploads")
+
+    try:
+        import assessment_uploads_engine
+        if preloaded is not None:
+            idx = assessment_uploads_engine.build_assessment_evidence_index(course_doc, uploads=preloaded)
+        else:
+            idx = assessment_uploads_engine.build_assessment_evidence_index(course_doc)
+        if isinstance(idx, dict):
+            return idx
+    except Exception as exc:
+        logger.debug("Assessment uploads evidence unavailable in clo_narrative_engine: %s", exc)
+    return _empty_evidence_index()
+
+
+def _format_uploaded_evidence_ref(item: Dict[str, Any], include_context: bool = True) -> str:
+    if not isinstance(item, dict):
+        return str(item or "")
+    a_code = str(item.get("assessment_code") or "").strip().upper()
+    a_type = str(item.get("assessment_type") or "").strip().upper()
+    item_id = str(item.get("item_id") or "").strip()
+    title = str(item.get("title") or "").strip()
+    filename = str(item.get("filename") or "").strip()
+
+    head_parts: List[str] = []
+    if a_code:
+        head_parts.append(a_code)
+    elif a_type:
+        head_parts.append(a_type)
+    if item_id and item_id.upper() != a_code:
+        head_parts.append(item_id)
+    elif title and title.upper() != a_code:
+        head_parts.append(title)
+    head = " ".join(head_parts).strip() or title or "Assessment"
+    ref = f"{head} ('{filename}')" if filename else head
+    if include_context:
+        snippet = _truncate_phrase(str(item.get("context_snippet") or item.get("extracted_context") or ""), 85)
+        if snippet:
+            ref = f"{ref} [context: {snippet}]"
+    return ref
+
+
+def _format_missing_evidence_label(item: Any) -> str:
+    if not isinstance(item, dict):
+        return str(item or "").strip()
+    a_code = str(item.get("assessment_code") or "").strip().upper()
+    a_type = str(item.get("assessment_type") or "").strip().upper()
+    item_id = str(item.get("item_id") or "").strip()
+    title = str(item.get("title") or "").strip()
+    prefix_parts: List[str] = []
+    if a_code:
+        prefix_parts.append(a_code)
+    elif a_type:
+        prefix_parts.append(a_type)
+    if item_id and item_id.upper() != a_code:
+        prefix_parts.append(item_id)
+    prefix = " ".join(prefix_parts).strip()
+    if title and title.lower() not in prefix.lower():
+        return f"{prefix} ({title})" if prefix else title
+    return prefix or title or "Assessment"
+
+
 def compute_clo_metrics(
     doc_or_bp: Dict[str, Any],
+    assessment_uploads: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, float]]:
     """
     Computes per-CLO attainment metrics, per-SA breakdown rows, and overall weighted
@@ -228,6 +334,23 @@ def compute_clo_metrics(
     """
     bp = _prepare_blueprint_for_metrics(_extract_blueprint(doc_or_bp))
     raw_outcomes = bp.get("course_outcomes") or []
+    evidence_idx = _load_assessment_evidence_index(doc_or_bp, assessment_uploads=assessment_uploads)
+    by_clo_raw = evidence_idx.get("by_clo") if isinstance(evidence_idx.get("by_clo"), dict) else {}
+    by_clo_upper: Dict[str, List[Dict[str, Any]]] = {}
+    for raw_k, raw_val in by_clo_raw.items():
+        k_up = str(raw_k or "").strip().upper()
+        if not k_up:
+            continue
+        if isinstance(raw_val, dict):
+            raw_list = raw_val.get("files") or raw_val.get("uploaded_items") or []
+        elif isinstance(raw_val, list):
+            raw_list = raw_val
+        else:
+            raw_list = []
+        by_clo_upper.setdefault(k_up, []).extend(x for x in raw_list if isinstance(x, dict))
+    all_missing_items = [
+        mi for mi in (evidence_idx.get("missing_items") or []) if isinstance(mi, dict)
+    ]
 
     sa_rows: List[Dict[str, Any]] = []
     overall_weighted: Dict[str, float] = {}
@@ -359,6 +482,51 @@ def compute_clo_metrics(
                 f"{w['label']} ({w['pass_pct']:.1f}%)" for w in weakest_sa_components
             )
 
+        uploaded_files: List[Dict[str, Any]] = []
+        seen_upload_keys = set()
+        for up in by_clo_upper.get(co_key, []):
+            uid = str(up.get("upload_id") or "").strip()
+            dedupe_k = uid or (
+                str(up.get("assessment_key") or "").strip(),
+                str(up.get("filename") or "").strip(),
+                str(up.get("item_id") or "").strip(),
+            )
+            if dedupe_k in seen_upload_keys:
+                continue
+            seen_upload_keys.add(dedupe_k)
+            uploaded_files.append(dict(up))
+
+        missing_assessments: List[Dict[str, Any]] = []
+        seen_missing_keys = set()
+        for mi in all_missing_items:
+            mi_clos = {str(c or "").strip().upper() for c in (mi.get("aligned_clos") or []) if str(c or "").strip()}
+            if co_key not in mi_clos:
+                continue
+            m_key = str(mi.get("assessment_key") or mi.get("item_id") or mi.get("title") or "").strip()
+            if m_key and m_key in seen_missing_keys:
+                continue
+            if m_key:
+                seen_missing_keys.add(m_key)
+            mi_copy = dict(mi)
+            mi_copy.setdefault("status", "No file uploaded yet")
+            mi_copy.setdefault("label", _format_missing_evidence_label(mi_copy))
+            missing_assessments.append(mi_copy)
+
+        uploaded_slot_keys = {
+            str(u.get("assessment_key") or u.get("item_id") or "").strip()
+            for u in uploaded_files
+            if str(u.get("assessment_key") or u.get("item_id") or "").strip()
+        }
+        uploaded_slots_n = len(uploaded_slot_keys) if uploaded_slot_keys else (1 if uploaded_files else 0)
+        expected_count = uploaded_slots_n + len(missing_assessments)
+        evidence_info = {
+            "uploaded_files": uploaded_files,
+            "missing_assessments": missing_assessments,
+            "uploaded_count": len(uploaded_files),
+            "expected_count": expected_count,
+            "status_label": "Evidenced" if uploaded_files else "No file uploaded yet",
+        }
+
         clo_metrics.append({
             "co_id": co_id,
             "description": str(co.description or "").strip(),
@@ -377,6 +545,7 @@ def compute_clo_metrics(
             "weakest_sa_components": weakest_sa_components,
             "weakest_sa_label": weakest_sa_label,
             "sa_breakdown": sa_breakdown,
+            "evidence": evidence_info,
         })
 
     return clo_metrics, sa_rows, overall_weighted
@@ -421,14 +590,40 @@ def _build_deterministic_narratives(
         desc_short = _truncate_phrase(m.get("description") or co_id, 85)
         pgo_hint = f" ({m['pgo_code']})" if m.get("pgo_code") else ""
 
+        ev = m.get("evidence") if isinstance(m.get("evidence"), dict) else {}
+        up_files = [u for u in (ev.get("uploaded_files") or []) if isinstance(u, dict)]
+        miss_items = ev.get("missing_assessments") or []
+        up_refs_ctx = [_format_uploaded_evidence_ref(u, include_context=True) for u in up_files[:3]]
+        up_refs_short = [_format_uploaded_evidence_ref(u, include_context=False) for u in up_files[:3]]
+        miss_labels = [_format_missing_evidence_label(mi) for mi in miss_items[:3]]
+
+        ev_remark_note = ""
+        if up_refs_ctx:
+            ev_remark_note += f" Attached evidence: {'; '.join(up_refs_ctx)}."
+        if miss_labels:
+            ev_remark_note += f" No file uploaded yet for {', '.join(miss_labels)}."
+
+        ev_action_note = ""
+        if up_refs_short and miss_labels:
+            ev_action_note = (
+                f" Cross-check attached instrument(s) ({'; '.join(up_refs_short)}) "
+                f"and upload pending evidence for {', '.join(miss_labels)}."
+            )
+        elif up_refs_short:
+            ev_action_note = f" Cross-check attached instrument(s) ({'; '.join(up_refs_short)})."
+        elif miss_labels:
+            ev_action_note = f" No file uploaded yet for {', '.join(miss_labels)}."
+
         if total == 0 or scored == 0:
             remarks_by_clo[co_id] = (
                 f"Pending Class Record score encoding for {co_id}: no summative student scores recorded yet "
                 f"(Target: >= {tgt_class:.0f}% of students achieving >= {tgt_score:.0f}% Base-50)."
+                f"{ev_remark_note}"
             )
             actions_by_clo[co_id] = (
                 f"Encode student summative assessment scores in Step 4 (Class Record) aligned to {co_id}{pgo_hint} "
                 f"to compute live attainment and identify targeted remediation needs."
+                f"{ev_action_note}"
             )
             action_taken_by_clo[co_id] = ""
             continue
@@ -444,17 +639,20 @@ def _build_deterministic_narratives(
             remarks_by_clo[co_id] = (
                 f"ATTAINED: {pass_pct:.1f}% ({passed}/{total} students) achieved >= {tgt_score:.0f}% Base-50, "
                 f"exceeding the {tgt_class:.0f}% class target (Weighted Average: {weighted_avg:.2f}%). {tail}"
+                f"{ev_remark_note}"
             )
             if failed > 0 or pass_pct < (tgt_class + 15.0):
                 actions_by_clo[co_id] = (
                     f"Sustain problem-based learning and formative checkpoints for {co_id}{pgo_hint}; "
                     f"provide targeted consultation and practice drills before {weakest_name} for the {failed} at-risk student(s), "
                     f"while offering enrichment problems for high performers."
+                    f"{ev_action_note}"
                 )
             else:
                 actions_by_clo[co_id] = (
                     f"Sustain current instructional delivery and rubric-aligned assessment practices for {co_id}{pgo_hint}; "
                     f"integrate higher-order engineering design/case-study enrichment activities."
+                    f"{ev_action_note}"
                 )
             action_taken_by_clo[co_id] = ""
         else:
@@ -462,17 +660,25 @@ def _build_deterministic_narratives(
                 f"NOT ATTAINED: {pass_pct:.1f}% ({passed}/{total} students) achieved >= {tgt_score:.0f}% Base-50, "
                 f"falling below the {tgt_class:.0f}% class target (Weighted Average: {weighted_avg:.2f}%). "
                 f"{failed} student(s) are at risk; weakest summative component: {weakest_label}."
+                f"{ev_remark_note}"
             )
             actions_by_clo[co_id] = (
                 f"Implement targeted remediation and guided problem-solving drills for {co_id} ({desc_short}); "
                 f"strengthen rubric scaffolding with annotated worked exemplars and add formative checkpoints "
                 f"prior to {weakest_name} to assist the {failed} below-target student(s)."
+                f"{ev_action_note}"
             )
+            ev_at_note = ""
+            if up_refs_ctx:
+                ev_at_note += f" Reviewed uploaded assessment evidence ({'; '.join(up_refs_ctx)})."
+            if miss_labels:
+                ev_at_note += f" Pending evidence note: No file uploaded yet for {', '.join(miss_labels)}."
             action_taken_by_clo[co_id] = (
                 f"Conducted targeted remediation and guided problem-solving drills for {co_id} ({desc_short}) "
                 f"after {pass_pct:.1f}% attainment fell below the {tgt_class:.0f}% target "
                 f"(Weighted Average: {weighted_avg:.2f}%; {failed}/{total} student(s) below {tgt_score:.0f}% Base-50); "
                 f"reviewed annotated exemplars and deployed practice exercises targeting {weakest_label}."
+                f"{ev_at_note}"
             )
 
     scored_clos = [m for m in clo_metrics if m["has_scores"]]
@@ -541,6 +747,24 @@ def _call_gemini_for_clo_narratives(
             "target_score_pct": m["target_score_pct"],
             "attained": m["attained"],
             "weakest_sa_components": m["weakest_sa_components"],
+            "uploaded_evidence": [
+                {
+                    "assessment_code": u.get("assessment_code", ""),
+                    "item_id": u.get("item_id", ""),
+                    "assessment_type": u.get("assessment_type", ""),
+                    "title": u.get("title", ""),
+                    "filename": u.get("filename", ""),
+                    "context_snippet": _truncate_phrase(
+                        str(u.get("context_snippet") or u.get("extracted_context") or ""), 120
+                    ),
+                }
+                for u in ((m.get("evidence") or {}).get("uploaded_files") or [])[:5]
+                if isinstance(u, dict)
+            ],
+            "missing_evidence": [
+                _format_missing_evidence_label(mi)
+                for mi in ((m.get("evidence") or {}).get("missing_assessments") or [])[:5]
+            ],
         }
         for m in clo_metrics
     ]
@@ -552,6 +776,8 @@ def _call_gemini_for_clo_narratives(
         "Rules:\n"
         "- Cite the exact attainment status (ATTAINED or NOT ATTAINED), pass_pct%, passed/total student counts, "
         "target_class_pass_pct%, weighted_avg_pct%, and weakest summative component when applicable.\n"
+        "- When uploaded_evidence is non-empty for a CLO, explicitly cite the specific uploaded FA/SA assessment instrument(s) "
+        "(and relevant context_snippet if present); if missing_evidence is listed, add a brief non-blocking note that no file is uploaded yet.\n"
         "- For every CLO with attained == false and scored_students > 0, populate action_taken_by_clo[co_id] with a "
         "concrete, course-specific Action Taken intervention (1-2 sentences referencing the CLO outcome, actual vs. "
         "target attainment, failed/total count, and weakest summative component). For attained or unscored CLOs, set "
@@ -600,6 +826,7 @@ def generate_clo_narratives(
     force_regenerate: bool = False,
     use_ai: bool = False,
     gemini_api_key: str = "",
+    assessment_uploads: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Computes CLO metrics and generates/updates `remarks_by_clo`, `actions_needed_by_clo`,
@@ -618,7 +845,9 @@ def generate_clo_narratives(
     manual_general = bool(existing_rep.get("manual_general_remarks", False))
 
     score_sig = compute_score_signature(bp)
-    clo_metrics, sa_rows, overall_weighted = compute_clo_metrics(bp)
+    clo_metrics, sa_rows, overall_weighted = compute_clo_metrics(
+        doc_or_bp, assessment_uploads=assessment_uploads
+    )
     det_remarks, det_actions, det_action_taken, det_general = _build_deterministic_narratives(clo_metrics)
     metrics_by_id = {m["co_id"]: m for m in clo_metrics}
 

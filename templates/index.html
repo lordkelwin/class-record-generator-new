@@ -3063,28 +3063,32 @@
             <span class="step-num">4</span>
             <span class="step-lbl">Class Record</span>
           </button>
-          <button type="button" class="ribbon-step-btn" id="stepBtnTabAttendance" onclick="switchSyllabusStep('tab-attendance')">
+          <button type="button" class="ribbon-step-btn" id="stepBtnTabAssessmentUploads" onclick="switchSyllabusStep('tab-assessment-uploads')">
             <span class="step-num">5</span>
+            <span class="step-lbl">Assessment Uploads</span>
+          </button>
+          <button type="button" class="ribbon-step-btn" id="stepBtnTabAttendance" onclick="switchSyllabusStep('tab-attendance')">
+            <span class="step-num">6</span>
             <span class="step-lbl">Attendance</span>
           </button>
           <button type="button" class="ribbon-step-btn" id="stepBtnTabReceiptAck" onclick="switchSyllabusStep('tab-receipt-ack')">
-            <span class="step-num">6</span>
+            <span class="step-num">7</span>
             <span class="step-lbl">Receipt of Scores &amp; Paper</span>
           </button>
           <button type="button" class="ribbon-step-btn" id="stepBtnTabTos" onclick="switchSyllabusStep('tab-tos')">
-            <span class="step-num">7</span>
+            <span class="step-num">8</span>
             <span class="step-lbl">Table of Specifications</span>
           </button>
           <button type="button" class="ribbon-step-btn" id="stepBtnTabCloreport" onclick="switchSyllabusStep('tab-cloreport')">
-            <span class="step-num">8</span>
+            <span class="step-num">9</span>
             <span class="step-lbl">CLO Report</span>
           </button>
           <button type="button" class="ribbon-step-btn" id="stepBtnTabCdioIga" onclick="switchSyllabusStep('tab-cdio-iga-report')">
-            <span class="step-num">9</span>
+            <span class="step-num">10</span>
             <span class="step-lbl">CDIO &amp; IGA Report</span>
           </button>
           <button type="button" class="ribbon-step-btn" id="stepBtnTabCqi" onclick="switchSyllabusStep('tab-cqi')">
-            <span class="step-num">10</span>
+            <span class="step-num">11</span>
             <span class="step-lbl">CQI Plan</span>
           </button>
         </div>
@@ -4837,9 +4841,30 @@
     </div>
   </div>
 
-  <!-- TAB 5 (SUB-RIBBON): COURSE ATTENDANCE & QR CHECK-IN -->
+  <!-- TAB 5 (SUB-RIBBON): ASSESSMENT UPLOADS (FA/SA EVIDENCE) -->
+  <div id="tab-assessment-uploads" class="tab-panel">
+    <!-- ASSESSMENT UPLOADS LOCK BARRIER (Step 5) -->
+    <div id="classRecordLockBannerAssessmentUploads" class="lock-barrier-banner" style="display:none; background:#fff7ed; border:2px solid #f97316; border-radius:8px; padding:18px 22px; margin-bottom:18px; text-align:center;">
+      <div style="font-size:2rem; margin-bottom:6px;">🔒</div>
+      <h3 style="margin:0 0 6px; color:#9a3412; font-size:1.15rem;">Assessment Uploads Locked</h3>
+      <p style="margin:0 auto 12px; max-width:650px; font-size:0.85rem; color:#7c2d12;">
+        Before uploading formative and summative assessment instruments, rubrics, or evidence files, <strong>the course syllabus must be finalized and approved first</strong> through the official sequential chain (Review Committee &rarr; Program Head &rarr; College QA Head countersign &rarr; Dean).
+      </p>
+      <div style="display:flex; justify-content:center; gap:10px;">
+        <button class="btn btn-primary btn-sm" onclick="switchSyllabusStep('tab-syllabus')">View Syllabus &amp; Approval Stepper &rarr;</button>
+        <button class="btn btn-outline-primary btn-sm" onclick="openEvaluationToolModal()">Open Syllabus Evaluation Tool</button>
+      </div>
+    </div>
+
+    <!-- WRAPPER FOR STEP 5 CONTENT (LOCKED UNTIL SYLLABUS IS APPROVED) -->
+    <div id="assessmentUploadsTabContent">
+      <div id="assessmentUploadsMount"></div>
+    </div>
+  </div>
+
+  <!-- TAB 6 (SUB-RIBBON): COURSE ATTENDANCE & QR CHECK-IN -->
   <div id="tab-attendance" class="tab-panel">
-    <!-- ATTENDANCE LOCK BARRIER (Step 5) -->
+    <!-- ATTENDANCE LOCK BARRIER (Step 6) -->
     <div id="classRecordLockBannerAttendance" class="lock-barrier-banner" style="display:none; background:#fff7ed; border:2px solid #f97316; border-radius:8px; padding:18px 22px; margin-bottom:18px; text-align:center;">
       <div style="font-size:2rem; margin-bottom:6px;">🔒</div>
       <h3 style="margin:0 0 6px; color:#9a3412; font-size:1.15rem;">Course Attendance &amp; QR Check-In Locked</h3>
@@ -4852,7 +4877,7 @@
       </div>
     </div>
 
-    <!-- WRAPPER FOR STEP 5 CONTENT (LOCKED UNTIL SYLLABUS IS APPROVED) -->
+    <!-- WRAPPER FOR STEP 6 CONTENT (LOCKED UNTIL SYLLABUS IS APPROVED) -->
     <div id="attendanceTabContent">
       <div id="attendanceConsoleMount"></div>
     </div>
@@ -5244,7 +5269,7 @@
     </div>
   </div>
 
-  <!-- TAB: CDIO & IGA ASSESSMENT REPORT (Step 8) -->
+  <!-- TAB: CDIO & IGA ASSESSMENT REPORT (Step 10) -->
   <div id="tab-cdio-iga-report" class="tab-panel">
     <div id="classRecordLockBannerCdioIga" class="lock-barrier-banner" style="display:none; background:#fff7ed; border:2px solid #f97316; border-radius:8px; padding:18px 22px; margin-bottom:18px; text-align:center;">
       <div style="font-size:2rem; margin-bottom:6px;">🔒</div>
@@ -5260,14 +5285,14 @@
 
     <div id="cdioIgaReportTabContent">
       <div class="card" style="padding:28px; text-align:center; color:#64748b;">
-        Select a course and open Step 9 to compute CDIO &amp; IGA attainment metrics.
+        Select a course and open Step 10 to compute CDIO &amp; IGA attainment metrics.
       </div>
     </div>
   </div>
 
-  <!-- TAB 6: CQI PLAN & SYLLABUS INSPECTOR -->
+  <!-- TAB 11: CQI PLAN & SYLLABUS INSPECTOR -->
   <div id="tab-cqi" class="tab-panel">
-    <!-- CQI PLAN LOCK BARRIER (Tab 6) -->
+    <!-- CQI PLAN LOCK BARRIER (Step 11) -->
     <div id="classRecordLockBannerCqi" class="lock-barrier-banner" style="display:none; background:#fff7ed; border:2px solid #f97316; border-radius:8px; padding:18px 22px; margin-bottom:18px; text-align:center;">
       <div style="font-size:2rem; margin-bottom:6px;">🔒</div>
       <h3 style="margin:0 0 6px; color:#9a3412; font-size:1.15rem;">CQI Action Plan Locked</h3>
@@ -5280,17 +5305,17 @@
       </div>
     </div>
 
-    <!-- WRAPPER FOR TAB 6 CONTENT (LOCKED UNTIL SYLLABUS IS APPROVED) -->
+    <!-- WRAPPER FOR STEP 11 CONTENT (LOCKED UNTIL SYLLABUS IS APPROVED) -->
     <div id="cqiTabContent">
       <div class="card" style="background:linear-gradient(135deg, #0f766e 0%, #1e3a8a 100%); color:#ffffff; border-radius:12px;">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
           <div>
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-              <h2 style="margin:0; color:#ffffff; font-size:1.15rem;">🔄 Step 10: Continuous Quality Improvement (CQI) Plan &amp; Program Head Submission</h2>
+              <h2 style="margin:0; color:#ffffff; font-size:1.15rem;">🔄 Step 11: Continuous Quality Improvement (CQI) Plan &amp; Program Head Submission</h2>
               <span id="cqiSubmissionStatusBadge" class="badge" style="background:rgba(255,255,255,0.22); color:#ffffff; font-weight:700; padding:3px 10px; border-radius:12px;">Draft</span>
             </div>
             <div id="cqiRevisitScheduleNote" style="font-size:0.79rem; color:#d1fae5; margin-top:4px;">
-              Consolidate Step 4 Class Record, Step 8 CLO Attainment, and Student Exit Survey feedback into a trackable CQI Plan.
+              Consolidate Step 4 Class Record, Step 9 CLO Attainment, and Student Exit Survey feedback into a trackable CQI Plan.
             </div>
           </div>
           <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
@@ -7595,10 +7620,15 @@
     const crFreezeBadge = document.getElementById("crGradeFreezeBadge");
     if (crFreezeBadge) crFreezeBadge.style.display = "none";
 
-    // Step 5 Attendance
+    // Step 5 Assessment Uploads
+    if (window.AssessmentUploadsManager && typeof window.AssessmentUploadsManager.reset === "function") {
+      window.AssessmentUploadsManager.reset();
+    }
+
+    // Step 6 Attendance
     window.AttendanceManager?.reset?.();
 
-    // Step 6 Receipt of Scores & Paper
+    // Step 7 Receipt of Scores & Paper
     clearHtml("receiptAckThead", "");
     clearHtml("receiptAckTbody", "");
     setTxt("receiptAckTotalStudents", "0");
@@ -7607,7 +7637,7 @@
     setTxt("receiptAckCompletionRate", "0%");
     setVal("receiptAckSearchInput", "");
 
-    // Step 6 TOS
+    // Step 8 TOS
     clearHtml("tosTableBody", "");
     clearHtml("tosTableFoot", "");
     clearHtml("tosStepperContainer", "");
@@ -7615,7 +7645,7 @@
     setVal("tosExamPeriodInput", "");
     setTxt("tosStageBadge", "Drafting");
 
-    // Step 7 CLO Report
+    // Step 9 CLO Report
     clearHtml("capPlanHead", "");
     clearHtml("capPlanBody", "");
     clearHtml("cloEvalHead", "");
@@ -7625,12 +7655,12 @@
       window.CloReportManager.reset();
     }
 
-    // Step 8 CDIO & IGA Report
+    // Step 10 CDIO & IGA Report
     if (window.CdioIgaReport && typeof window.CdioIgaReport.reset === "function") {
       window.CdioIgaReport.reset();
     }
 
-    // Step 9 CQI Plan
+    // Step 11 CQI Plan
     clearHtml("cqiThreeSourceBody", '<tr><td colspan="6" style="text-align:center; color:#64748b; padding:12px;">Click "Auto-Generate / Synthesize CQI Plan" to correlate live data.</td></tr>');
     ["cqi_strengths", "cqi_improvements", "cqi_gap_analysis", "cqi_root_causes", "cqi_actions", "cqi_target_kpis"].forEach(id => setVal(id, ""));
     clearHtml("cqiIndicatorsBody", "");
@@ -7662,6 +7692,9 @@
     }
     if (isActive("tab-tos") && isApproved && typeof loadCourseTos === "function") {
       loadCourseTos(courseId, activeTosTerm || "midterm");
+    }
+    if (isActive("tab-assessment-uploads") && isApproved && window.AssessmentUploadsManager && typeof window.AssessmentUploadsManager.load === "function") {
+      window.AssessmentUploadsManager.load(courseId);
     }
     if (isActive("tab-attendance") && isApproved) {
       window.AttendanceManager?.loadForCourse?.(courseId);
@@ -9017,14 +9050,15 @@
             'tab-assessments': 'Step 2: Course Assessments Setup',
             'tab-gantt': 'Step 3: Course Delivery Gantt Chart',
             'tab-gradebook': 'Step 4: Class Record & Gradebook',
-            'tab-attendance': 'Step 5: Attendance',
-            'tab-receipt-ack': 'Step 6: Receipt of Scores & Paper',
-            'tab-tos': 'Step 7: Table of Specifications (TOS)',
-            'tab-cloreport': 'Step 8: CLO Report',
-            'tab-cdio-iga-report': 'Step 9: CDIO & IGA Assessment Report',
-            'tab-cqi': 'Step 10: Continuous Quality Improvement (CQI) Plan'
+            'tab-assessment-uploads': 'Step 5: Assessment Uploads',
+            'tab-attendance': 'Step 6: Attendance',
+            'tab-receipt-ack': 'Step 7: Receipt of Scores & Paper',
+            'tab-tos': 'Step 8: Table of Specifications (TOS)',
+            'tab-cloreport': 'Step 9: CLO Report',
+            'tab-cdio-iga-report': 'Step 10: CDIO & IGA Assessment Report',
+            'tab-cqi': 'Step 11: Continuous Quality Improvement (CQI) Plan'
           };
-          const name = stepNames[targetTabId] || 'Steps 2 through 10';
+          const name = stepNames[targetTabId] || 'Steps 2 through 11';
           const msg = `🔒 Locked: ${name} is locked. The course syllabus (Step 1) must receive final approval from the Dean first.`;
           if (typeof showToast === "function") {
             showToast(msg, "warning");
@@ -9101,15 +9135,16 @@
         'tab-assessments': 'Step 2: Course Assessments Setup',
         'tab-gantt': 'Step 3: Course Delivery Gantt Chart',
         'tab-gradebook': 'Step 4: Class Record & Gradebook',
-        'tab-attendance': 'Step 5: Attendance',
-        'tab-receipt-ack': 'Step 6: Receipt of Scores & Paper',
-        'tab-tos': 'Step 7: Table of Specifications (TOS)',
-        'tab-cloreport': 'Step 8: CLO Report',
-        'tab-cdio-iga-report': 'Step 9: CDIO & IGA Assessment Report',
-        'tab-cqi': 'Step 10: Continuous Quality Improvement (CQI) Plan'
+        'tab-assessment-uploads': 'Step 5: Assessment Uploads',
+        'tab-attendance': 'Step 6: Attendance',
+        'tab-receipt-ack': 'Step 7: Receipt of Scores & Paper',
+        'tab-tos': 'Step 8: Table of Specifications (TOS)',
+        'tab-cloreport': 'Step 9: CLO Report',
+        'tab-cdio-iga-report': 'Step 10: CDIO & IGA Assessment Report',
+        'tab-cqi': 'Step 11: Continuous Quality Improvement (CQI) Plan'
       };
       const name = stepNames[stepTabId] || 'This step';
-      const msg = `🔒 Locked: ${name} is inaccessible. The course syllabus (Step 1) must receive final approval from the Dean before proceeding to Steps 2 through 10.`;
+      const msg = `🔒 Locked: ${name} is inaccessible. The course syllabus (Step 1) must receive final approval from the Dean before proceeding to Steps 2 through 11.`;
       if (typeof showToast === "function") {
         showToast(msg, "warning");
       } else {
@@ -9131,6 +9166,7 @@
       'tab-assessments': 'stepBtnTabAssessments',
       'tab-gantt': 'stepBtnTabGantt',
       'tab-gradebook': 'stepBtnTabGradebook',
+      'tab-assessment-uploads': 'stepBtnTabAssessmentUploads',
       'tab-attendance': 'stepBtnTabAttendance',
       'tab-receipt-ack': 'stepBtnTabReceiptAck',
       'tab-tos': 'stepBtnTabTos',
@@ -9217,8 +9253,23 @@
           </button>
         `;
       }
-    } else if (stepTabId === 'tab-attendance') {
+    } else if (stepTabId === 'tab-assessment-uploads') {
       ctxTitle.textContent = 'Step 5 Actions';
+      const isSyllabusApproved = isSyllabusWorkflowApproved(currentWorkflow);
+      if (!isSyllabusApproved) {
+        ctxActions.innerHTML = `<span style="font-size:0.75rem; color:#92400e; font-weight:700;">🔒 Locked: Syllabus must be approved by Dean in Step 1</span>`;
+      } else {
+        ctxActions.innerHTML = `
+          <button type="button" class="btn btn-sm btn-primary" onclick="window.AssessmentUploadsManager && window.AssessmentUploadsManager.refresh()" title="Refresh declared slots and uploaded evidence">
+            🔄 Refresh Uploads
+          </button>
+          <button type="button" class="btn btn-sm btn-light" onclick="switchSyllabusStep('tab-assessments')" title="Manage FA/SA assessment items in Step 2">
+            📝 Edit Assessments (Step 2)
+          </button>
+        `;
+      }
+    } else if (stepTabId === 'tab-attendance') {
+      ctxTitle.textContent = 'Step 6 Actions';
       const isSyllabusApproved = isSyllabusWorkflowApproved(currentWorkflow);
       if (!isSyllabusApproved) {
         ctxActions.innerHTML = `<span style="font-size:0.75rem; color:#92400e; font-weight:700;">🔒 Locked: Syllabus must be approved by Dean in Step 1</span>`;
@@ -9236,7 +9287,7 @@
         `;
       }
     } else if (stepTabId === 'tab-receipt-ack') {
-      ctxTitle.textContent = 'Step 6 Actions';
+      ctxTitle.textContent = 'Step 7 Actions';
       const isSyllabusApproved = isSyllabusWorkflowApproved(currentWorkflow);
       if (!isSyllabusApproved) {
         ctxActions.innerHTML = `<span style="font-size:0.75rem; color:#92400e; font-weight:700;">🔒 Locked: Syllabus not finalized</span>`;
@@ -9251,7 +9302,7 @@
         `;
       }
     } else if (stepTabId === 'tab-tos') {
-      ctxTitle.textContent = 'Step 7 Actions';
+      ctxTitle.textContent = 'Step 8 Actions';
       const isSyllabusApproved = isSyllabusWorkflowApproved(currentWorkflow);
       if (!isSyllabusApproved) {
         ctxActions.innerHTML = `<span style="font-size:0.75rem; color:#92400e; font-weight:700;">🔒 Locked: Syllabus must be approved by Dean in Step 1</span>`;
@@ -9278,7 +9329,7 @@
         `;
       }
     } else if (stepTabId === 'tab-cloreport') {
-      ctxTitle.textContent = 'Step 8 Actions';
+      ctxTitle.textContent = 'Step 9 Actions';
       const isSyllabusApproved = isSyllabusWorkflowApproved(currentWorkflow);
       if (!isSyllabusApproved) {
         ctxActions.innerHTML = `<span style="font-size:0.75rem; color:#92400e; font-weight:700;">🔒 Locked: Syllabus must be approved by Dean in Step 1</span>`;
@@ -9296,7 +9347,7 @@
         `;
       }
     } else if (stepTabId === 'tab-cdio-iga-report') {
-      ctxTitle.textContent = 'Step 9 Actions';
+      ctxTitle.textContent = 'Step 10 Actions';
       const isSyllabusApproved = isSyllabusWorkflowApproved(currentWorkflow);
       if (!isSyllabusApproved) {
         ctxActions.innerHTML = `<span style="font-size:0.75rem; color:#92400e; font-weight:700;">🔒 Locked: Syllabus must be approved by Dean in Step 1</span>`;
@@ -9311,13 +9362,13 @@
           <button type="button" class="btn btn-sm btn-light" onclick="window.CdioIgaReport && window.CdioIgaReport.exportReport('csv')" title="Export CDIO &amp; IGA Report (.csv)">
             📄 Export CSV (.csv)
           </button>
-          <button type="button" class="btn btn-sm btn-warning" style="font-weight:700; color:#0f172a;" onclick="window.CdioIgaReport && window.CdioIgaReport.feedGapsToCqi()" title="Open Step 10 CQI Plan &amp; Synthesize">
+          <button type="button" class="btn btn-sm btn-warning" style="font-weight:700; color:#0f172a;" onclick="window.CdioIgaReport && window.CdioIgaReport.feedGapsToCqi()" title="Open Step 11 CQI Plan &amp; Synthesize">
             ➡️ Feed Gaps to CQI Plan
           </button>
         `;
       }
     } else if (stepTabId === 'tab-cqi') {
-      ctxTitle.textContent = 'Step 10 Actions';
+      ctxTitle.textContent = 'Step 11 Actions';
       const isSyllabusApproved = isSyllabusWorkflowApproved(currentWorkflow);
       if (!isSyllabusApproved) {
         ctxActions.innerHTML = `<span style="font-size:0.75rem; color:#92400e; font-weight:700;">🔒 Locked: Syllabus must be approved by Dean in Step 1</span>`;
@@ -9366,6 +9417,11 @@
     } else if (tabId === "tab-gantt") {
       stopReceiptAckPolling();
       if (typeof loadCourseGanttChart === 'function') loadCourseGanttChart();
+    } else if (tabId === "tab-assessment-uploads") {
+      stopReceiptAckPolling();
+      if (isSyllabusWorkflowApproved(currentWorkflow) && window.AssessmentUploadsManager && typeof window.AssessmentUploadsManager.load === "function") {
+        window.AssessmentUploadsManager.load(currentCourseId);
+      }
     } else if (tabId === "tab-attendance") {
       stopReceiptAckPolling();
       if (isSyllabusWorkflowApproved(currentWorkflow)) {
@@ -9437,7 +9493,7 @@
       if (typeof initCurriculumFlowchart === 'function') initCurriculumFlowchart();
     } else if (tabId === "tab-approvals") {
       switchRibbon("ribbon-approvals", "tab-approvals");
-    } else if (["tab-syllabus", "tab-assessments", "tab-gantt", "tab-gradebook", "tab-attendance", "tab-receipt-ack", "tab-tos", "tab-cloreport", "tab-cdio-iga-report", "tab-cqi"].includes(tabId)) {
+    } else if (["tab-syllabus", "tab-assessments", "tab-gantt", "tab-gradebook", "tab-assessment-uploads", "tab-attendance", "tab-receipt-ack", "tab-tos", "tab-cloreport", "tab-cdio-iga-report", "tab-cqi"].includes(tabId)) {
       if (!hasSubjects) {
         if (typeof showToast === "function") showToast("Syllabus Creator & Class Record is locked. Please create at least one subject in the subject list first.", "warning");
         else alert("Syllabus Creator & Class Record is locked. Please create at least one subject in the subject list first.");
@@ -9446,7 +9502,7 @@
       if (tabId !== "tab-syllabus") {
         const isSyllabusApproved = isSyllabusWorkflowApproved(currentWorkflow);
         if (!isSyllabusApproved) {
-          const msg = "🔒 Locked: This step is locked. The course syllabus (Step 1) must receive final approval from the Dean before accessing Steps 2 through 10.";
+          const msg = "🔒 Locked: This step is locked. The course syllabus (Step 1) must receive final approval from the Dean before accessing Steps 2 through 11.";
           if (typeof showToast === "function") showToast(msg, "warning");
           else alert(msg);
           switchRibbon("ribbon-syllabus", "tab-syllabus");
@@ -13481,6 +13537,9 @@
         <strong>No assessment categories created yet.</strong><br/>
         Use the buttons above (e.g. <em>+ Midterm FA</em>, <em>+ Midterm SA</em>, <em>+ Finals FA</em>, <em>+ Finals SA</em>) to define your assessment tasks.
       </div>`;
+      if (window.AssessmentUploadsManager && typeof window.AssessmentUploadsManager.onBlueprintAssessmentsChanged === "function") {
+        window.AssessmentUploadsManager.onBlueprintAssessmentsChanged();
+      }
       return;
     }
     container.innerHTML = blueprint.categories.map((cat, cIdx) => {
@@ -13535,8 +13594,8 @@
 
         return `
         <tr>
-          <td style="width:90px;"><input type="text" value="${escapeHtml(it.item_id)}" ${disAttr} style="font-weight:700; ${disStyle}" onchange="blueprint.categories[${cIdx}].items[${iIdx}].item_id=this.value.trim(); renderLiveGradebookAndReports();" /></td>
-          <td><input type="text" value="${escapeHtml(it.name)}" ${disAttr} style="${disStyle}" onchange="blueprint.categories[${cIdx}].items[${iIdx}].name=this.value;" /></td>
+          <td style="width:90px;"><input type="text" value="${escapeHtml(it.item_id)}" ${disAttr} style="font-weight:700; ${disStyle}" onchange="blueprint.categories[${cIdx}].items[${iIdx}].item_id=this.value.trim(); renderLiveGradebookAndReports(); if(window.AssessmentUploadsManager && typeof window.AssessmentUploadsManager.onBlueprintAssessmentsChanged==='function'){window.AssessmentUploadsManager.onBlueprintAssessmentsChanged();}" /></td>
+          <td><input type="text" value="${escapeHtml(it.name)}" ${disAttr} style="${disStyle}" onchange="blueprint.categories[${cIdx}].items[${iIdx}].name=this.value; if(window.AssessmentUploadsManager && typeof window.AssessmentUploadsManager.onBlueprintAssessmentsChanged==='function'){window.AssessmentUploadsManager.onBlueprintAssessmentsChanged();}" /></td>
           <td style="width:225px;">
             <div class="clo-multi-wrap">
               ${cloChipsHtml}
@@ -13584,9 +13643,9 @@
               <option value="SA" ${!isFa ? "selected" : ""}>SA</option>
             </select>
             <input type="text" style="width:70px; padding:5px; font-weight:700; ${disStyle}" ${disAttr} value="${escapeHtml(cat.assessment_code)}"
-              onchange="blueprint.categories[${cIdx}].assessment_code=this.value.trim(); renderLiveGradebookAndReports();" />
+              onchange="blueprint.categories[${cIdx}].assessment_code=this.value.trim(); renderLiveGradebookAndReports(); if(window.AssessmentUploadsManager && typeof window.AssessmentUploadsManager.onBlueprintAssessmentsChanged==='function'){window.AssessmentUploadsManager.onBlueprintAssessmentsChanged();}" />
             <input type="text" style="width:235px; padding:5px; font-weight:600; ${disStyle}" ${disAttr} value="${escapeHtml(cat.name)}"
-              onchange="blueprint.categories[${cIdx}].name=this.value; renderLiveGradebookAndReports();" />
+              onchange="blueprint.categories[${cIdx}].name=this.value; renderLiveGradebookAndReports(); if(window.AssessmentUploadsManager && typeof window.AssessmentUploadsManager.onBlueprintAssessmentsChanged==='function'){window.AssessmentUploadsManager.onBlueprintAssessmentsChanged();}" />
             <label style="font-size:0.8rem; font-weight:700; ${(cat.is_major_assessment || cat.term === 'Major Assessment') ? 'color:#6b21a8;' : ''}">${(cat.is_major_assessment || cat.term === 'Major Assessment') ? 'Major Grade Weight (%):' : 'SA Term Weight (%):'}</label>
             <input type="number" style="width:70px; padding:5px; ${disStyle}" ${disAttr} value="${cat.weight_pct}" min="0" max="100"
               onchange="blueprint.categories[${cIdx}].weight_pct=parseFloat(this.value)||0; updateWeightSummaryBadge(); renderLiveGradebookAndReports();" />
@@ -13615,6 +13674,9 @@
     applyGridAccessibilityAttributes(container);
     updateWeightSummaryBadge();
     checkClassRecordLock();
+    if (window.AssessmentUploadsManager && typeof window.AssessmentUploadsManager.onBlueprintAssessmentsChanged === "function") {
+      window.AssessmentUploadsManager.onBlueprintAssessmentsChanged();
+    }
   }
 
   function addAssessmentCategory(termName, aType, isMajor) {
@@ -13652,6 +13714,12 @@
 
   function removeAssessmentCategory(cIdx) {
     if (blueprint.categories.length <= 1) return;
+    const cat = blueprint.categories[cIdx];
+    if (window.AssessmentUploadsManager && typeof window.AssessmentUploadsManager.hasUploadsForCategory === "function" && window.AssessmentUploadsManager.hasUploadsForCategory(cat)) {
+      if (!confirm(`⚠️ "${cat?.name || cat?.assessment_code || "This assessment category"}" has uploaded file(s) attached in Step 5 Assessment Uploads.\n\nRemoving it will preserve those files under "Unlinked / Archived Assessment Files". Continue?`)) {
+        return;
+      }
+    }
     blueprint.categories.splice(cIdx, 1);
     renderCategories();
     renderLiveGradebookAndReports();
@@ -13676,6 +13744,12 @@
   function removeAssessmentItem(cIdx, iIdx) {
     const cat = blueprint.categories[cIdx];
     if (cat.items.length <= 1) return;
+    const item = cat.items[iIdx];
+    if (window.AssessmentUploadsManager && typeof window.AssessmentUploadsManager.hasUploadsForItem === "function" && window.AssessmentUploadsManager.hasUploadsForItem(cat, item)) {
+      if (!confirm(`⚠️ "${item?.name || item?.item_id || "This assessment item"}" has uploaded file(s) attached in Step 5 Assessment Uploads.\n\nRemoving it will preserve those files under "Unlinked / Archived Assessment Files". Continue?`)) {
+        return;
+      }
+    }
     cat.items.splice(iIdx, 1);
     renderCategories();
     renderLiveGradebookAndReports();
@@ -17829,6 +17903,7 @@
     const b2 = document.getElementById("classRecordLockBannerAssessments");
     const bGantt = document.getElementById("classRecordLockBannerGantt");
     const b3 = document.getElementById("classRecordLockBannerGradebook");
+    const bAssessmentUploads = document.getElementById("classRecordLockBannerAssessmentUploads");
     const bAttendance = document.getElementById("classRecordLockBannerAttendance");
     const b4 = document.getElementById("classRecordLockBannerReceiptAck");
     const bTos = document.getElementById("classRecordLockBannerTos");
@@ -17839,6 +17914,7 @@
     const setupContent = document.getElementById("setupTabContent");
     const ganttContent = document.getElementById("ganttTabContent");
     const gradebookContent = document.getElementById("gradebookTabContent");
+    const assessmentUploadsContent = document.getElementById("assessmentUploadsTabContent");
     const attendanceContent = document.getElementById("attendanceTabContent");
     const tosContent = document.getElementById("tosTabContent");
     const cloReportContent = document.getElementById("cloReportTabContent");
@@ -17847,10 +17923,11 @@
     const receiptAckContent = document.getElementById("receiptAckTabContent");
 
     if (!isSyllabusApproved) {
-      // 1. Strictly lock Steps 2 to 10 when Syllabus is not approved by Dean
+      // 1. Strictly lock Steps 2 to 11 when Syllabus is not approved by Dean
       if (b2) b2.style.display = "block";
       if (bGantt) bGantt.style.display = "block";
       if (b3) b3.style.display = "block";
+      if (bAssessmentUploads) bAssessmentUploads.style.display = "block";
       if (bAttendance) bAttendance.style.display = "block";
       if (b4) b4.style.display = "block";
       if (bTos) bTos.style.display = "block";
@@ -17889,6 +17966,17 @@
         gradebookContent.style.pointerEvents = "none";
         gradebookContent.style.userSelect = "none";
         gradebookContent.querySelectorAll("input, select, textarea, button").forEach(el => {
+          el.disabled = true;
+          el.title = "Locked: Course syllabus must be finalized and approved by the Dean in Step 1.";
+          el.style.cursor = "not-allowed";
+        });
+      }
+
+      if (assessmentUploadsContent) {
+        assessmentUploadsContent.style.opacity = "0.5";
+        assessmentUploadsContent.style.pointerEvents = "none";
+        assessmentUploadsContent.style.userSelect = "none";
+        assessmentUploadsContent.querySelectorAll("input, select, textarea, button").forEach(el => {
           el.disabled = true;
           el.title = "Locked: Course syllabus must be finalized and approved by the Dean in Step 1.";
           el.style.cursor = "not-allowed";
@@ -17961,10 +18049,11 @@
         });
       }
     } else {
-      // 2. Syllabus is Approved by Dean -> Unlock Steps 2 to 10 (subject to class record freeze if isCrLocked)
+      // 2. Syllabus is Approved by Dean -> Unlock Steps 2 to 11 (subject to class record freeze if isCrLocked)
       if (b2) b2.style.display = isCrLocked ? "block" : "none";
       if (bGantt) bGantt.style.display = "none";
       if (b3) b3.style.display = isCrLocked ? "block" : "none";
+      if (bAssessmentUploads) bAssessmentUploads.style.display = "none";
       if (bAttendance) bAttendance.style.display = "none";
       if (b4) b4.style.display = isCrLocked ? "block" : "none";
       if (bTos) bTos.style.display = "none";
@@ -18026,6 +18115,17 @@
         ["btnCrImportScores", "btnCrImportRoster", "scoreImportFileInput", "rosterFileInput"].forEach(id => {
           const ctrl = document.getElementById(id);
           if (ctrl) ctrl.disabled = isCrLocked;
+        });
+      }
+
+      if (assessmentUploadsContent) {
+        assessmentUploadsContent.style.opacity = "1";
+        assessmentUploadsContent.style.pointerEvents = "auto";
+        assessmentUploadsContent.style.userSelect = "auto";
+        assessmentUploadsContent.querySelectorAll("input, select, textarea, button").forEach(el => {
+          el.disabled = false;
+          el.removeAttribute("title");
+          el.style.cursor = "";
         });
       }
 
@@ -18099,10 +18199,11 @@
       }
     }
 
-    // Update ribbon step buttons state for Steps 2 to 10
+    // Update ribbon step buttons state for Steps 2 to 11
     const stepBtnAssessments = document.getElementById("stepBtnTabAssessments");
     const stepBtnGantt = document.getElementById("stepBtnTabGantt");
     const stepBtnGradebook = document.getElementById("stepBtnTabGradebook");
+    const stepBtnAssessmentUploads = document.getElementById("stepBtnTabAssessmentUploads");
     const stepBtnAttendance = document.getElementById("stepBtnTabAttendance");
     const stepBtnReceiptAck = document.getElementById("stepBtnTabReceiptAck");
     const stepBtnTos = document.getElementById("stepBtnTabTos");
@@ -18155,6 +18256,21 @@
         if (lbl) lbl.innerHTML = "Class Record";
       }
     }
+    if (stepBtnAssessmentUploads) {
+      if (!isSyllabusApproved) {
+        stepBtnAssessmentUploads.title = "🔒 Inaccessible: Course syllabus (Step 1) must be finalized and approved by the Dean first.";
+        stepBtnAssessmentUploads.style.opacity = "0.65";
+        stepBtnAssessmentUploads.style.cursor = "not-allowed";
+        const lbl = stepBtnAssessmentUploads.querySelector(".step-lbl");
+        if (lbl) lbl.innerHTML = "Assessment Uploads 🔒";
+      } else {
+        stepBtnAssessmentUploads.title = "Step 5: Assessment Uploads";
+        stepBtnAssessmentUploads.style.opacity = "";
+        stepBtnAssessmentUploads.style.cursor = "";
+        const lbl = stepBtnAssessmentUploads.querySelector(".step-lbl");
+        if (lbl) lbl.innerHTML = "Assessment Uploads";
+      }
+    }
     if (stepBtnAttendance) {
       if (!isSyllabusApproved) {
         stepBtnAttendance.title = "🔒 Inaccessible: Course syllabus (Step 1) must be finalized and approved by the Dean first.";
@@ -18163,7 +18279,7 @@
         const lbl = stepBtnAttendance.querySelector(".step-lbl");
         if (lbl) lbl.innerHTML = "Attendance 🔒";
       } else {
-        stepBtnAttendance.title = "Step 5: Attendance";
+        stepBtnAttendance.title = "Step 6: Attendance";
         stepBtnAttendance.style.opacity = "";
         stepBtnAttendance.style.cursor = "";
         const lbl = stepBtnAttendance.querySelector(".step-lbl");
@@ -18178,7 +18294,7 @@
         const lbl = stepBtnReceiptAck.querySelector(".step-lbl");
         if (lbl) lbl.innerHTML = "Receipt of Scores &amp; Paper 🔒";
       } else {
-        stepBtnReceiptAck.title = "Step 6: Receipt of Scores & Paper";
+        stepBtnReceiptAck.title = "Step 7: Receipt of Scores & Paper";
         stepBtnReceiptAck.style.opacity = "";
         stepBtnReceiptAck.style.cursor = "";
         const lbl = stepBtnReceiptAck.querySelector(".step-lbl");
@@ -18193,7 +18309,7 @@
         const lbl = stepBtnTos.querySelector(".step-lbl");
         if (lbl) lbl.innerHTML = "Table of Specifications 🔒";
       } else {
-        stepBtnTos.title = "Step 7: Table of Specifications (TOS)";
+        stepBtnTos.title = "Step 8: Table of Specifications (TOS)";
         stepBtnTos.style.opacity = "";
         stepBtnTos.style.cursor = "";
         const lbl = stepBtnTos.querySelector(".step-lbl");
@@ -18208,7 +18324,7 @@
         const lbl = stepBtnClo.querySelector(".step-lbl");
         if (lbl) lbl.innerHTML = "CLO Report 🔒";
       } else {
-        stepBtnClo.title = "Step 8: CLO Report";
+        stepBtnClo.title = "Step 9: CLO Report";
         stepBtnClo.style.opacity = "";
         stepBtnClo.style.cursor = "";
         const lbl = stepBtnClo.querySelector(".step-lbl");
@@ -18223,7 +18339,7 @@
         const lbl = stepBtnCdioIga.querySelector(".step-lbl");
         if (lbl) lbl.innerHTML = "CDIO &amp; IGA Report 🔒";
       } else {
-        stepBtnCdioIga.title = "Step 9: CDIO & IGA Assessment Report";
+        stepBtnCdioIga.title = "Step 10: CDIO & IGA Assessment Report";
         stepBtnCdioIga.style.opacity = "";
         stepBtnCdioIga.style.cursor = "";
         const lbl = stepBtnCdioIga.querySelector(".step-lbl");
@@ -18238,7 +18354,7 @@
         const lbl = stepBtnCqi.querySelector(".step-lbl");
         if (lbl) lbl.innerHTML = "CQI Plan 🔒";
       } else {
-        stepBtnCqi.title = "Step 10: Continuous Quality Improvement (CQI) Plan";
+        stepBtnCqi.title = "Step 11: Continuous Quality Improvement (CQI) Plan";
         stepBtnCqi.style.opacity = "";
         stepBtnCqi.style.cursor = "";
         const lbl = stepBtnCqi.querySelector(".step-lbl");
@@ -30742,7 +30858,7 @@ function _applyCqiPlanRecordBanner(rec) {
       badge.style.color = "#ffffff";
     }
     if (noteEl) {
-      noteEl.textContent = "Consolidate Step 4 Class Record, Step 7 CLO Attainment, and Student Exit Survey feedback into a trackable CQI Plan.";
+      noteEl.textContent = "Consolidate Step 4 Class Record, Step 9 CLO Attainment, and Student Exit Survey feedback into a trackable CQI Plan.";
     }
     if (remarksBanner) {
       remarksBanner.style.display = "none";
@@ -32307,6 +32423,7 @@ bindGridKeyboardNavigation(document);
 <script src="/static/clo_report_manager.js"></script>
 <script src="/static/grade_outcomes_charts.js"></script>
 <script src="/static/attendance_manager.js"></script>
+<script src="/static/assessment_uploads_manager.js"></script>
 <script src="/static/cqi_revisit_manager.js"></script>
 <script src="/static/session_monitor.js"></script>
 <script src="{{ url_for('static', filename='cdio_iga_report.js') }}"></script>

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   USeP CoE — Step 7: CLO Report Auto-Sync, Persistence, Narratives & Workflow
+   USeP CoE — Step 9: CLO Report Auto-Sync, Persistence, Narratives & Workflow
    + Requests for Approval: CLO Reports Portal View
    Consumes:
      GET  /api/courses/<course_id>/clo-report(?force_sync=1)
@@ -51,6 +51,7 @@
     syncedOutcomes: [],
     syncedAssessments: [],
     cloMetrics: null,
+    evidenceIndex: null,
     generationSource: "",
     approvedSyllabus: null,
     saveTimer: null,
@@ -488,6 +489,76 @@
     );
   }
 
+  function getEvidenceForClo(coId) {
+    const key = String(coId || "").trim();
+    const metric = getMetricForClo(key);
+    const mEv = metric && metric.evidence && typeof metric.evidence === "object" ? metric.evidence : null;
+    const byClo = state.evidenceIndex && state.evidenceIndex.by_clo ? state.evidenceIndex.by_clo : null;
+    const rawIdx = byClo ? (byClo[key] || byClo[key.toUpperCase()] || null) : null;
+    const idxFiles = Array.isArray(rawIdx)
+      ? rawIdx
+      : (rawIdx && Array.isArray(rawIdx.files) ? rawIdx.files : []);
+    const uploadedFiles = Array.isArray(mEv && mEv.uploaded_files)
+      ? mEv.uploaded_files
+      : idxFiles;
+    const missingAssessments = Array.isArray(mEv && mEv.missing_assessments)
+      ? mEv.missing_assessments
+      : (rawIdx && Array.isArray(rawIdx.missing_items) ? rawIdx.missing_items : []);
+    const statusLabel = (mEv && mEv.status_label) || (uploadedFiles.length > 0 ? "Evidenced" : "No file uploaded yet");
+    return { uploadedFiles, missingAssessments, statusLabel };
+  }
+
+  function buildCloEvidenceChipsHtml(coId) {
+    const cid = state.courseId || globalScope.currentCourseId || "";
+    const { uploadedFiles, missingAssessments } = getEvidenceForClo(coId);
+    if (!uploadedFiles.length) {
+      return `<span class="badge" style="background:var(--usep-surface-subtle, #f1f5f9); color:var(--usep-muted, #64748b); border:1px solid var(--usep-border, #cbd5e1); font-size:0.65rem; font-weight:700; padding:2px 7px; border-radius:999px;">No file uploaded yet</span>`;
+    }
+    const chips = uploadedFiles.map((f) => {
+      const uid = f.upload_id || "";
+      const href = f.download_url || (cid && uid ? `/api/courses/${encodeURIComponent(cid)}/assessment-uploads/${encodeURIComponent(uid)}/file` : "#");
+      const aType = String(f.assessment_type || "").toUpperCase();
+      const codePart = [aType, f.item_id || f.assessment_code].filter(Boolean).join(" ");
+      const fname = String(f.filename || "Attachment");
+      const shortName = fname.length > 22 ? fname.slice(0, 19) + "..." : fname;
+      const label = codePart ? `${codePart}: ${shortName}` : shortName;
+      const isFa = aType === "FA";
+      const bg = isFa ? "var(--usep-info-bg, #eff6ff)" : "var(--usep-success-bg, #dcfce7)";
+      const fg = isFa ? "var(--usep-info-dark, #1e3a8a)" : "var(--usep-success-dark, #166534)";
+      const br = isFa ? "var(--usep-info-border, #bfdbfe)" : "var(--usep-success-border, #bbf7d0)";
+      const tip = [fname, f.uploaded_at_display, f.context_snippet].filter(Boolean).join(" — ");
+      return `<a href="${esc(href)}" target="_blank" rel="noopener" title="${esc(tip)}" style="display:inline-flex; align-items:center; gap:3px; padding:2px 7px; border-radius:999px; font-size:0.65rem; font-weight:700; text-decoration:none; background:${bg}; color:${fg}; border:1px solid ${br};">📎 ${esc(label)}</a>`;
+    });
+    if (missingAssessments.length > 0) {
+      chips.push(`<span title="${esc(missingAssessments.map(m => m.item_id || m.title || m).join(", "))}" style="font-size:0.64rem; color:var(--usep-muted, #64748b); font-weight:600;">+${missingAssessments.length} pending</span>`);
+    }
+    return chips.join("");
+  }
+
+  function enhanceCoToolTableWithEvidence(outcomes) {
+    if (typeof document === "undefined") return;
+    const coToolEl = document.getElementById("coToolBody");
+    if (!coToolEl) return;
+    const rows = coToolEl.querySelectorAll("tr");
+    rows.forEach((tr, idx) => {
+      const tds = tr.querySelectorAll("td");
+      if (tds.length < 2) return;
+      const targetTd = tds[1];
+      targetTd.querySelectorAll("[data-clo-co-tool-evidence]").forEach((el) => el.remove());
+
+      const firstText = (tds[0].textContent || "").trim();
+      const co = (outcomes || []).find((o) => String(o.co_id || "").trim().toUpperCase() === firstText.toUpperCase())
+        || (outcomes || [])[idx];
+      if (!co || !co.co_id) return;
+
+      const wrap = document.createElement("div");
+      wrap.setAttribute("data-clo-co-tool-evidence", co.co_id);
+      wrap.style.cssText = "margin-top:5px; display:flex; flex-wrap:wrap; gap:4px; align-items:center;";
+      wrap.innerHTML = `<span style="font-size:0.66rem; font-weight:700; color:var(--usep-muted, #64748b);">Evidence:</span> ${buildCloEvidenceChipsHtml(co.co_id)}`;
+      targetTd.appendChild(wrap);
+    });
+  }
+
   function enhanceCoToolTableWithActionTaken(outcomes, report, achMap) {
     if (typeof document === "undefined") return;
     const coToolEl = document.getElementById("coToolBody");
@@ -625,6 +696,7 @@
                 <div style="font-weight:800; color:var(--usep-text, #0f172a);">${esc(coId)}</div>
                 <div style="margin-top:4px;">${achBadge}</div>
                 <div>${pillHtml}</div>
+                <div data-clo-evidence="${esc(coId)}" style="margin-top:5px; display:flex; flex-wrap:wrap; gap:4px;">${buildCloEvidenceChipsHtml(coId)}</div>
               </td>
               <td style="vertical-align:top; font-size:0.78rem; color:var(--usep-text-secondary, #475569); min-width:190px;">
                 ${esc(co.description || "—")}
@@ -666,6 +738,7 @@
     }
 
     enhanceCoToolTableWithActionTaken(outcomes, report, achMap);
+    enhanceCoToolTableWithEvidence(outcomes);
     applyLockState();
   }
 
@@ -814,6 +887,7 @@
     if (!cid || !globalScope.blueprint) {
       state.workflow = null;
       state.cloMetrics = null;
+      state.evidenceIndex = null;
       state.generationSource = "";
       renderWorkflowBar();
       renderNarratives();
@@ -866,6 +940,7 @@
       state.syncedOutcomes = Array.isArray(data.synced_outcomes) ? data.synced_outcomes : [];
       state.syncedAssessments = Array.isArray(data.synced_assessments) ? data.synced_assessments : [];
       state.cloMetrics = data.clo_metrics !== undefined ? data.clo_metrics : state.cloMetrics;
+      state.evidenceIndex = data.evidence_index || data.assessment_evidence || state.evidenceIndex || null;
       state.generationSource = data.generation_source
         || (bp.clo_report && bp.clo_report.generation_source)
         || "";
@@ -963,6 +1038,7 @@
       state.syncedOutcomes = Array.isArray(data.synced_outcomes) ? data.synced_outcomes : [];
       state.syncedAssessments = Array.isArray(data.synced_assessments) ? data.synced_assessments : [];
       state.cloMetrics = data.clo_metrics !== undefined ? data.clo_metrics : null;
+      state.evidenceIndex = data.evidence_index || data.assessment_evidence || null;
       state.generationSource = data.generation_source
         || (bp.clo_report && bp.clo_report.generation_source)
         || "";
@@ -1160,6 +1236,7 @@
     state.syncedOutcomes = [];
     state.syncedAssessments = [];
     state.cloMetrics = null;
+    state.evidenceIndex = null;
     state.generationSource = "";
     state.approvedSyllabus = null;
     state.dirty = false;
@@ -1315,7 +1392,7 @@
             ${p.filter === "action" ? "No CLO Reports awaiting your review." : (p.filter === "submissions" ? "No submitted CLO Reports found." : "No CLO Reports match the current filters.")}
           </h3>
           <p style="font-size:0.82rem; margin:0;">
-            Open an approved course's Step 7 CLO Report to edit remarks and submit it for Program Head / Associate Dean review.
+            Open an approved course's Step 9 CLO Report to edit remarks and submit it for Program Head / Associate Dean review.
           </p>
         </div>
       `;

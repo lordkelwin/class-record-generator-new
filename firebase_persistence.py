@@ -12,6 +12,7 @@ Maps every operation from db_persistence.py onto Cloud Firestore collections:
   - curriculum_master  (doc ID: bsee)
 """
 
+import base64
 import copy
 import json
 import logging
@@ -45,6 +46,8 @@ _NOTIFS_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
 _ARCHIVED_CQI_CACHE: Optional[Tuple[float, int, List[Dict[str, Any]]]] = None
 _ATTENDANCE_CACHE: Dict[str, Tuple[float, int, Dict[str, Any]]] = {}
 _ATTENDANCE_LIST_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
+_ASSESSMENT_UPLOADS_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
+_ASSESSMENT_UPLOAD_ITEM_CACHE: Dict[str, Tuple[float, int, Dict[str, Any]]] = {}
 _COURSE_CHUNK_META: Dict[str, int] = {}
 
 
@@ -115,6 +118,29 @@ def invalidate_attendance_cache(
         _ATTENDANCE_LIST_CACHE.pop("__all__", None)
 
 
+def invalidate_assessment_uploads_cache(
+    course_id: Optional[str] = None, upload_id: Optional[str] = None
+) -> None:
+    """Clears cached assessment upload metadata for course_id/upload_id, or all when None."""
+    with _CACHE_LOCK:
+        if course_id is None and upload_id is None:
+            _ASSESSMENT_UPLOADS_CACHE.clear()
+            _ASSESSMENT_UPLOAD_ITEM_CACHE.clear()
+            return
+        if upload_id is not None:
+            uid = str(upload_id or "").strip()
+            if uid:
+                _ASSESSMENT_UPLOAD_ITEM_CACHE.pop(uid, None)
+                _ASSESSMENT_UPLOAD_ITEM_CACHE.pop(_safe_doc_id(uid), None)
+        if course_id is not None:
+            cid = str(course_id or "").strip()
+            if cid:
+                _ASSESSMENT_UPLOADS_CACHE.pop(cid, None)
+        else:
+            _ASSESSMENT_UPLOADS_CACHE.clear()
+        _ASSESSMENT_UPLOADS_CACHE.pop("__all__", None)
+
+
 def invalidate_all_caches() -> None:
     """Clears all Firestore in-memory TTL caches."""
     global _USERS_CACHE, _STUDENTS_CACHE, _ARCHIVED_CQI_CACHE
@@ -126,6 +152,8 @@ def invalidate_all_caches() -> None:
         _NOTIFS_CACHE.clear()
         _ATTENDANCE_CACHE.clear()
         _ATTENDANCE_LIST_CACHE.clear()
+        _ASSESSMENT_UPLOADS_CACHE.clear()
+        _ASSESSMENT_UPLOAD_ITEM_CACHE.clear()
         _COURSE_CHUNK_META.clear()
 
 
@@ -1902,3 +1930,231 @@ def delete_attendance_session_db(session_id: str) -> bool:
     ref.delete()
     invalidate_attendance_cache(session_id=sid, course_id=cid)
     return bool(existed)
+
+
+# ==============================================================================
+# ASSESSMENT UPLOADS METADATA & CHUNKED BLOB FALLBACK PERSISTENCE
+# ==============================================================================
+
+def _normalize_fs_assessment_upload(record: Dict[str, Any]) -> Dict[str, Any]:
+    import db_persistence as _dbp
+    return _dbp._normalize_assessment_upload_record(dict(record or {}))
+
+
+def save_assessment_upload_db(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Inserts or updates an assessment upload metadata document in Firestore."""
+    payload = _normalize_fs_assessment_upload(record)
+    db = _get_db()
+    ref = db.collection("assessment_uploads").document(_safe_doc_id(payload["upload_id"]))
+    ref.set(payload)
+    invalidate_assessment_uploads_cache(
+        course_id=payload["course_id"], upload_id=payload["upload_id"]
+    )
+    return copy.deepcopy(payload)
+
+
+def list_assessment_uploads_db(course_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Lists assessment upload metadata documents from Firestore, newest first."""
+    cid = str(course_id or "").strip() if course_id is not None else ""
+    if course_id is not None and not cid:
+        return []
+    cache_key = cid if cid else "__all__"
+    db = _get_db()
+    db_ident = id(db)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _ASSESSMENT_UPLOADS_CACHE.get(cache_key)
+        if cached is not None:
+            exp, cached_db_id, cached_rows = cached
+            if cached_db_id == db_ident and exp > now:
+                return copy.deepcopy(cached_rows)
+
+    col = db.collection("assessment_uploads")
+    if cid and callable(getattr(col, "where", None)):
+        snaps = col.where("course_id", "==", cid).stream()
+    else:
+        snaps = col.stream()
+    rows: List[Dict[str, Any]] = []
+    for snap in snaps:
+        if not snap.exists:
+            continue
+        data = snap.to_dict() or {}
+        if cid and str(data.get("course_id") or "").strip() != cid:
+            continue
+        uid = str(data.get("upload_id") or snap.id).strip()
+        data["upload_id"] = uid
+        rows.append(data)
+
+    rows.sort(
+        key=lambda r: (str(r.get("uploaded_at") or ""), str(r.get("upload_id") or "")),
+        reverse=True,
+    )
+    with _CACHE_LOCK:
+        _ASSESSMENT_UPLOADS_CACHE[cache_key] = (
+            time.monotonic() + DEFAULT_CACHE_TTL_SECONDS,
+            db_ident,
+            copy.deepcopy(rows),
+        )
+        for r in rows:
+            _ASSESSMENT_UPLOAD_ITEM_CACHE[r["upload_id"]] = (
+                time.monotonic() + DEFAULT_CACHE_TTL_SECONDS,
+                db_ident,
+                copy.deepcopy(r),
+            )
+    return rows
+
+
+def get_assessment_upload_db(upload_id: str) -> Optional[Dict[str, Any]]:
+    """Fetches a single assessment upload metadata document by upload_id from Firestore."""
+    uid = str(upload_id or "").strip()
+    if not uid:
+        return None
+    db = _get_db()
+    db_ident = id(db)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _ASSESSMENT_UPLOAD_ITEM_CACHE.get(uid)
+        if cached is not None:
+            exp, cached_db_id, cached_doc = cached
+            if cached_db_id == db_ident and exp > now:
+                return copy.deepcopy(cached_doc)
+
+    snap = db.collection("assessment_uploads").document(_safe_doc_id(uid)).get()
+    if not snap.exists:
+        return None
+    data = snap.to_dict() or {}
+    data.setdefault("upload_id", uid)
+    with _CACHE_LOCK:
+        _ASSESSMENT_UPLOAD_ITEM_CACHE[uid] = (
+            time.monotonic() + DEFAULT_CACHE_TTL_SECONDS,
+            db_ident,
+            copy.deepcopy(data),
+        )
+    return data
+
+
+def delete_assessment_upload_db(upload_id: str) -> bool:
+    """Deletes an assessment upload metadata document from Firestore."""
+    uid = str(upload_id or "").strip()
+    if not uid:
+        return False
+    db = _get_db()
+    ref = db.collection("assessment_uploads").document(_safe_doc_id(uid))
+    snap = ref.get()
+    existed = snap.exists
+    cid = (snap.to_dict() or {}).get("course_id") if existed else None
+    ref.delete()
+    invalidate_assessment_uploads_cache(course_id=cid, upload_id=uid)
+    return bool(existed)
+
+
+def save_assessment_upload_blob_db(upload_id: str, raw_bytes: bytes) -> Dict[str, Any]:
+    """
+    Stores raw upload bytes in Firestore `assessment_upload_blobs` collection,
+    splitting base64 into <= BLOB_CHUNK_MAX_BYTES (<= 350,000-char) chunk docs.
+    """
+    uid = str(upload_id or "").strip()
+    if not uid:
+        raise ValueError("upload_id is required to save an assessment upload blob.")
+    payload = bytes(raw_bytes or b"")
+    b64_str = base64.b64encode(payload).decode("ascii")
+    chunk_step = min(300_000, max(10_000, int(BLOB_CHUNK_MAX_BYTES)))
+    parts = [b64_str[i:i + chunk_step] for i in range(0, len(b64_str), chunk_step)] or [""]
+    total_chunks = len(parts)
+    safe_uid = _safe_doc_id(uid)
+    now_ts = time_utils.now_iso()
+
+    db = _get_db()
+    col = db.collection("assessment_upload_blobs")
+
+    # Remove any prior stale chunks before writing new ones
+    delete_assessment_upload_blob_db(uid)
+
+    for idx, chunk_str in enumerate(parts):
+        doc_id = f"{safe_uid}__chunk_{idx}"
+        col.document(doc_id).set({
+            "upload_id": uid,
+            "chunk_index": idx,
+            "chunk_count": total_chunks,
+            "total_bytes": len(payload),
+            "data_b64": chunk_str,
+            "updated_at": now_ts,
+        })
+
+    return {"upload_id": uid, "byte_size": len(payload), "chunk_count": total_chunks}
+
+
+def load_assessment_upload_blob_db(upload_id: str) -> Optional[bytes]:
+    """Reassembles chunked base64 upload bytes from Firestore `assessment_upload_blobs`."""
+    uid = str(upload_id or "").strip()
+    if not uid:
+        return None
+    safe_uid = _safe_doc_id(uid)
+    db = _get_db()
+    col = db.collection("assessment_upload_blobs")
+
+    chunk_docs: List[Dict[str, Any]] = []
+    first_snap = col.document(f"{safe_uid}__chunk_0").get()
+    if first_snap.exists:
+        d0 = first_snap.to_dict() or {}
+        chunk_docs.append(d0)
+        try:
+            cnt = int(d0.get("chunk_count") or 1)
+        except (TypeError, ValueError):
+            cnt = 1
+        for idx in range(1, cnt):
+            s = col.document(f"{safe_uid}__chunk_{idx}").get()
+            if s.exists:
+                chunk_docs.append(s.to_dict() or {})
+    elif callable(getattr(col, "where", None)):
+        for s in col.where("upload_id", "==", uid).stream():
+            if s.exists:
+                chunk_docs.append(s.to_dict() or {})
+
+    if not chunk_docs:
+        return None
+
+    chunk_docs.sort(key=lambda d: int(d.get("chunk_index") or 0))
+    b64_merged = "".join(str(d.get("data_b64") or "") for d in chunk_docs)
+    if not b64_merged:
+        return b""
+    return base64.b64decode(b64_merged.encode("ascii"))
+
+
+def delete_assessment_upload_blob_db(upload_id: str) -> bool:
+    """Deletes all chunk documents for upload_id from Firestore `assessment_upload_blobs`."""
+    uid = str(upload_id or "").strip()
+    if not uid:
+        return False
+    safe_uid = _safe_doc_id(uid)
+    db = _get_db()
+    col = db.collection("assessment_upload_blobs")
+    deleted = False
+
+    idx = 0
+    while True:
+        ref = col.document(f"{safe_uid}__chunk_{idx}")
+        snap = ref.get()
+        if not snap.exists:
+            break
+        data = snap.to_dict() or {}
+        ref.delete()
+        deleted = True
+        idx += 1
+        try:
+            total_c = int(data.get("chunk_count") or 0)
+            if total_c and idx >= total_c:
+                break
+        except (TypeError, ValueError):
+            pass
+
+    if callable(getattr(col, "where", None)):
+        try:
+            for snap in list(col.where("upload_id", "==", uid).stream()):
+                if snap.exists:
+                    snap.reference.delete()
+                    deleted = True
+        except Exception as err:
+            logger.debug("Chunked blob query cleanup skipped for %s: %s", uid, err)
+
+    return deleted

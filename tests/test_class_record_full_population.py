@@ -105,10 +105,11 @@ def _find_sheet2_columns(ws):
                         header_r7 = ws.cell(row=rng.min_row, column=rng.min_col).value
                         break
             if isinstance(header_r7, str) and isinstance(v15, str) and v15.strip().upper().startswith("CLO"):
-                if header_r7.strip().upper().startswith("SUMMATIVE ASSESSMENT"):
-                    sa_clo_cols.append(col_idx)
-                elif header_r7.strip().upper() == "CLO FINAL GRADE":
+                hdr_up = header_r7.strip().upper()
+                if hdr_up == "CLO FINAL GRADE":
                     clo_final_cols.append(col_idx)
+                elif hdr_up.endswith("CLO GRADE"):
+                    sa_clo_cols.append(col_idx)
 
     return {
         "afg_col": afg_col,
@@ -496,17 +497,10 @@ class TestDynamicStudentRowScaling(unittest.TestCase):
             self.assertNotIn("2026-1006", txt)
             self.assertNotRegex(txt, r"^Student #\d+$")
 
-        # Row 23: CLASS AVERAGE with =IFERROR(AVERAGE(...),"") across numeric/grade cols
-        self.assertEqual(ws["C23"].value, "CLASS AVERAGE")
+        # Row 23: ---nothing follows--- immediately below last_student_row (no gray bar splitting table)
+        self.assertEqual(ws["C23"].value, "---nothing follows---")
+
         cols = _find_sheet2_columns(ws)
-        target_avg_cols = (
-            cols["item_score_cols"]
-            + cols["cat_grade_cols"]
-            + cols["term_grade_cols"]
-            + [cols["afg_col"], cols["afg_rnd_col"]]
-            + cols["sa_clo_cols"]
-            + cols["clo_final_cols"]
-        )
         self.assertTrue(cols["item_score_cols"])
         self.assertTrue(cols["cat_grade_cols"])
         self.assertTrue(cols["term_grade_cols"])
@@ -515,17 +509,30 @@ class TestDynamicStudentRowScaling(unittest.TestCase):
         self.assertTrue(cols["sa_clo_cols"])
         self.assertTrue(cols["clo_final_cols"])
 
-        for c_idx in target_avg_cols:
-            c_let = get_column_letter(c_idx)
-            f_val = str(ws.cell(row=23, column=c_idx).value or "")
+        # Bottom CLASS AVERAGE summary strip (Cols F:N) with =IFERROR(AVERAGE(...),"")
+        avg_hdr_row = None
+        for r in range(25, ws.max_row + 1):
+            if ws.cell(row=r, column=6).value == "CLASS AVERAGE":
+                avg_hdr_row = r
+                break
+        self.assertIsNotNone(avg_hdr_row, "Expected 'CLASS AVERAGE' summary strip in Col F")
+        self.assertEqual(ws.cell(row=avg_hdr_row + 1, column=6).value, "MG Avg")
+        self.assertEqual(ws.cell(row=avg_hdr_row + 1, column=8).value, "FG Avg")
+        self.assertEqual(ws.cell(row=avg_hdr_row + 1, column=10).value, "AFG Avg")
+        self.assertEqual(ws.cell(row=avg_hdr_row + 1, column=12).value, "AFG Rounded Avg")
+
+        mg_let = get_column_letter(cols["term_grade_cols"][0])
+        fg_let = get_column_letter(cols["term_grade_cols"][1])
+        afg_let = get_column_letter(cols["afg_col"])
+        afg_rnd_let = get_column_letter(cols["afg_rnd_col"])
+        for col_i, expected_let in [(6, mg_let), (8, fg_let), (10, afg_let), (12, afg_rnd_let)]:
+            f_val = str(ws.cell(row=avg_hdr_row + 2, column=col_i).value or "")
             self.assertTrue(
                 f_val.upper().startswith("=IFERROR(AVERAGE("),
-                f"Expected IFERROR(AVERAGE(...)) in {c_let}23, got {f_val!r}",
+                f"Expected IFERROR(AVERAGE(...)) in row {avg_hdr_row + 2} col {col_i}, got {f_val!r}",
             )
-            self.assertIn(f"{c_let}18:{c_let}22", f_val.replace("$", ""))
+            self.assertIn(f"{expected_let}18:{expected_let}22", f_val.replace("$", ""))
 
-        # Row 24: ---nothing follows---
-        self.assertEqual(ws["C24"].value, "---nothing follows---")
         _assert_no_overlapping_merged_cells(self, ws)
 
     def test_02_thirty_one_real_students_scaling_and_zero_overlaps(self):
@@ -540,11 +547,16 @@ class TestDynamicStudentRowScaling(unittest.TestCase):
             self.assertEqual(ws.cell(row=r, column=2).value, st.student_id)
             self.assertEqual(ws.cell(row=r, column=3).value, st.full_name)
 
-        self.assertEqual(ws["C49"].value, "CLASS AVERAGE")
-        self.assertEqual(ws["C50"].value, "---nothing follows---")
+        self.assertEqual(ws["C49"].value, "---nothing follows---")
         cols = _find_sheet2_columns(ws)
         afg_let = get_column_letter(cols["afg_col"])
-        self.assertIn(f"{afg_let}18:{afg_let}48", str(ws.cell(row=49, column=cols["afg_col"]).value or "").replace("$", ""))
+        avg_hdr_row = next(
+            r for r in range(50, ws.max_row + 1) if ws.cell(row=r, column=6).value == "CLASS AVERAGE"
+        )
+        self.assertIn(
+            f"{afg_let}18:{afg_let}48",
+            str(ws.cell(row=avg_hdr_row + 2, column=10).value or "").replace("$", ""),
+        )
         _assert_no_overlapping_merged_cells(self, ws)
 
     def test_03_zero_students_renders_10_clean_template_rows(self):
@@ -563,8 +575,7 @@ class TestDynamicStudentRowScaling(unittest.TestCase):
             self.assertNotIn("Student #1", txt)
             self.assertNotIn("2026-1001", txt)
 
-        self.assertEqual(ws["C28"].value, "CLASS AVERAGE")
-        self.assertEqual(ws["C29"].value, "---nothing follows---")
+        self.assertEqual(ws["C28"].value, "---nothing follows---")
         _assert_no_overlapping_merged_cells(self, ws)
 
 
@@ -643,11 +654,17 @@ class TestMetadataSignatoriesAndCoercion(unittest.TestCase):
         wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
         ws = wb["EE 211_EE 2A"]
 
-        # Row 12 PROGRAM metadata
-        self.assertEqual(ws["A12"].value, "PROGRAM")
-        self.assertEqual(ws["C12"].value, "Bachelor of Science in Electrical Engineering")
+        # Row 12 (A12:C12): clean gray-shaded unmerged empty cells matching sample;
+        # full Program Name is populated on Setup, CLO Side Panel, and Sheet 3
+        self.assertIsNone(ws["A12"].value)
+        self.assertIsNone(ws["B12"].value)
+        self.assertIsNone(ws["C12"].value)
         merged_strs = {str(r) for r in ws.merged_cells.ranges}
-        self.assertIn("A12:B12", merged_strs)
+        self.assertNotIn("A12:B12", merged_strs)
+        self.assertEqual(ws["A13"].alignment.horizontal, "right")
+        self.assertEqual(ws["A14"].alignment.horizontal, "right")
+        self.assertIn("Bachelor of Science in Electrical Engineering", _collect_sheet_text(ws))
+        self.assertIn("Bachelor of Science in Electrical Engineering", _collect_sheet_text(wb["Setup"]))
 
         # Item column dates in rows 15-16 and numeric coercion on row 18
         q1_col = mte_col = fte_col = None
@@ -870,12 +887,40 @@ class TestSpecialStatusesSummariesAndSampleConformance(unittest.TestCase):
         wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
         ws = wb["EE 211_EE 2A"]
 
-        # 3 TwoCellAnchor PNG logos bounded to header rows (to.row <= 5)
+        # Active sheet & freeze_panes matching sample
+        self.assertEqual(wb.sheetnames.index(wb.active.title), 1)
+        self.assertEqual(ws.freeze_panes, "D17")
+
+        # 3 TwoCellAnchor PNG logos bounded to header rows (to.row <= 5) with exact sample dimensions
         self.assertEqual(len(ws._images), 3)
         for img in ws._images:
             self.assertEqual(type(img.anchor).__name__, "TwoCellAnchor")
             self.assertLessEqual(img.anchor.to.row, 5)
             self.assertEqual(getattr(img, "format", "png").lower(), "png")
+        img_sizes = sorted((img.width, img.height) for img in ws._images)
+        self.assertEqual(img_sizes, [(96, 84), (125, 110), (134, 112)])
+
+        # Concise sample-parity headers & multi-CLO merged headers/weights check (wide blueprint)
+        wide_bp = _make_wide_blueprint(students=[_make_student(i) for i in range(1, 4)])
+        wide_wb = openpyxl.load_workbook(
+            io.BytesIO(excel_generator.generate_class_record_workbook(wide_bp)),
+            data_only=False,
+        )
+        wide_ws = wide_wb["EE 211_EE 2A"]
+        wide_merged = {str(r) for r in wide_ws.merged_cells.ranges}
+        mte_col = next(c for c in range(4, wide_ws.max_column + 1) if wide_ws.cell(10, c).value == "MTE")
+        mte_s = get_column_letter(mte_col)
+        mte_e = get_column_letter(mte_col + 1)
+        self.assertIn(f"{mte_s}10:{mte_e}11", wide_merged)
+        self.assertIn(f"{mte_s}12:{mte_e}12", wide_merged)
+        self.assertEqual(wide_ws.cell(12, mte_col).value, 60)
+        self.assertEqual(wide_ws.cell(13, mte_col).value, "CLO1")
+        self.assertEqual(wide_ws.cell(13, mte_col + 1).value, "CLO2")
+        self.assertEqual(wide_ws.cell(14, mte_col).value, 50)
+        self.assertEqual(wide_ws.cell(14, mte_col + 1).value, 50)
+        wide_texts = set(_collect_sheet_text(wide_ws))
+        for expected_hdr in ("GROUP ACTIVITY GRADE", "QUIZ GRADE", "EXAM GRADE", "QUIZ CLO GRADE", "EXAM CLO GRADE"):
+            self.assertIn(expected_hdr, wide_texts)
 
         # Portrait A4, exact margins, gridlines OFF
         self.assertFalse(ws.views.sheetView[0].showGridLines)
@@ -1158,12 +1203,15 @@ class TestApiMetadataHydration(unittest.TestCase):
         wb = openpyxl.load_workbook(io.BytesIO(resp.data), data_only=False)
         ws = wb["CE 311_BSCE 3B"]
 
-        # Verify hydrated metadata on Sheet 2
+        # Verify hydrated metadata across Setup, Sheet 2 Side Panel, and Sheet 3
         self.assertEqual(ws["C9"].value, "TTh 10:00 AM - 11:30 AM")  # TIME
         self.assertEqual(ws["C10"].value, "CE-202")                  # ROOM
-        self.assertEqual(ws["C12"].value, "Bachelor of Science in Civil Engineering")  # Program
+        self.assertIsNone(ws["C12"].value)                           # Row 12 clean gray cell on Sheet 2
+        self.assertIn("Bachelor of Science in Civil Engineering", _collect_sheet_text(wb["Setup"]))
+        self.assertIn("Bachelor of Science in Civil Engineering", "\n".join(_collect_sheet_text(wb["CLO & CQI Report"])))
 
         all_text = "\n".join(_collect_sheet_text(ws))
+        self.assertIn("Bachelor of Science in Civil Engineering", all_text)
         self.assertIn("ENGR. HYDRATED FACULTY", all_text)
         self.assertIn("Assistant Professor IV", all_text)
         self.assertIn("ENGR. HYDRATED PROGRAM HEAD", all_text)

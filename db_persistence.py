@@ -348,6 +348,43 @@ def init_db() -> None:
             )
         """)
 
+        # 14. Assessment Uploads Metadata & Blob Fallback tables
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS assessment_uploads (
+                upload_id TEXT PRIMARY KEY,
+                course_id TEXT NOT NULL,
+                assessment_key TEXT NOT NULL,
+                category_id TEXT,
+                item_id TEXT,
+                assessment_code TEXT,
+                assessment_type TEXT,
+                term TEXT,
+                title TEXT,
+                filename TEXT NOT NULL,
+                content_type TEXT,
+                file_size INTEGER,
+                storage_backend TEXT,
+                storage_path TEXT,
+                aligned_clos_json TEXT,
+                aligned_cdio_json TEXT,
+                aligned_iga_json TEXT,
+                extracted_context TEXT,
+                context_status TEXT,
+                uploaded_by TEXT,
+                uploaded_by_name TEXT,
+                uploaded_at TEXT,
+                uploaded_at_display TEXT
+            )
+        """)
+
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS assessment_upload_blobs (
+                upload_id TEXT PRIMARY KEY,
+                raw_blob BLOB NOT NULL,
+                updated_at TEXT
+            )
+        """)
+
         # Create helpful indexes
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cr_owner ON course_records(owner);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cr_code ON course_records(course_code);")
@@ -363,6 +400,7 @@ def init_db() -> None:
         cur.execute("CREATE INDEX IF NOT EXISTS idx_acc_prog_status ON archived_cqi_cycles(program, overall_revisit_status);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_att_course_id ON attendance_sessions(course_id);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_att_session_token ON attendance_sessions(session_token);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_au_course_id ON assessment_uploads(course_id);")
 
         # Dynamic schema migrations
         try:
@@ -2621,6 +2659,325 @@ def delete_attendance_session_db(session_id: str) -> bool:
     conn = get_db_connection()
     try:
         cur = conn.execute("DELETE FROM attendance_sessions WHERE session_id = ?", (sid,))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+# ==============================================================================
+# ASSESSMENT UPLOADS METADATA & BLOB FALLBACK PERSISTENCE
+# ==============================================================================
+
+def _parse_json_str_list(raw_val: Any) -> List[str]:
+    if isinstance(raw_val, list):
+        return [str(x).strip() for x in raw_val if str(x).strip()]
+    if isinstance(raw_val, str) and raw_val.strip():
+        try:
+            parsed = json.loads(raw_val)
+            if isinstance(parsed, list):
+                return [str(x).strip() for x in parsed if str(x).strip()]
+        except Exception:
+            pass
+    return []
+
+
+def _normalize_assessment_upload_record(data: Dict[str, Any]) -> Dict[str, Any]:
+    now_ts = time_utils.now_iso()
+    uid = str(data.get("upload_id") or f"up_{secrets.token_hex(8)}").strip()
+    cid = str(data.get("course_id") or "").strip()
+    if not cid:
+        raise ValueError("course_id is required to save an assessment upload.")
+    akey = str(data.get("assessment_key") or "").strip()
+    cat_id = str(data.get("category_id") or "").strip()
+    item_id = str(data.get("item_id") or "").strip()
+    if not akey:
+        akey = f"{cat_id}::{item_id}" if (cat_id or item_id) else uid
+
+    aligned_clos = _parse_json_str_list(
+        data.get("aligned_clos") if data.get("aligned_clos") is not None else data.get("aligned_clos_json")
+    )
+    aligned_cdio = _parse_json_str_list(
+        data.get("aligned_cdio") if data.get("aligned_cdio") is not None else data.get("aligned_cdio_json")
+    )
+    aligned_iga = _parse_json_str_list(
+        data.get("aligned_iga") if data.get("aligned_iga") is not None else data.get("aligned_iga_json")
+    )
+
+    try:
+        file_size = int(data.get("file_size") or 0)
+    except (TypeError, ValueError):
+        file_size = 0
+
+    uploaded_at = str(data.get("uploaded_at") or now_ts).strip()
+    uploaded_at_display = str(data.get("uploaded_at_display") or "").strip()
+    if not uploaded_at_display:
+        uploaded_at_display = time_utils.format_pst(uploaded_at)
+
+    return {
+        "upload_id": uid,
+        "course_id": cid,
+        "assessment_key": akey,
+        "category_id": cat_id,
+        "item_id": item_id,
+        "assessment_code": str(data.get("assessment_code") or "").strip(),
+        "assessment_type": str(data.get("assessment_type") or "").strip(),
+        "term": str(data.get("term") or "").strip(),
+        "title": str(data.get("title") or "").strip(),
+        "filename": str(data.get("filename") or "upload.bin").strip() or "upload.bin",
+        "content_type": str(data.get("content_type") or "application/octet-stream").strip(),
+        "file_size": file_size,
+        "storage_backend": str(data.get("storage_backend") or "local_disk").strip(),
+        "storage_path": str(data.get("storage_path") or "").strip(),
+        "aligned_clos": aligned_clos,
+        "aligned_cdio": aligned_cdio,
+        "aligned_iga": aligned_iga,
+        "extracted_context": str(data.get("extracted_context") or ""),
+        "context_status": str(data.get("context_status") or "pending").strip(),
+        "uploaded_by": str(data.get("uploaded_by") or "").strip(),
+        "uploaded_by_name": str(data.get("uploaded_by_name") or "").strip(),
+        "uploaded_at": uploaded_at,
+        "uploaded_at_display": uploaded_at_display,
+    }
+
+
+def _row_to_assessment_upload_dict(r: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "upload_id": r["upload_id"],
+        "course_id": r["course_id"] or "",
+        "assessment_key": r["assessment_key"] or "",
+        "category_id": r["category_id"] or "",
+        "item_id": r["item_id"] or "",
+        "assessment_code": r["assessment_code"] or "",
+        "assessment_type": r["assessment_type"] or "",
+        "term": r["term"] or "",
+        "title": r["title"] or "",
+        "filename": r["filename"] or "",
+        "content_type": r["content_type"] or "application/octet-stream",
+        "file_size": int(r["file_size"] or 0),
+        "storage_backend": r["storage_backend"] or "",
+        "storage_path": r["storage_path"] or "",
+        "aligned_clos": _parse_json_str_list(r["aligned_clos_json"]),
+        "aligned_cdio": _parse_json_str_list(r["aligned_cdio_json"]),
+        "aligned_iga": _parse_json_str_list(r["aligned_iga_json"]),
+        "extracted_context": r["extracted_context"] or "",
+        "context_status": r["context_status"] or "pending",
+        "uploaded_by": r["uploaded_by"] or "",
+        "uploaded_by_name": r["uploaded_by_name"] or "",
+        "uploaded_at": r["uploaded_at"] or "",
+        "uploaded_at_display": r["uploaded_at_display"] or "",
+    }
+
+
+def save_assessment_upload_db(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Inserts or updates an assessment upload metadata record in SQLite (or Firestore)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.save_assessment_upload_db(record)
+
+    norm = _normalize_assessment_upload_record(dict(record or {}))
+    init_db()
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO assessment_uploads (
+                upload_id, course_id, assessment_key, category_id, item_id,
+                assessment_code, assessment_type, term, title, filename,
+                content_type, file_size, storage_backend, storage_path,
+                aligned_clos_json, aligned_cdio_json, aligned_iga_json,
+                extracted_context, context_status, uploaded_by,
+                uploaded_by_name, uploaded_at, uploaded_at_display
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(upload_id) DO UPDATE SET
+                course_id = excluded.course_id,
+                assessment_key = excluded.assessment_key,
+                category_id = excluded.category_id,
+                item_id = excluded.item_id,
+                assessment_code = excluded.assessment_code,
+                assessment_type = excluded.assessment_type,
+                term = excluded.term,
+                title = excluded.title,
+                filename = excluded.filename,
+                content_type = excluded.content_type,
+                file_size = excluded.file_size,
+                storage_backend = excluded.storage_backend,
+                storage_path = excluded.storage_path,
+                aligned_clos_json = excluded.aligned_clos_json,
+                aligned_cdio_json = excluded.aligned_cdio_json,
+                aligned_iga_json = excluded.aligned_iga_json,
+                extracted_context = excluded.extracted_context,
+                context_status = excluded.context_status,
+                uploaded_by = excluded.uploaded_by,
+                uploaded_by_name = excluded.uploaded_by_name,
+                uploaded_at = excluded.uploaded_at,
+                uploaded_at_display = excluded.uploaded_at_display
+            """,
+            (
+                norm["upload_id"],
+                norm["course_id"],
+                norm["assessment_key"],
+                norm["category_id"],
+                norm["item_id"],
+                norm["assessment_code"],
+                norm["assessment_type"],
+                norm["term"],
+                norm["title"],
+                norm["filename"],
+                norm["content_type"],
+                norm["file_size"],
+                norm["storage_backend"],
+                norm["storage_path"],
+                json.dumps(norm["aligned_clos"], ensure_ascii=False),
+                json.dumps(norm["aligned_cdio"], ensure_ascii=False),
+                json.dumps(norm["aligned_iga"], ensure_ascii=False),
+                norm["extracted_context"],
+                norm["context_status"],
+                norm["uploaded_by"],
+                norm["uploaded_by_name"],
+                norm["uploaded_at"],
+                norm["uploaded_at_display"],
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM assessment_uploads WHERE upload_id = ?", (norm["upload_id"],)
+        ).fetchone()
+        return _row_to_assessment_upload_dict(row) if row else norm
+    finally:
+        conn.close()
+
+
+def list_assessment_uploads_db(course_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Lists assessment upload metadata records (optionally filtered by course_id), newest first."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.list_assessment_uploads_db(course_id=course_id)
+
+    init_db()
+    conn = get_db_connection()
+    try:
+        cid = str(course_id or "").strip() if course_id is not None else ""
+        if cid:
+            rows = conn.execute(
+                "SELECT * FROM assessment_uploads WHERE course_id = ? ORDER BY uploaded_at DESC, upload_id DESC",
+                (cid,),
+            ).fetchall()
+        elif course_id is not None:
+            return []
+        else:
+            rows = conn.execute(
+                "SELECT * FROM assessment_uploads ORDER BY uploaded_at DESC, upload_id DESC"
+            ).fetchall()
+        return [_row_to_assessment_upload_dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def get_assessment_upload_db(upload_id: str) -> Optional[Dict[str, Any]]:
+    """Loads a single assessment upload metadata record by upload_id."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.get_assessment_upload_db(upload_id)
+
+    uid = str(upload_id or "").strip()
+    if not uid:
+        return None
+    init_db()
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT * FROM assessment_uploads WHERE upload_id = ?", (uid,)
+        ).fetchone()
+        return _row_to_assessment_upload_dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def delete_assessment_upload_db(upload_id: str) -> bool:
+    """Deletes an assessment upload metadata record by upload_id."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.delete_assessment_upload_db(upload_id)
+
+    uid = str(upload_id or "").strip()
+    if not uid:
+        return False
+    init_db()
+    conn = get_db_connection()
+    try:
+        cur = conn.execute("DELETE FROM assessment_uploads WHERE upload_id = ?", (uid,))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def save_assessment_upload_blob_db(upload_id: str, raw_bytes: bytes) -> Dict[str, Any]:
+    """Saves raw upload bytes into fallback blob storage (SQLite table or Firestore chunked docs)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.save_assessment_upload_blob_db(upload_id, raw_bytes)
+
+    uid = str(upload_id or "").strip()
+    if not uid:
+        raise ValueError("upload_id is required to save an assessment upload blob.")
+    payload = bytes(raw_bytes or b"")
+    now_ts = time_utils.now_iso()
+    init_db()
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO assessment_upload_blobs (upload_id, raw_blob, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(upload_id) DO UPDATE SET
+                raw_blob = excluded.raw_blob,
+                updated_at = excluded.updated_at
+            """,
+            (uid, sqlite3.Binary(payload), now_ts),
+        )
+        conn.commit()
+        return {"upload_id": uid, "byte_size": len(payload), "chunk_count": 1}
+    finally:
+        conn.close()
+
+
+def load_assessment_upload_blob_db(upload_id: str) -> Optional[bytes]:
+    """Loads raw upload bytes from fallback blob storage (SQLite table or Firestore chunked docs)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.load_assessment_upload_blob_db(upload_id)
+
+    uid = str(upload_id or "").strip()
+    if not uid:
+        return None
+    init_db()
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT raw_blob FROM assessment_upload_blobs WHERE upload_id = ?", (uid,)
+        ).fetchone()
+        if not row:
+            return None
+        return bytes(row["raw_blob"])
+    finally:
+        conn.close()
+
+
+def delete_assessment_upload_blob_db(upload_id: str) -> bool:
+    """Deletes raw upload bytes from fallback blob storage."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.delete_assessment_upload_blob_db(upload_id)
+
+    uid = str(upload_id or "").strip()
+    if not uid:
+        return False
+    init_db()
+    conn = get_db_connection()
+    try:
+        cur = conn.execute("DELETE FROM assessment_upload_blobs WHERE upload_id = ?", (uid,))
         conn.commit()
         return cur.rowcount > 0
     finally:
