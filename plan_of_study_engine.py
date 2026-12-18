@@ -1,0 +1,1394 @@
+"""
+Constraint-Aware Plan of Study & Graduation Roadmap Engine.
+
+Generates personalized, semester-by-semester study plans across all engineering
+programs grounded dynamically in `curriculum_flowchart.build_curriculum_graph` and
+`curriculum_flowchart.resolve_course_code` (zero hardcoded unit caps).
+
+Enforces all 5 academic policy constraints:
+  1. 6-Year Maximum Residency Limit (flags overflow + computes bottleneck_chain)
+  2. Off-Semester & Off-Cycle Unit Cap (<= 6.0 units, petition-tagged)
+  3. Year-Level & Academic Standing Determination (Regular vs. Irregular per term)
+  4. Final-Semester Overload Exception (up to 29.0 units ONLY when all remaining
+     courses are eligible in that final graduating term; never in non-final terms)
+  5. Regular Semester Prescribed Unit Cap (sourced dynamically per program & year)
+"""
+
+import copy
+import logging
+import os
+import re
+import statistics
+import urllib.request
+import json
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+import academic_db
+import curriculum_flowchart
+
+logger = logging.getLogger(__name__)
+
+YEAR_NUM_TO_LABEL = {
+    1: "First Year",
+    2: "Second Year",
+    3: "Third Year",
+    4: "Fourth Year",
+}
+
+YEAR_LABEL_TO_NUM = {v: k for k, v in YEAR_NUM_TO_LABEL.items()}
+
+SEMESTER_ORDER = {
+    "1st Semester": 0,
+    "2nd Semester": 1,
+    "Midyear Term": 2,
+}
+
+SEMESTER_CODE_SUFFIX = {
+    "1st Semester": "S1",
+    "2nd Semester": "S2",
+    "Midyear Term": "Mid",
+}
+
+PROGRAM_CODE_ALIASES = {
+    "EE": "BSEE",
+    "BSEE": "BSEE",
+    "CE": "BSCE",
+    "BSCE": "BSCE",
+    "ECE": "BSECE",
+    "BSECE": "BSECE",
+    "ME": "BSME",
+    "BSME": "BSME",
+    "SE": "BSSE",
+    "BSSE": "BSSE",
+    "ABE": "BSABE",
+    "BSABE": "BSABE",
+    "GEOL": "BSGeo",
+    "BSGEOL": "BSGeo",
+    "GEO": "BSGeo",
+    "BSGEO": "BSGeo",
+    "GE": "BSGE",
+    "BSGE": "BSGE",
+    "MINE": "BSMinE",
+    "BSMINE": "BSMinE",
+}
+
+
+def _canonical_program_code(program_code: Optional[str]) -> str:
+    raw = str(program_code or "BSEE").strip()
+    if not raw:
+        return "BSEE"
+    upper = raw.upper()
+    if upper in PROGRAM_CODE_ALIASES:
+        return PROGRAM_CODE_ALIASES[upper]
+    return upper
+
+
+def _normalize_semester_label(sem: Optional[str]) -> str:
+    s = str(sem or "1st Semester").strip().lower()
+    if not s or "1" in s or "first" in s:
+        if "2" not in s and "mid" not in s and "sum" not in s:
+            return "1st Semester"
+    if "mid" in s or "sum" in s or "off" in s or "3" in s:
+        return "Midyear Term"
+    if "2" in s or "second" in s:
+        return "2nd Semester"
+    return "1st Semester"
+
+
+def _year_ordinal(year_num: int) -> str:
+    if year_num == 1:
+        return "1st Year"
+    if year_num == 2:
+        return "2nd Year"
+    if year_num == 3:
+        return "3rd Year"
+    if year_num == 4:
+        return "4th Year"
+    return f"{year_num}th Year"
+
+
+def _term_key(year_num: int, sem_label: str) -> str:
+    return f"Y{year_num}{SEMESTER_CODE_SUFFIX.get(sem_label, 'S1')}"
+
+
+def _term_label(year_num: int, sem_label: str) -> str:
+    return f"Year {year_num} · {sem_label}"
+
+
+def _chrono_rank(year_num: int, sem_label: str) -> Tuple[int, int]:
+    return (int(year_num), SEMESTER_ORDER.get(sem_label, 0))
+
+
+def _load_normalized_graph(program_code: str = "BSEE") -> Dict[str, Any]:
+    """
+    Loads curriculum graph via `curriculum_flowchart.build_curriculum_graph` and
+    normalizes a copy so programs stored without semester metadata in `academic_db`
+    still expose realistic `1st Semester` / `2nd Semester` / `Midyear Term` buckets.
+    """
+    prog = _canonical_program_code(program_code)
+    graph = curriculum_flowchart.build_curriculum_graph(prog)
+    if not graph.get("courses_by_code") and prog != "BSEE":
+        # Try matching against academic_db program list case-insensitively
+        for p in academic_db.get_all_programs():
+            p_code = (p.get("code") or "").strip()
+            if p_code.upper() == prog.upper():
+                graph = curriculum_flowchart.build_curriculum_graph(p_code)
+                break
+
+    if not graph.get("courses_by_code"):
+        raise ValueError(f"Curriculum data not found for program '{program_code}'.")
+
+    # Deep copy mutable collections so cached BSEE flowchart data is never mutated
+    graph_copy = copy.deepcopy(graph)
+    terms = graph_copy.get("terms", []) or []
+    has_second_sem = any(
+        t.get("semester") == "2nd Semester" and int(t.get("course_count") or len(t.get("courses") or [])) > 0
+        for t in terms
+    )
+
+    if not has_second_sem:
+        _partition_semesterless_graph(graph_copy)
+
+    # Ensure every course carries consistent numeric year_num and semester
+    for c in graph_copy["courses_by_code"].values():
+        if not c.get("year_num"):
+            c["year_num"] = YEAR_LABEL_TO_NUM.get(c.get("year_level", "First Year"), 1)
+        if not c.get("semester"):
+            c["semester"] = "1st Semester"
+        if not c.get("term_key"):
+            c["term_key"] = _term_key(int(c["year_num"]), c["semester"])
+        if not c.get("term_label"):
+            c["term_label"] = _term_label(int(c["year_num"]), c["semester"])
+
+    return graph_copy
+
+
+def _partition_semesterless_graph(graph: Dict[str, Any]) -> None:
+    """
+    Partitions courses in a semester-less academic_db graph into 1st Semester,
+    2nd Semester, and Midyear Term within each prescribed year_level while
+    preserving same-year prerequisite/co-requisite topological order and year totals.
+    """
+    courses_by_code = graph["courses_by_code"]
+    prereq_map = graph["prereq_map"]
+    postreq_map = graph["postreq_map"]
+    req_coreq_map = graph["req_coreq_map"]
+    dep_coreq_map = graph["dep_coreq_map"]
+
+    assigned_sem: Dict[str, str] = {}
+
+    for yr in (1, 2, 3, 4):
+        yr_courses = [
+            c for c in courses_by_code.values()
+            if YEAR_LABEL_TO_NUM.get(c.get("year_level", ""), int(c.get("year_num") or 1)) == yr
+        ]
+        if not yr_courses:
+            continue
+        yr_codes = {c["code"] for c in yr_courses}
+        midyear_units = 0.0
+
+        # Step 1: Initial placement from course code numbering convention
+        unassigned: List[Dict[str, Any]] = []
+        for c in sorted(yr_courses, key=lambda x: x["code"]):
+            code = c["code"]
+            m = re.search(r"(\d)(\d)\d", code)
+            sem_digit = m.group(2) if m else ""
+            u = float(c.get("units_numeric") or 0.0)
+            if sem_digit == "3" and midyear_units + u <= 6.0:
+                assigned_sem[code] = "Midyear Term"
+                midyear_units += u
+            elif sem_digit == "2":
+                assigned_sem[code] = "2nd Semester"
+            elif sem_digit == "1":
+                assigned_sem[code] = "1st Semester"
+            else:
+                unassigned.append(c)
+
+        # Assign initially unassigned items to balance 1st vs 2nd sem
+        u_s1 = sum(float(c.get("units_numeric") or 0.0) for c in yr_courses if assigned_sem.get(c["code"]) == "1st Semester")
+        u_s2 = sum(float(c.get("units_numeric") or 0.0) for c in yr_courses if assigned_sem.get(c["code"]) == "2nd Semester")
+        for c in unassigned:
+            if u_s1 <= u_s2:
+                assigned_sem[c["code"]] = "1st Semester"
+                u_s1 += float(c.get("units_numeric") or 0.0)
+            else:
+                assigned_sem[c["code"]] = "2nd Semester"
+                u_s2 += float(c.get("units_numeric") or 0.0)
+
+        # Step 2: Topological pass for same-year prerequisites & required corequisites
+        for _ in range(10):
+            changed = False
+            for c in yr_courses:
+                code = c["code"]
+                for p in prereq_map.get(code, []):
+                    if p not in yr_codes:
+                        continue
+                    p_ord = SEMESTER_ORDER[assigned_sem[p]]
+                    c_ord = SEMESTER_ORDER[assigned_sem[code]]
+                    if c_ord <= p_ord:
+                        if p_ord == 0:
+                            assigned_sem[code] = "2nd Semester"
+                            changed = True
+                        elif p_ord == 1:
+                            u = float(c.get("units_numeric") or 0.0)
+                            if midyear_units + u <= 6.0:
+                                assigned_sem[code] = "Midyear Term"
+                                midyear_units += u
+                                changed = True
+                            elif assigned_sem[p] == "2nd Semester":
+                                # Move p back to 1st sem if p has no same-year prereqs
+                                if not any(pp in yr_codes for pp in prereq_map.get(p, [])):
+                                    assigned_sem[p] = "1st Semester"
+                                    changed = True
+                for rco in req_coreq_map.get(code, []):
+                    if rco not in yr_codes:
+                        continue
+                    if SEMESTER_ORDER[assigned_sem[code]] < SEMESTER_ORDER[assigned_sem[rco]]:
+                        assigned_sem[code] = assigned_sem[rco]
+                        changed = True
+            if not changed:
+                break
+
+        # Step 3: Balance overly skewed 1st vs 2nd sem by shifting unconstrained GE/elective courses
+        def _sem_units(sem_lbl: str) -> float:
+            return sum(float(c.get("units_numeric") or 0.0) for c in yr_courses if assigned_sem[c["code"]] == sem_lbl)
+
+        for _ in range(len(yr_courses)):
+            u1, u2 = _sem_units("1st Semester"), _sem_units("2nd Semester")
+            if u1 - u2 <= 6.0:
+                break
+            movable = [
+                c for c in yr_courses
+                if assigned_sem[c["code"]] == "1st Semester"
+                and not any(po in yr_codes for po in postreq_map.get(c["code"], []))
+                and not any(dc in yr_codes for dc in dep_coreq_map.get(c["code"], []))
+                and not any(pr in yr_codes for pr in prereq_map.get(c["code"], []))
+                and not any(rc in yr_codes for rc in req_coreq_map.get(c["code"], []))
+            ]
+            # Prefer moving GE / Elective courses first so core 111 subjects stay in 1st sem
+            movable.sort(key=lambda x: (0 if re.match(r"^(GE|FREE|EGE|NSTP)", x["code"], re.I) else 1, -float(x.get("units_numeric") or 0.0), x["code"]))
+            if not movable:
+                break
+            pick = movable[0]
+            assigned_sem[pick["code"]] = "2nd Semester"
+
+    # Rebuild terms & update graph indices cleanly
+    new_terms: List[Dict[str, Any]] = []
+    for yr in (1, 2, 3, 4):
+        yr_lbl = YEAR_NUM_TO_LABEL[yr]
+        for sem_lbl in ("1st Semester", "2nd Semester", "Midyear Term"):
+            matching = [
+                c for c in courses_by_code.values()
+                if YEAR_LABEL_TO_NUM.get(c.get("year_level", ""), int(c.get("year_num") or 1)) == yr
+                and assigned_sem.get(c["code"], "1st Semester") == sem_lbl
+            ]
+            matching.sort(key=lambda x: x["code"])
+            if not matching and sem_lbl == "Midyear Term":
+                continue
+            t_key = _term_key(yr, sem_lbl)
+            t_lbl = _term_label(yr, sem_lbl)
+            t_units = round(sum(float(c.get("units_numeric") or 0.0) for c in matching), 1)
+            for c in matching:
+                c["year_num"] = yr
+                c["semester"] = sem_lbl
+                c["term_key"] = t_key
+                c["term_label"] = t_lbl
+            new_terms.append({
+                "key": t_key,
+                "year": yr_lbl,
+                "year_num": yr,
+                "semester": sem_lbl,
+                "label": t_lbl,
+                "course_count": len(matching),
+                "total_units": t_units,
+                "courses": matching,
+            })
+
+    graph["terms"] = new_terms
+    graph["flowchart"]["terms"] = new_terms
+    graph["term_rank_by_key"] = {t["key"]: idx for idx, t in enumerate(new_terms)}
+    graph["course_term_rank"] = {
+        c["code"]: graph["term_rank_by_key"].get(c.get("term_key", ""), 999)
+        for c in courses_by_code.values()
+    }
+
+
+def compute_prescribed_unit_caps(
+    graph: Dict[str, Any],
+    max_years: int = 10,
+) -> Dict[Tuple[int, str], float]:
+    """
+    Computes exact prescribed unit caps per `(year_num, sem_label)` directly from the
+    active curriculum graph.
+
+    For extended residency years (`year_num > 4`), derives the regular semester cap
+    from the matching Year 4 regular semester prescribed units (or the median non-zero
+    regular semester prescribed load when Year 4's matching semester is a reduced
+    capstone/practicum term) — strictly non-overload.
+    """
+    caps: Dict[Tuple[int, str], float] = {}
+    terms = graph.get("terms", []) or []
+
+    for yr in range(1, 5):
+        for sem in ("1st Semester", "2nd Semester", "Midyear Term"):
+            caps[(yr, sem)] = 0.0
+
+    for t in terms:
+        yr = int(t.get("year_num") or YEAR_LABEL_TO_NUM.get(t.get("year", ""), 1))
+        sem = _normalize_semester_label(t.get("semester"))
+        t_units = float(t.get("total_units") or 0.0)
+        if t_units == 0.0 and t.get("courses"):
+            t_units = sum(float(c.get("units_numeric") or 0.0) for c in t["courses"])
+        caps[(yr, sem)] = round(t_units, 1)
+
+    non_zero_regular = [
+        v for (yr, sem), v in caps.items()
+        if yr <= 4 and sem in ("1st Semester", "2nd Semester") and v > 0.0
+    ]
+    median_regular = round(float(statistics.median(non_zero_regular)), 1) if non_zero_regular else 24.0
+    non_zero_midyear = [
+        v for (yr, sem), v in caps.items()
+        if yr <= 4 and sem == "Midyear Term" and v > 0.0
+    ]
+    default_midyear = min(6.0, round(float(statistics.median(non_zero_midyear)), 1)) if non_zero_midyear else 6.0
+
+    for yr in range(5, max(5, max_years + 1)):
+        for sem in ("1st Semester", "2nd Semester"):
+            y4_match = caps.get((4, sem), 0.0)
+            # If Year 4 matching sem is a full load (>= 15u), mirror it; otherwise use curriculum median
+            caps[(yr, sem)] = y4_match if y4_match >= 15.0 else median_regular
+        caps[(yr, "Midyear Term")] = default_midyear
+
+    return caps
+
+
+def evaluate_standing(
+    passed_codes: List[str],
+    failed_codes: List[str],
+    current_year_num: int,
+    current_sem: str,
+    graph: Dict[str, Any],
+    thresholds: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Evaluates student year level, cumulative earned units, graduating indicator,
+    and academic standing (`Regular` vs. `Irregular`) against the active curriculum.
+    """
+    courses_by_code = graph.get("courses_by_code", {}) or {}
+    if thresholds is None:
+        thresholds = ((graph.get("flowchart") or {}).get("stats") or {}).get("year_unit_thresholds", {}) or {}
+
+    failed_set: Set[str] = set()
+    for fc in (failed_codes or []):
+        canon = curriculum_flowchart.resolve_course_code(fc, graph)
+        if canon:
+            failed_set.add(canon)
+
+    passed_set: Set[str] = set()
+    for pc in (passed_codes or []):
+        canon = curriculum_flowchart.resolve_course_code(pc, graph)
+        if canon and canon not in failed_set:
+            passed_set.add(canon)
+
+    earned_units = round(
+        sum(float(courses_by_code[c].get("units_numeric") or 0.0) for c in passed_set if c in courses_by_code),
+        1,
+    )
+
+    y2_min = float(thresholds.get("2nd_year_min_units", 0.0) or 0.0)
+    y3_min = float(thresholds.get("3rd_year_min_units", 0.0) or 0.0)
+    y4_min = float(thresholds.get("4th_year_min_units", 0.0) or 0.0)
+    grad_min = float(thresholds.get("graduating_min_units", y4_min) or y4_min)
+    total_units = float(thresholds.get("total_program_units", 0.0) or 0.0)
+    if total_units <= 0.0:
+        total_units = round(sum(float(c.get("units_numeric") or 0.0) for c in courses_by_code.values()), 1)
+
+    if y4_min > 0 and earned_units >= y4_min:
+        year_level_num = 4
+    elif y3_min > 0 and earned_units >= y3_min:
+        year_level_num = 3
+    elif y2_min > 0 and earned_units >= y2_min:
+        year_level_num = 2
+    else:
+        year_level_num = 1
+
+    is_graduating = bool((grad_min > 0 and earned_units >= grad_min) or (total_units > 0 and earned_units >= total_units))
+    year_level_label = _year_ordinal(year_level_num)
+    year_standing_display = f"{year_level_label} (Graduating Standing)" if is_graduating else f"{year_level_label} Standing"
+
+    sem_norm = _normalize_semester_label(current_sem)
+    curr_rank = _chrono_rank(int(current_year_num), sem_norm)
+
+    prior_missing: List[str] = []
+    for c in sorted(courses_by_code.values(), key=lambda x: (_chrono_rank(int(x.get("year_num") or 1), x.get("semester") or "1st Semester"), x["code"])):
+        c_rank = _chrono_rank(int(c.get("year_num") or 1), c.get("semester") or "1st Semester")
+        if c_rank < curr_rank and c["code"] not in passed_set:
+            prior_missing.append(c["code"])
+
+    if len(failed_set) == 0 and len(prior_missing) == 0:
+        standing = "Regular"
+        standing_reason = "Zero failed courses and all prior prescribed curriculum courses are completed."
+    else:
+        standing = "Irregular"
+        reasons: List[str] = []
+        if failed_set:
+            failed_sorted = sorted(failed_set)
+            reasons.append(f"{len(failed_sorted)} failed/retake subject(s): {', '.join(failed_sorted[:5])}" + ("..." if len(failed_sorted) > 5 else ""))
+        if prior_missing:
+            reasons.append(f"{len(prior_missing)} uncompleted prior prescribed course(s): {', '.join(prior_missing[:5])}" + ("..." if len(prior_missing) > 5 else ""))
+        standing_reason = "; ".join(reasons)
+
+    remaining_units = max(0.0, round(total_units - earned_units, 1))
+    completion_pct = round(min(100.0, (earned_units / total_units) * 100.0), 1) if total_units > 0 else 100.0
+
+    return {
+        "earned_units": earned_units,
+        "remaining_units": remaining_units,
+        "total_program_units": round(total_units, 1),
+        "completion_pct": completion_pct,
+        "year_level_num": year_level_num,
+        "year_level_label": year_level_label,
+        "is_graduating": is_graduating,
+        "graduating_standing": is_graduating,
+        "year_standing_display": year_standing_display,
+        "standing": standing,
+        "standing_reason": standing_reason,
+        "failed_count": len(failed_set),
+        "prior_missing_count": len(prior_missing),
+        "prior_missing_courses": prior_missing,
+    }
+
+
+def _precompute_dag_metrics(graph: Dict[str, Any]) -> Tuple[Dict[str, int], Dict[str, int]]:
+    """
+    Precomputes `(downstream_count, critical_chain_depth)` for every course in the graph.
+    `critical_chain_depth` counts sequential prerequisite steps downstream (0 if terminal).
+    """
+    courses_by_code = graph["courses_by_code"]
+    postreq_map = graph["postreq_map"]
+    dep_coreq_map = graph["dep_coreq_map"]
+
+    memo_depth: Dict[str, int] = {}
+    memo_down: Dict[str, Set[str]] = {}
+
+    def dfs_depth(node: str, visiting: Set[str]) -> int:
+        if node in memo_depth:
+            return memo_depth[node]
+        best = 0
+        for nxt in postreq_map.get(node, []):
+            if nxt not in visiting:
+                best = max(best, 1 + dfs_depth(nxt, visiting | {nxt}))
+        for dco in dep_coreq_map.get(node, []):
+            if dco not in visiting:
+                best = max(best, dfs_depth(dco, visiting | {dco}))
+        memo_depth[node] = best
+        return best
+
+    def dfs_down(node: str, visiting: Set[str]) -> Set[str]:
+        if node in memo_down:
+            return memo_down[node]
+        reach: Set[str] = set()
+        for nxt in postreq_map.get(node, []) + dep_coreq_map.get(node, []):
+            if nxt not in visiting:
+                reach.add(nxt)
+                reach |= dfs_down(nxt, visiting | {nxt})
+        memo_down[node] = reach
+        return reach
+
+    downstream_count: Dict[str, int] = {}
+    critical_chain_depth: Dict[str, int] = {}
+    for code in courses_by_code:
+        downstream_count[code] = len(dfs_down(code, {code}))
+        critical_chain_depth[code] = dfs_depth(code, {code})
+
+    return downstream_count, critical_chain_depth
+
+
+def _collect_required_coreq_closure(
+    root: str,
+    remaining: Set[str],
+    req_coreq_map: Dict[str, List[str]],
+) -> Set[str]:
+    """Collects `root` plus any unpassed `required_corequisites` transitively."""
+    bundle: Set[str] = {root}
+    stack = [root]
+    while stack:
+        curr = stack.pop()
+        for rco in req_coreq_map.get(curr, []):
+            if rco in remaining and rco not in bundle:
+                bundle.add(rco)
+                stack.append(rco)
+    return bundle
+
+
+def _compute_bottleneck_chain(
+    scheduled_terms: List[Dict[str, Any]],
+    unscheduled_codes: Set[str],
+    failed_set: Set[str],
+    initially_passed: Set[str],
+    max_residency_years: int,
+    graph: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """
+    Identifies the longest prerequisite/co-requisite chain responsible for pushing
+    completion past `max_residency_years` (or leaving unscheduled courses).
+    """
+    courses_by_code = graph["courses_by_code"]
+    prereq_map = graph["prereq_map"]
+    req_coreq_map = graph["req_coreq_map"]
+
+    scheduled_term_by_code: Dict[str, str] = {}
+    overflow_codes: Set[str] = set(unscheduled_codes)
+
+    for term in scheduled_terms:
+        t_label = term["label"]
+        is_over = float(term.get("residency_years_after") or 0.0) > float(max_residency_years)
+        for c in term.get("courses", []):
+            scheduled_term_by_code[c["code"]] = t_label
+            if is_over:
+                overflow_codes.add(c["code"])
+
+    if not overflow_codes:
+        return []
+
+    non_passed_pool = {c for c in courses_by_code if c not in initially_passed}
+    memo: Dict[str, List[str]] = {}
+
+    def longest_upstream_in_pool(node: str, visiting: Set[str]) -> List[str]:
+        if node in memo:
+            return memo[node]
+        best_prefix: List[str] = []
+        parents = prereq_map.get(node, []) + [
+            rco for rco in req_coreq_map.get(node, []) if rco not in prereq_map.get(node, [])
+        ]
+        for par in parents:
+            if par in visiting or par not in non_passed_pool:
+                continue
+            cand = longest_upstream_in_pool(par, visiting | {par})
+            # Prefer chains anchored in a failed course, then longest chain length
+            cand_has_fail = any(x in failed_set for x in cand)
+            best_has_fail = any(x in failed_set for x in best_prefix)
+            if (cand_has_fail and not best_has_fail) or (
+                cand_has_fail == best_has_fail and len(cand) > len(best_prefix)
+            ):
+                best_prefix = cand
+        res = best_prefix + [node]
+        memo[node] = res
+        return res
+
+    best_chain: List[str] = []
+    for target in sorted(overflow_codes):
+        cand = longest_upstream_in_pool(target, {target})
+        cand_has_fail = any(x in failed_set for x in cand)
+        best_has_fail = any(x in failed_set for x in best_chain)
+        if (cand_has_fail and not best_has_fail) or (
+            cand_has_fail == best_has_fail and len(cand) > len(best_chain)
+        ):
+            best_chain = cand
+
+    chain_items: List[Dict[str, Any]] = []
+    for code in best_chain:
+        c = courses_by_code.get(code, {})
+        chain_items.append({
+            "code": code,
+            "title": c.get("title", ""),
+            "prescribed_term": c.get("term_label") or f"Year {c.get('year_num', 1)} · {c.get('semester', '1st Semester')}",
+            "scheduled_term": scheduled_term_by_code.get(code, "Unscheduled (>10 Years)"),
+            "is_failed": code in failed_set,
+            "units": round(float(c.get("units_numeric") or 0.0), 1),
+        })
+    return chain_items
+
+
+def _maybe_polish_summary_with_gemini(
+    deterministic_md: str,
+    plan_payload: Dict[str, Any],
+) -> str:
+    """
+    Optionally polishes narrative framing with Gemini if GEMINI_API_KEY is present.
+    Never modifies any schedule, numbers, or rules, and silently falls back on error.
+    """
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return deterministic_md
+
+    try:
+        model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        prompt = (
+            "You are an academic adviser summarizing a verified Plan of Study. "
+            "Write a concise 2-sentence encouraging adviser note based strictly on the facts below, "
+            "without changing any numbers, course codes, or rules.\n\n"
+            f"Program: {plan_payload.get('program_code')}\n"
+            f"Total Years: {plan_payload.get('total_program_years')}\n"
+            f"Within 6-Year Limit: {plan_payload.get('within_residency_limit')}\n"
+            f"Failed Courses: {', '.join(plan_payload.get('failed_courses_canonical', [])) or 'None'}\n"
+        )
+        req_body = json.dumps({
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 140},
+        }).encode("utf-8")
+        req = urllib.request.Request(url, data=req_body, headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=3.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        text = (
+            data.get("candidates", [{}])[0]
+            .get("content", {})
+            .get("parts", [{}])[0]
+            .get("text", "")
+            .strip()
+        )
+        if text:
+            return f"> 💡 **Adviser Note:** {text}\n\n{deterministic_md}"
+    except Exception as exc:
+        logger.debug("Optional Gemini summary polish skipped: %s", exc)
+    return deterministic_md
+
+
+def _build_advice_markdown(plan: Dict[str, Any]) -> str:
+    """Builds a deterministic, student-facing academic advising narrative."""
+    st = plan["starting_standing"]
+    lines: List[str] = []
+    lines.append(f"### 🧭 Constraint-Aware Plan of Study — {plan['program_title']}\n")
+    lines.append(
+        f"**Starting Standing:** {st['year_standing_display']} · **{st['standing']}** "
+        f"(*{st['earned_units']:.1f} / {st['total_program_units']:.1f} units earned*, "
+        f"*{st['remaining_units']:.1f} units remaining*)"
+    )
+    if st["standing"] == "Irregular" and st.get("standing_reason"):
+        lines.append(f"- **Standing Note:** {st['standing_reason']}")
+
+    if plan["failed_courses_canonical"]:
+        lines.append(f"- **Failed / Retake Course(s):** {', '.join(f'**{c}**' for c in plan['failed_courses_canonical'])}")
+
+    if not plan["within_residency_limit"]:
+        lines.append(
+            f"\n> ⚠️ **{plan['residency_warning']}** — Projected completion is **{plan['total_program_years']:.1f} years** "
+            f"(exceeds the **{plan['max_residency_years']}-year** maximum residency limit)."
+        )
+        if plan["bottleneck_chain"]:
+            chain_str = " → ".join(
+                f"{item['code']} ({item['scheduled_term']})" for item in plan["bottleneck_chain"]
+            )
+            lines.append(f"- **Critical Bottleneck Chain:** `{chain_str}`")
+    else:
+        lines.append(
+            f"- **Projected Completion:** **{plan['projected_completion_term']}** "
+            f"(**{plan['total_program_years']:.1f} total residency year(s)** — within {plan['max_residency_years']}-year limit)"
+        )
+
+    lines.append("\n#### 📅 Semester-by-Semester Roadmap")
+    if not plan["terms"]:
+        lines.append("- ✅ All curriculum requirements are already completed!")
+    else:
+        for t in plan["terms"]:
+            badges: List[str] = [f"{t['year_level_label']}", t["standing"]]
+            if t["is_off_semester"]:
+                badges.append(f"Off-Semester <= {plan['off_semester_unit_cap']:.0f}u")
+            if t["overload_applied"]:
+                badges.append(f"⚡ {t['overload_badge']} (+{t['overload_delta_units']:.1f}u)")
+            if t["exceeds_residency_limit"]:
+                badges.append("🔴 >6-Yr Limit")
+            badge_str = " · ".join(badges)
+            c_summary = ", ".join(
+                f"**{c['code']}**" + (" *(Retake)*" if c["is_retake"] else (" *(Petition)*" if c["assumes_petition"] else ""))
+                for c in t["courses"]
+            )
+            lines.append(
+                f"- **{t['label']}** (`{t['total_units']:.1f} / {t['regular_cap_units']:.1f}u` · {badge_str}): {c_summary}"
+            )
+            if t["overload_applied"]:
+                lines.append(f"  - *{t['overload_note']}*")
+
+    lines.append("\n#### 🛡️ Constraint & Policy Verification")
+    for rv in plan["rule_verification"]:
+        icon = "✅" if rv["passed"] else "❌"
+        lines.append(f"- {icon} **{rv['label']}:** {rv['detail']}")
+
+    return "\n".join(lines)
+
+
+def generate_plan_of_study(
+    program_code: str = "BSEE",
+    completed_courses: Optional[List[str]] = None,
+    failed_courses: Optional[List[str]] = None,
+    starting_year: Optional[int] = None,
+    starting_semester: str = "1st Semester",
+    elapsed_years: Optional[float] = None,
+    allow_midyear: bool = True,
+    allow_off_cycle_petition: bool = True,
+    max_residency_years: int = 6,
+    off_semester_unit_cap: float = 6.0,
+    final_semester_overload_ceiling: float = 29.0,
+    include_ai_summary: bool = True,
+) -> Dict[str, Any]:
+    """
+    Solves a constraint-aware, semester-by-semester Plan of Study for the target
+    engineering program, strictly enforcing all 5 academic constraints.
+    """
+    graph = _load_normalized_graph(program_code)
+    canon_prog = graph["program_code"]
+    courses_by_code = graph["courses_by_code"]
+    prereq_map = graph["prereq_map"]
+    req_coreq_map = graph["req_coreq_map"]
+    dep_coreq_map = graph["dep_coreq_map"]
+    course_term_rank = graph["course_term_rank"]
+    thresholds = ((graph.get("flowchart") or {}).get("stats") or {}).get("year_unit_thresholds", {}) or {}
+
+    sem_start = _normalize_semester_label(starting_semester)
+    if starting_year is not None:
+        try:
+            start_yr_int = int(starting_year)
+        except (TypeError, ValueError):
+            raise ValueError(f"Invalid starting_year: {starting_year!r}")
+        if start_yr_int < 1 or start_yr_int > 10:
+            raise ValueError("starting_year must be between 1 and 10.")
+    else:
+        start_yr_int = None
+
+    failed_list: List[str] = []
+    failed_set: Set[str] = set()
+    for fc in (failed_courses or []):
+        canon = curriculum_flowchart.resolve_course_code(str(fc), graph)
+        if canon and canon not in failed_set:
+            failed_set.add(canon)
+            failed_list.append(canon)
+
+    passed_list: List[str] = []
+    passed_set: Set[str] = set()
+    for pc in (completed_courses or []):
+        canon = curriculum_flowchart.resolve_course_code(str(pc), graph)
+        if canon and canon not in failed_set and canon not in passed_set:
+            passed_set.add(canon)
+            passed_list.append(canon)
+
+    initially_passed = set(passed_set)
+    remaining: Set[str] = set(courses_by_code.keys()) - passed_set
+
+    # Infer starting_year cleanly if omitted
+    if start_yr_int is None:
+        if remaining:
+            earliest_yr = min(int(courses_by_code[c].get("year_num") or 1) for c in remaining)
+            start_yr_int = max(1, min(6, earliest_yr))
+        else:
+            start_yr_int = 4
+
+    if elapsed_years is None:
+        sem_offset = 0.0 if sem_start == "1st Semester" else (0.5 if sem_start == "2nd Semester" else 1.0)
+        elapsed_f = float(start_yr_int - 1) + sem_offset
+    else:
+        elapsed_f = max(0.0, float(elapsed_years))
+
+    max_sim_years = 10
+    prescribed_caps = compute_prescribed_unit_caps(graph, max_years=max_sim_years)
+    downstream_count, critical_chain_depth = _precompute_dag_metrics(graph)
+    starting_standing = evaluate_standing(
+        passed_codes=passed_list,
+        failed_codes=failed_list,
+        current_year_num=start_yr_int,
+        current_sem=sem_start,
+        graph=graph,
+        thresholds=thresholds,
+    )
+
+    has_any_prescribed_midyear = any(
+        c.get("semester") == "Midyear Term" for c in courses_by_code.values()
+    )
+
+    # Build chronological term slots up to max_sim_years (capped cleanly at 10 residency years)
+    term_slots: List[Tuple[int, str]] = []
+    sem_cycle = ("1st Semester", "2nd Semester", "Midyear Term")
+    start_sem_idx = sem_cycle.index(sem_start)
+    for yr in range(start_yr_int, start_yr_int + max_sim_years + 2):
+        s_idx_begin = start_sem_idx if yr == start_yr_int else 0
+        for s_idx in range(s_idx_begin, 3):
+            sem_lbl = sem_cycle[s_idx]
+            if sem_lbl == "Midyear Term" and not allow_midyear:
+                continue
+            term_slots.append((yr, sem_lbl))
+
+    scheduled_terms: List[Dict[str, Any]] = []
+    curr_residency = elapsed_f
+    non_final_overload_violation = False
+    off_sem_cap_violation = False
+    regular_cap_violation = False
+    final_overload_ceiling_violation = False
+
+    active_failed: Set[str] = set(failed_set)
+
+    for yr_num, sem_lbl in term_slots:
+        if not remaining:
+            break
+        # Stop simulation once cumulative residency exceeds 10 years
+        projected_residency = curr_residency + (0.0 if sem_lbl == "Midyear Term" else 0.5)
+        if projected_residency > 10.001 and scheduled_terms:
+            break
+
+        res_before = round(curr_residency, 1)
+        res_after = round(projected_residency, 1)
+        is_off_sem = (sem_lbl == "Midyear Term")
+
+        standing_now = evaluate_standing(
+            passed_codes=sorted(passed_set),
+            failed_codes=sorted(active_failed),
+            current_year_num=yr_num,
+            current_sem=sem_lbl,
+            graph=graph,
+            thresholds=thresholds,
+        )
+        standing_yr = int(standing_now["year_level_num"])
+        earned_before = standing_now["earned_units"]
+
+        if is_off_sem:
+            regular_cap = round(float(off_semester_unit_cap), 1)
+        else:
+            regular_cap = round(float(prescribed_caps.get((standing_yr, sem_lbl), 0.0)), 1)
+            if regular_cap <= 0.0:
+                # Fallback to matching chronological year or median non-zero cap
+                regular_cap = round(float(prescribed_caps.get((yr_num, sem_lbl), 0.0)), 1)
+            if regular_cap <= 0.0:
+                regular_cap = round(float(prescribed_caps.get((5, sem_lbl), 24.0)), 1)
+
+        # Check prerequisite eligibility for each remaining course
+        def _prereqs_met(code: str) -> bool:
+            return all(p in passed_set for p in prereq_map.get(code, []))
+
+        def _explicit_standing_met(code: str, allow_grad_for_final: bool = False) -> bool:
+            c = courses_by_code[code]
+            explicit_rules = c.get("standing_prerequisites") or []
+            if not explicit_rules:
+                return True
+            if c.get("is_graduating_required"):
+                if allow_grad_for_final:
+                    return True
+                if not standing_now["is_graduating"]:
+                    return False
+            req_u = c.get("standing_min_units")
+            if req_u is not None and earned_before < float(req_u):
+                return False
+            req_y = int(c.get("standing_min_year") or 1)
+            if standing_yr < req_y:
+                return False
+            return True
+
+        def _is_off_cycle_course(code: str) -> bool:
+            c_sem = courses_by_code[code].get("semester") or "1st Semester"
+            return c_sem != sem_lbl
+
+        def _counts_toward_off_cycle_cap(code: str) -> bool:
+            c_sem = courses_by_code[code].get("semester") or "1st Semester"
+            if is_off_sem:
+                return True
+            return c_sem != sem_lbl and c_sem != "Midyear Term"
+
+        def _offering_allowed(code: str) -> bool:
+            c_obj = courses_by_code[code]
+            c_sem = c_obj.get("semester") or "1st Semester"
+            c_yr = int(c_obj.get("year_num") or 1)
+            if is_off_sem and standing_now["standing"] == "Regular":
+                return c_sem == "Midyear Term" and c_yr <= yr_num
+            if c_sem == sem_lbl:
+                return True
+            if not allow_midyear and c_sem == "Midyear Term" and not is_off_sem:
+                # Prescribed midyear courses can be absorbed into regular sem if midyear disabled
+                return True
+            return bool(allow_off_cycle_petition)
+
+        # Check Condition 4: Final-Semester Overload Exception
+        remaining_total_units = round(
+            sum(float(courses_by_code[c].get("units_numeric") or 0.0) for c in remaining), 1
+        )
+        all_remaining_prereqs_ok = all(_prereqs_met(c) for c in remaining)
+        all_remaining_standing_ok = all(_explicit_standing_met(c, allow_grad_for_final=True) for c in remaining)
+        all_remaining_offered = all(_offering_allowed(c) for c in remaining)
+        remaining_off_cycle_units = round(
+            sum(float(courses_by_code[c].get("units_numeric") or 0.0) for c in remaining if _counts_toward_off_cycle_cap(c)),
+            1,
+        )
+
+        is_final_overload = (
+            (not is_off_sem)
+            and all_remaining_prereqs_ok
+            and all_remaining_standing_ok
+            and all_remaining_offered
+            and remaining_total_units > regular_cap
+            and remaining_total_units <= float(final_semester_overload_ceiling)
+            and (remaining_off_cycle_units <= float(off_semester_unit_cap) + 1e-6)
+        )
+
+        selected: List[str] = []
+        overload_applied = False
+        is_final_semester = False
+
+        if is_final_overload:
+            selected = sorted(
+                remaining,
+                key=lambda c: (
+                    0 if c in active_failed else 1,
+                    -critical_chain_depth.get(c, 0),
+                    course_term_rank.get(c, 999),
+                    c,
+                ),
+            )
+            overload_applied = True
+            is_final_semester = True
+        else:
+            # Normal non-overload greedy selection with co-req atomic bundling
+            def _run_selection(enforce_explicit_standing: bool) -> List[str]:
+                chosen: List[str] = []
+                chosen_set: Set[str] = set()
+                used_units = 0.0
+                used_off_cycle_units = 0.0
+
+                candidates = [
+                    c for c in remaining
+                    if _prereqs_met(c)
+                    and _offering_allowed(c)
+                    and (not enforce_explicit_standing or _explicit_standing_met(c, allow_grad_for_final=False))
+                ]
+                # Sort by priority: failed retakes -> due/overdue courses -> on-cycle vs off-cycle -> critical chain depth -> downstream count -> prescribed rank
+                curr_chrono = _chrono_rank(yr_num, sem_lbl)
+
+                def _is_due(code: str) -> bool:
+                    c_obj = courses_by_code[code]
+                    return _chrono_rank(int(c_obj.get("year_num") or 1), c_obj.get("semester") or "1st Semester") <= curr_chrono
+
+                candidates.sort(
+                    key=lambda c: (
+                        0 if c in active_failed else 1,
+                        0 if _is_due(c) else 1,
+                        0 if not _is_off_cycle_course(c) else 1,
+                        -critical_chain_depth.get(c, 0),
+                        -downstream_count.get(c, 0),
+                        course_term_rank.get(c, 999),
+                        c,
+                    )
+                )
+
+                for cand in candidates:
+                    if cand in chosen_set:
+                        continue
+                    bundle = _collect_required_coreq_closure(cand, remaining, req_coreq_map)
+                    # Also opportunistically pair direct lab companion (e.g. EE 211 + EE 211L) if room permits
+                    new_items = bundle - chosen_set
+                    if not all(
+                        _prereqs_met(x)
+                        and _offering_allowed(x)
+                        and (not enforce_explicit_standing or _explicit_standing_met(x, allow_grad_for_final=False))
+                        for x in new_items
+                    ):
+                        continue
+
+                    add_units = sum(float(courses_by_code[x].get("units_numeric") or 0.0) for x in new_items)
+                    add_off_cycle = sum(
+                        float(courses_by_code[x].get("units_numeric") or 0.0)
+                        for x in new_items
+                        if _counts_toward_off_cycle_cap(x)
+                    )
+
+                    if round(used_units + add_units, 4) > regular_cap + 1e-6:
+                        continue
+                    if not is_off_sem and round(used_off_cycle_units + add_off_cycle, 4) > float(off_semester_unit_cap) + 1e-6:
+                        continue
+
+                    # Opportunistically attach dependent lab if it fits
+                    for dco in dep_coreq_map.get(cand, []):
+                        if (
+                            dco in remaining
+                            and dco not in chosen_set
+                            and dco not in new_items
+                            and curriculum_flowchart._is_lab_of(
+                                dco, cand, courses_by_code[dco].get("title", ""), courses_by_code[cand].get("title", "")
+                            )
+                            and _prereqs_met(dco)
+                            and _offering_allowed(dco)
+                            and (not enforce_explicit_standing or _explicit_standing_met(dco, allow_grad_for_final=False))
+                        ):
+                            lab_bundle = _collect_required_coreq_closure(dco, remaining, req_coreq_map) - chosen_set - new_items
+                            if all(x in new_items or x in chosen_set or x == dco for x in lab_bundle):
+                                lab_u = sum(float(courses_by_code[x].get("units_numeric") or 0.0) for x in lab_bundle)
+                                lab_off = sum(
+                                    float(courses_by_code[x].get("units_numeric") or 0.0)
+                                    for x in lab_bundle
+                                    if _counts_toward_off_cycle_cap(x)
+                                )
+                                if (
+                                    round(used_units + add_units + lab_u, 4) <= regular_cap + 1e-6
+                                    and (is_off_sem or round(used_off_cycle_units + add_off_cycle + lab_off, 4) <= float(off_semester_unit_cap) + 1e-6)
+                                ):
+                                    new_items |= lab_bundle
+                                    add_units += lab_u
+                                    add_off_cycle += lab_off
+
+                    for item in sorted(new_items, key=lambda x: (len(req_coreq_map.get(x, [])), x)):
+                        chosen.append(item)
+                        chosen_set.add(item)
+                    used_units = round(used_units + add_units, 1)
+                    used_off_cycle_units = round(used_off_cycle_units + add_off_cycle, 1)
+
+                return chosen
+
+            selected = _run_selection(enforce_explicit_standing=True)
+            # Deadlock guard: if zero courses selected in a regular semester solely due to
+            # explicit standing_min_year/units gates while prereq-ready courses exist, relax standing gate.
+            if not selected and not is_off_sem:
+                selected = _run_selection(enforce_explicit_standing=False)
+
+        # Advance residency counter (even if a regular term had no schedulable on-cycle courses)
+        curr_residency = projected_residency
+
+        if not selected:
+            continue
+
+        selected_set = set(selected)
+        term_units = round(sum(float(courses_by_code[c].get("units_numeric") or 0.0) for c in selected), 1)
+        off_cycle_units = round(
+            sum(float(courses_by_code[c].get("units_numeric") or 0.0) for c in selected if _counts_toward_off_cycle_cap(c)),
+            1,
+        )
+
+        # Mark final semester when this term completes ALL remaining courses
+        if selected_set == remaining:
+            is_final_semester = True
+
+        # Rule checks per term
+        if is_off_sem and term_units > float(off_semester_unit_cap) + 1e-6:
+            off_sem_cap_violation = True
+        if (not is_off_sem) and off_cycle_units > float(off_semester_unit_cap) + 1e-6:
+            off_sem_cap_violation = True
+        if (not is_off_sem) and (not is_final_semester) and term_units > regular_cap + 1e-6:
+            non_final_overload_violation = True
+            regular_cap_violation = True
+        if overload_applied and term_units > float(final_semester_overload_ceiling) + 1e-6:
+            final_overload_ceiling_violation = True
+
+        # Update passed / remaining / active_failed for end-of-term state
+        passed_set |= selected_set
+        remaining -= selected_set
+        active_failed -= selected_set
+
+        standing_after = evaluate_standing(
+            passed_codes=sorted(passed_set),
+            failed_codes=sorted(active_failed),
+            current_year_num=yr_num,
+            current_sem=sem_lbl,
+            graph=graph,
+            thresholds=thresholds,
+        )
+
+        course_rows: List[Dict[str, Any]] = []
+        for c_code in selected:
+            c_obj = courses_by_code[c_code]
+            c_sem = c_obj.get("semester") or "1st Semester"
+            is_off_cyc = c_sem != sem_lbl
+            assumes_pet = is_off_cyc or (is_off_sem and c_sem != "Midyear Term")
+            is_ret = c_code in failed_set
+            course_rows.append({
+                "code": c_code,
+                "title": c_obj.get("title", ""),
+                "units": round(float(c_obj.get("units_numeric") or 0.0), 1),
+                "prescribed_year_num": int(c_obj.get("year_num") or 1),
+                "prescribed_semester": c_sem,
+                "prescribed_term": c_obj.get("term_label") or _term_label(int(c_obj.get("year_num") or 1), c_sem),
+                "prescribed_term_key": c_obj.get("term_key") or _term_key(int(c_obj.get("year_num") or 1), c_sem),
+                "is_retake": is_ret,
+                "is_failed": is_ret,
+                "is_coreq_bundled": bool(req_coreq_map.get(c_code)),
+                "required_corequisites": list(req_coreq_map.get(c_code, [])),
+                "prerequisites": list(prereq_map.get(c_code, [])),
+                "is_on_cycle": not is_off_cyc,
+                "is_off_cycle": is_off_cyc,
+                "assumes_petition": assumes_pet,
+                "offering_note": "Assumes petition / off-cycle offering availability" if assumes_pet else "",
+                "downstream_count": downstream_count.get(c_code, 0),
+                "critical_chain_depth": critical_chain_depth.get(c_code, 0),
+                "tag": "Retake" if is_ret else ("Off-Cycle / Petition" if assumes_pet else ("Coreq" if req_coreq_map.get(c_code) else "On-Cycle")),
+            })
+
+        scheduled_terms.append({
+            "term_index": len(scheduled_terms) + 1,
+            "key": _term_key(yr_num, sem_lbl),
+            "year_num": yr_num,
+            "year_label": f"Year {yr_num}",
+            "semester": sem_lbl,
+            "label": _term_label(yr_num, sem_lbl),
+            "residency_year": max(1, int((res_after + 0.49) // 1) if res_after > 0 else 1),
+            "residency_years_before": res_before,
+            "residency_years_after": res_after,
+            "exceeds_residency_limit": res_after > float(max_residency_years) + 1e-6,
+            "is_off_semester": is_off_sem,
+            "is_final_semester": is_final_semester,
+            "overload_applied": overload_applied,
+            "overload_badge": "Final Semester Overload Allowed" if overload_applied else "",
+            "overload_delta_units": round(term_units - regular_cap, 1) if overload_applied else 0.0,
+            "regular_cap_units": regular_cap,
+            "effective_cap_units": round(float(final_semester_overload_ceiling), 1) if overload_applied else regular_cap,
+            "overload_ceiling_units": round(float(final_semester_overload_ceiling), 1),
+            "overload_note": (
+                "Final graduating semester overload allowed (subject to Adviser/Program Head & Dean approval)"
+                if overload_applied else ""
+            ),
+            "total_units": term_units,
+            "off_cycle_units": off_cycle_units,
+            "course_count": len(course_rows),
+            "year_level_num": standing_now["year_level_num"],
+            "year_level_label": standing_now["year_level_label"],
+            "is_graduating": standing_now["is_graduating"],
+            "standing": standing_now["standing"],
+            "standing_reason": standing_now["standing_reason"],
+            "earned_units_before": earned_before,
+            "earned_units_after": standing_after["earned_units"],
+            "projected_year_level_num_after": standing_after["year_level_num"],
+            "projected_year_level_label_after": standing_after["year_level_label"],
+            "courses": course_rows,
+        })
+
+    # Residency evaluation
+    if scheduled_terms:
+        total_program_years = round(float(scheduled_terms[-1]["residency_years_after"]), 1)
+        projected_completion_term = scheduled_terms[-1]["label"]
+    else:
+        total_program_years = round(elapsed_f, 1)
+        projected_completion_term = "Already Completed"
+
+    within_residency_limit = (len(remaining) == 0) and (total_program_years <= float(max_residency_years) + 1e-6)
+    residency_warning = ""
+    if not within_residency_limit:
+        if remaining:
+            residency_warning = (
+                f"Exceeds 6-Year Residency Limit ({len(remaining)} course(s) remain unscheduled past {max_residency_years}-year cap)"
+            )
+        else:
+            residency_warning = (
+                f"Exceeds 6-Year Residency Limit (projected {total_program_years:.1f} years vs. {max_residency_years}-year maximum)"
+            )
+
+    bottleneck_chain = (
+        _compute_bottleneck_chain(
+            scheduled_terms=scheduled_terms,
+            unscheduled_codes=remaining,
+            failed_set=failed_set,
+            initially_passed=initially_passed,
+            max_residency_years=max_residency_years,
+            graph=graph,
+        )
+        if not within_residency_limit
+        else []
+    )
+
+    unscheduled_list = [
+        {
+            "code": c,
+            "title": courses_by_code[c].get("title", ""),
+            "units": round(float(courses_by_code[c].get("units_numeric") or 0.0), 1),
+            "reason": "Blocked by residency simulation ceiling or unsatisfied prerequisite chain",
+        }
+        for c in sorted(remaining)
+    ]
+
+    # Rule verification checklist (all 5 conditions)
+    overload_terms = [t["label"] for t in scheduled_terms if t["overload_applied"]]
+    off_sem_terms = [t for t in scheduled_terms if t["is_off_semester"]]
+    rule_verification = [
+        {
+            "id": "residency_6yr",
+            "label": "6-Year Maximum Residency",
+            "passed": within_residency_limit,
+            "detail": (
+                f"Completes in {total_program_years:.1f} years (within {max_residency_years}-year limit)."
+                if within_residency_limit
+                else residency_warning
+            ),
+        },
+        {
+            "id": "off_semester_cap",
+            "label": f"Off-Semester <= {off_semester_unit_cap:.0f} Units",
+            "passed": not off_sem_cap_violation,
+            "detail": (
+                f"All {len(off_sem_terms)} midyear term(s) and off-cycle petitions strictly <= {off_semester_unit_cap:.1f} units."
+                if not off_sem_cap_violation
+                else f"Off-semester or off-cycle load exceeded {off_semester_unit_cap:.1f} units."
+            ),
+        },
+        {
+            "id": "year_standing",
+            "label": "Year-Level & Academic Standing",
+            "passed": True,
+            "detail": f"Starts at {starting_standing['year_standing_display']} ({starting_standing['standing']}); tracks standing per term.",
+        },
+        {
+            "id": "final_sem_overload",
+            "label": "Final-Semester Overload Exception",
+            "passed": (not non_final_overload_violation) and (not final_overload_ceiling_violation),
+            "detail": (
+                f"Applied only in final graduating term ({', '.join(overload_terms)}) within {final_semester_overload_ceiling:.1f}-unit ceiling."
+                if overload_terms and not non_final_overload_violation and not final_overload_ceiling_violation
+                else (
+                    "Zero non-final overload; final-semester overload not needed."
+                    if not non_final_overload_violation and not final_overload_ceiling_violation
+                    else "Overload constraint violated."
+                )
+            ),
+        },
+        {
+            "id": "regular_sem_cap",
+            "label": "Regular Semester Prescribed Unit Cap",
+            "passed": not regular_cap_violation,
+            "detail": (
+                f"All non-final regular terms stay within dynamic {canon_prog} prescribed semester unit caps."
+                if not regular_cap_violation
+                else "A non-final regular semester exceeded its prescribed unit cap."
+            ),
+        },
+    ]
+
+    # Highlight action for flowchart integration
+    downstream_from_failed = (
+        curriculum_flowchart.trace_downstream_chain(failed_list, graph, include_same_term_coreqs=False)["all_codes"]
+        if failed_list
+        else []
+    )
+    first_term_eligible = [c["code"] for c in scheduled_terms[0]["courses"]] if scheduled_terms else []
+    critical_path_codes = [item["code"] for item in bottleneck_chain]
+    if not critical_path_codes and failed_list:
+        critical_path_codes = curriculum_flowchart.trace_downstream_chain(
+            failed_list, graph, include_same_term_coreqs=False
+        ).get("critical_path", [])
+
+    highlight_action = {
+        "failed": list(failed_list),
+        "retake": list(failed_list),
+        "blocked": list(downstream_from_failed),
+        "completed": sorted(initially_passed),
+        "eligible": first_term_eligible,
+        "critical_path": critical_path_codes,
+        "target": list(failed_list),
+        "prereqs": [],
+        "coreqs": [],
+        "postreqs": list(downstream_from_failed),
+        "upstream": [],
+        "downstream": list(downstream_from_failed),
+        "primary_course": failed_list[0] if failed_list else (first_term_eligible[0] if first_term_eligible else None),
+    }
+
+    # JSON-friendly prescribed unit caps map keyed by curriculum term key
+    caps_by_key = {
+        _term_key(yr, sem): prescribed_caps[(yr, sem)]
+        for yr in range(1, 5)
+        for sem in ("1st Semester", "2nd Semester", "Midyear Term")
+        if prescribed_caps.get((yr, sem), 0.0) > 0.0
+    }
+
+    result: Dict[str, Any] = {
+        "success": True,
+        "program_code": canon_prog,
+        "program_title": graph.get("program_title", canon_prog),
+        "starting_year": start_yr_int,
+        "starting_semester": sem_start,
+        "elapsed_years": round(elapsed_f, 1),
+        "allow_midyear": bool(allow_midyear),
+        "allow_off_cycle_petition": bool(allow_off_cycle_petition),
+        "max_residency_years": int(max_residency_years),
+        "off_semester_unit_cap": float(off_semester_unit_cap),
+        "final_semester_overload_ceiling": float(final_semester_overload_ceiling),
+        "prescribed_unit_caps": caps_by_key,
+        "extended_regular_caps": {
+            "1st Semester": prescribed_caps.get((5, "1st Semester"), 24.0),
+            "2nd Semester": prescribed_caps.get((5, "2nd Semester"), 24.0),
+            "Midyear Term": prescribed_caps.get((5, "Midyear Term"), 6.0),
+        },
+        "year_unit_thresholds": thresholds,
+        "starting_standing": starting_standing,
+        "completed_courses_canonical": sorted(initially_passed),
+        "failed_courses_canonical": failed_list,
+        "total_completed_units": starting_standing["earned_units"],
+        "total_remaining_units": starting_standing["remaining_units"],
+        "total_program_units": starting_standing["total_program_units"],
+        "terms": scheduled_terms,
+        "total_program_years": total_program_years,
+        "projected_completion_term": projected_completion_term,
+        "within_residency_limit": within_residency_limit,
+        "residency_warning": residency_warning,
+        "bottleneck_chain": bottleneck_chain,
+        "unscheduled_courses": unscheduled_list,
+        "rule_verification": rule_verification,
+        "highlight_action": highlight_action,
+    }
+
+    det_md = _build_advice_markdown(result)
+    result["advice_markdown"] = (
+        _maybe_polish_summary_with_gemini(det_md, result) if include_ai_summary else det_md
+    )
+    return result
+
+
+def get_plan_of_study_options(program_code: str = "BSEE") -> Dict[str, Any]:
+    """
+    Returns normalized curriculum terms, courses, unit thresholds, and prescribed unit
+    caps for the interactive Plan of Study UI and API options endpoint.
+    """
+    graph = _load_normalized_graph(program_code)
+    canon_prog = graph["program_code"]
+    prescribed_caps = compute_prescribed_unit_caps(graph)
+    thresholds = ((graph.get("flowchart") or {}).get("stats") or {}).get("year_unit_thresholds", {}) or {}
+
+    terms_out: List[Dict[str, Any]] = []
+    courses_out: List[Dict[str, Any]] = []
+    caps_by_key: Dict[str, float] = {}
+
+    for t in graph.get("terms", []) or []:
+        t_key = t["key"]
+        yr_num = int(t.get("year_num") or 1)
+        sem_lbl = _normalize_semester_label(t.get("semester"))
+        cap_val = round(float(prescribed_caps.get((yr_num, sem_lbl), t.get("total_units") or 0.0)), 1)
+        caps_by_key[t_key] = cap_val
+        t_courses = []
+        for c in t.get("courses", []) or []:
+            row = {
+                "code": c["code"],
+                "title": c.get("title", ""),
+                "units": round(float(c.get("units_numeric") or 0.0), 1),
+                "year_level": c.get("year_level", ""),
+                "year_num": yr_num,
+                "semester": sem_lbl,
+                "term_key": t_key,
+                "term_label": t.get("label", ""),
+                "prerequisites": list(graph["prereq_map"].get(c["code"], [])),
+                "required_corequisites": list(graph["req_coreq_map"].get(c["code"], [])),
+            }
+            t_courses.append(row)
+            courses_out.append(row)
+        terms_out.append({
+            "key": t_key,
+            "year": t.get("year", YEAR_NUM_TO_LABEL.get(yr_num, "")),
+            "year_num": yr_num,
+            "semester": sem_lbl,
+            "label": t.get("label", _term_label(yr_num, sem_lbl)),
+            "course_count": len(t_courses),
+            "total_units": round(sum(x["units"] for x in t_courses), 1),
+            "prescribed_cap": cap_val,
+            "courses": t_courses,
+        })
+
+    programs_list = [{"code": p.get("code"), "name": p.get("name")} for p in academic_db.get_all_programs()]
+
+    return {
+        "success": True,
+        "program_code": canon_prog,
+        "program_title": graph.get("program_title", canon_prog),
+        "available_programs": programs_list,
+        "terms": terms_out,
+        "courses": courses_out,
+        "year_unit_thresholds": thresholds,
+        "prescribed_unit_caps": caps_by_key,
+        "extended_regular_caps": {
+            "1st Semester": prescribed_caps.get((5, "1st Semester"), 24.0),
+            "2nd Semester": prescribed_caps.get((5, "2nd Semester"), 24.0),
+            "Midyear Term": prescribed_caps.get((5, "Midyear Term"), 6.0),
+        },
+        "defaults": {
+            "max_residency_years": 6,
+            "off_semester_unit_cap": 6.0,
+            "final_semester_overload_ceiling": 29.0,
+        },
+    }

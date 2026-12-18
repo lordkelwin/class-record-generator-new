@@ -3291,9 +3291,12 @@
       <div class="ribbon-divider"></div>
       <div class="ribbon-group">
         <span class="ribbon-group-title">Academic Advising</span>
-        <div class="ribbon-group-content">
+        <div class="ribbon-group-content" style="gap:6px;">
           <button type="button" class="btn btn-primary btn-sm" id="btnRibbonToggleAi" onclick="toggleCurriculumAiDrawer()" title="Open Interactive Curriculum Guide AI Agent" style="background:linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%); border:none; font-weight:700; display:flex; align-items:center; gap:6px; box-shadow:0 2px 6px rgba(79, 70, 229, 0.35);">
             <span>🤖</span> Curriculum Guide AI
+          </button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnRibbonPlanOfStudy" onclick="window.PlanOfStudyManager && window.PlanOfStudyManager.open()" title="Open Constraint-Aware Plan of Study Builder" style="background:linear-gradient(135deg, #059669 0%, #0d9488 100%); border:none; font-weight:700; display:flex; align-items:center; gap:6px; box-shadow:0 2px 6px rgba(5, 150, 105, 0.3);">
+            <span>🧭</span> Plan of Study
           </button>
         </div>
       </div>
@@ -5523,6 +5526,9 @@
           <button type="button" class="btn btn-outline-secondary btn-sm" onclick="zoomFlowchart(0.1)" title="Zoom In" style="font-weight:700; font-size:0.75rem; padding:3px 8px;">
             ➕
           </button>
+          <button type="button" id="btnFlowchartToolbarPlanOfStudy" class="btn btn-primary btn-sm" onclick="window.PlanOfStudyManager && window.PlanOfStudyManager.open()" title="Open Plan of Study Builder" style="background:linear-gradient(135deg, #059669 0%, #0d9488 100%); border:none; font-weight:700; font-size:0.75rem; margin-left:6px;">
+            🧭 Plan of Study
+          </button>
         </div>
       </div>
 
@@ -5590,6 +5596,12 @@
         </div>
       </div>
 
+      <!-- Drawer Mode Switcher Tabs -->
+      <div class="fc-ai-mode-tabs">
+        <button type="button" id="fcDrawerTabChat" class="fc-ai-mode-tab active" onclick="window.PlanOfStudyManager && window.PlanOfStudyManager.setMode('chat')">💬 AI Chat</button>
+        <button type="button" id="fcDrawerTabPos" class="fc-ai-mode-tab" onclick="window.PlanOfStudyManager && window.PlanOfStudyManager.setMode('pos')">🧭 Plan of Study</button>
+      </div>
+
       <!-- Quick Action Starters -->
       <div class="fc-ai-quick-prompts">
         <span style="font-size:0.68rem; font-weight:700; color:#64748b; margin-right:4px;">Quick Ask:</span>
@@ -5603,6 +5615,9 @@
       <div class="fc-ai-drawer-body" id="curriculumAiMessages">
         <!-- Rendered chat bubbles -->
       </div>
+
+      <!-- Constraint-Aware Plan of Study Mount -->
+      <div id="curriculumPosMount" style="display:none;"></div>
 
       <!-- Input Area -->
       <div class="fc-ai-drawer-footer">
@@ -18688,6 +18703,46 @@
     },
   };
 
+  window.__crInspectHostBridge = {
+    getState: () => ({
+      currentCourseId,
+      currentClassRecordWorkflow,
+      currentUser: (typeof currentUser !== "undefined" ? currentUser : window.CURRENT_USER),
+      approvalsState,
+    }),
+    applyCrWorkflowUpdate: (courseId, nextCrWf, decision) => {
+      if (typeof invalidateCourseCache === "function") invalidateCourseCache(courseId);
+      if (courseId && nextCrWf && courseId === currentCourseId) {
+        currentClassRecordWorkflow = nextCrWf;
+        if (currentCourse) currentCourse.class_record_workflow = nextCrWf;
+        if (window.activeCourseDoc) window.activeCourseDoc.class_record_workflow = nextCrWf;
+      }
+      if (approvalsState && courseId) {
+        approvalsState.pendingCrActionForMe = (approvalsState.pendingCrActionForMe || []).filter(
+          item => item && item.id !== courseId
+        );
+        const updateList = (arr) => {
+          if (!Array.isArray(arr)) return;
+          arr.forEach(item => {
+            if (item && item.id === courseId && nextCrWf) {
+              item.class_record_workflow = nextCrWf;
+              item.user_can_sign_cr = Boolean(nextCrWf.can_sign);
+            }
+          });
+        };
+        updateList(approvalsState.mySubmittedClassRecords);
+        updateList(approvalsState.institutionalClassRecords);
+      }
+      if (courseId === currentCourseId) {
+        if (typeof renderClassRecordWorkflowBar === "function") renderClassRecordWorkflowBar();
+        if (typeof checkClassRecordLock === "function") checkClassRecordLock({ skipAckReload: true });
+        if (typeof renderLiveGradebookAndReports === "function") renderLiveGradebookAndReports();
+      }
+      if (typeof renderPortalClassRecordsList === "function") renderPortalClassRecordsList();
+      if (typeof loadApprovalRequests === "function") loadApprovalRequests(true, true).catch(() => {});
+    },
+  };
+
   // Dispatch reminder email for a specific course
   async function sendCourseReminderDirect(courseId) {
     if (!confirm("Send a follow-up reminder email to the assigned reviewer(s) for this syllabus?")) return;
@@ -23012,8 +23067,8 @@
       }
       if (wf.can_sign) {
         btnsHtml += `
-          <button class="btn btn-success btn-sm" style="font-weight:700;" onclick="openSignClassRecordModal('${escapeHtml(currentCourseId)}')">
-            ✍️ Review &amp; Sign / Endorse
+          <button class="btn btn-success btn-sm" style="font-weight:700;" onclick="window.ClassRecordInspectionModal ? window.ClassRecordInspectionModal.open('${escapeHtml(currentCourseId)}') : openSignClassRecordModal('${escapeHtml(currentCourseId)}')">
+            🔍 Review / Approve Class Record
           </button>
         `;
       }
@@ -23307,6 +23362,10 @@
   }
 
   function openSignClassRecordModal(courseId) {
+    if (window.ClassRecordInspectionModal && typeof window.ClassRecordInspectionModal.open === "function") {
+      window.ClassRecordInspectionModal.open(courseId || currentCourseId);
+      return;
+    }
     activeCrSignCourseId = courseId || currentCourseId;
     const modal = document.getElementById("modalSignClassRecord");
     if (!modal) return;
@@ -23660,8 +23719,8 @@
             </div>
             <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
               ${c.user_can_sign_cr ? `
-                <button class="btn btn-sm btn-success" onclick="openSignClassRecordModal('${c.id}')" style="font-weight:700;">
-                  ✍️ Review &amp; Sign / Endorse
+                <button class="btn btn-sm btn-success" onclick="window.ClassRecordInspectionModal ? window.ClassRecordInspectionModal.open('${c.id}') : openSignClassRecordModal('${c.id}')" style="font-weight:700;">
+                  🔍 Review / Approve Class Record
                 </button>
               ` : ''}
               ${(crWf.can_request_revision || (isFinalized && window.CURRENT_USER && (window.CURRENT_USER.role === 'admin' || c.is_owner))) ? `
@@ -25392,7 +25451,12 @@ async function initCurriculumFlowchart() {
 
 async function onCurriculumProgramChange(programCode) {
   flowchartActiveProgram = programCode || 'BSEE';
+  const badge = document.getElementById('fcAiProgramBadge');
+  if (badge) badge.textContent = flowchartActiveProgram;
   await loadCurriculumFlowchart(flowchartActiveProgram);
+  if (window.PlanOfStudyManager && typeof window.PlanOfStudyManager.refreshOptions === 'function') {
+    window.PlanOfStudyManager.refreshOptions(flowchartActiveProgram);
+  }
 }
 
 async function loadCurriculumFlowchart(programCode) {
@@ -26350,6 +26414,11 @@ function onCourseNodeClick(event, courseCode) {
   const cleanCode = (courseCode || '').trim();
   if (!cleanCode) return;
 
+  if (window.PlanOfStudyManager && typeof window.PlanOfStudyManager.isPickModeActive === 'function' && window.PlanOfStudyManager.isPickModeActive()) {
+    window.PlanOfStudyManager.handleFlowchartNodeClick(cleanCode);
+    return;
+  }
+
   if (flowchartSearchLocked) return;
   if (flowchartActivePgo || flowchartActivePi) return;
   if (window.CurriculumCdioMap && typeof window.CurriculumCdioMap.isFilterActive === 'function' && window.CurriculumCdioMap.isFilterActive()) return;
@@ -26421,6 +26490,9 @@ function toggleCurriculumAiDrawer(forceOpen) {
   if (trigger) trigger.style.display = curriculumAiIsOpen ? 'none' : 'block';
 
   if (curriculumAiIsOpen) {
+    if (window.PlanOfStudyManager && typeof window.PlanOfStudyManager.init === 'function') {
+      window.PlanOfStudyManager.init();
+    }
     const input = document.getElementById('curriculumAiInput');
     if (input) setTimeout(() => input.focus(), 100);
     if (curriculumAiConversation.length === 0) {
@@ -32733,6 +32805,8 @@ bindGridKeyboardNavigation(document);
 
 <div id="liveToastContainer"></div>
 <script src="/static/syllabus_review_guard.js"></script>
+<script src="/static/class_record_inspection_modal.js"></script>
+<script src="/static/plan_of_study_manager.js"></script>
 <script src="/static/clo_report_manager.js"></script>
 <script src="/static/grade_outcomes_charts.js"></script>
 <script src="/static/attendance_manager.js"></script>

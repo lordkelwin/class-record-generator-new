@@ -401,6 +401,110 @@ def api_curriculum_advisor():
     return jsonify(res)
 
 
+def _parse_pos_bool(val: Any, default: bool = True) -> bool:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    s = str(val).strip().lower()
+    if s in ("1", "true", "yes", "y", "on"):
+        return True
+    if s in ("0", "false", "no", "n", "off"):
+        return False
+    return default
+
+
+@app.route("/api/curriculum/plan-of-study/options", methods=["GET"], strict_slashes=False)
+def api_curriculum_plan_of_study_options():
+    import plan_of_study_engine
+    program = str(request.args.get("program") or "BSEE").strip() or "BSEE"
+    try:
+        opts = plan_of_study_engine.get_plan_of_study_options(program)
+        return jsonify(opts), 200
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        app.logger.exception("Plan of study options error: %s", exc)
+        return jsonify({"error": "Failed to load plan of study options."}), 500
+
+
+@app.route("/api/curriculum/plan-of-study", methods=["POST"], strict_slashes=False)
+def api_curriculum_plan_of_study():
+    import plan_of_study_engine
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        payload = {}
+
+    program_code = str(payload.get("program_code") or payload.get("program") or "BSEE").strip() or "BSEE"
+    completed_courses = payload.get("completed_courses")
+    if completed_courses is not None and not isinstance(completed_courses, list):
+        completed_courses = []
+    failed_courses = payload.get("failed_courses")
+    if failed_courses is not None and not isinstance(failed_courses, list):
+        failed_courses = []
+
+    raw_start_yr = payload.get("starting_year")
+    try:
+        starting_year = int(raw_start_yr) if raw_start_yr not in (None, "") else None
+    except (TypeError, ValueError):
+        return jsonify({"error": "starting_year must be an integer."}), 400
+
+    starting_semester = str(payload.get("starting_semester") or "1st Semester").strip() or "1st Semester"
+
+    raw_elapsed = payload.get("elapsed_years")
+    try:
+        elapsed_years = float(raw_elapsed) if raw_elapsed not in (None, "") else None
+    except (TypeError, ValueError):
+        return jsonify({"error": "elapsed_years must be numeric."}), 400
+
+    allow_midyear = _parse_pos_bool(payload.get("allow_midyear"), default=True)
+    allow_off_cycle_petition = _parse_pos_bool(payload.get("allow_off_cycle_petition"), default=True)
+    include_ai_summary = _parse_pos_bool(payload.get("include_ai_summary"), default=True)
+
+    try:
+        max_residency_years = int(payload.get("max_residency_years") or 6)
+    except (TypeError, ValueError):
+        max_residency_years = 6
+    try:
+        off_semester_unit_cap = float(
+            payload.get("off_semester_unit_cap")
+            if payload.get("off_semester_unit_cap") not in (None, "")
+            else 6.0
+        )
+    except (TypeError, ValueError):
+        off_semester_unit_cap = 6.0
+    try:
+        final_semester_overload_ceiling = float(
+            payload.get("final_semester_overload_ceiling")
+            if payload.get("final_semester_overload_ceiling") not in (None, "")
+            else 29.0
+        )
+    except (TypeError, ValueError):
+        final_semester_overload_ceiling = 29.0
+
+    try:
+        result = plan_of_study_engine.generate_plan_of_study(
+            program_code=program_code,
+            completed_courses=completed_courses,
+            failed_courses=failed_courses,
+            starting_year=starting_year,
+            starting_semester=starting_semester,
+            elapsed_years=elapsed_years,
+            allow_midyear=allow_midyear,
+            allow_off_cycle_petition=allow_off_cycle_petition,
+            max_residency_years=max_residency_years,
+            off_semester_unit_cap=off_semester_unit_cap,
+            final_semester_overload_ceiling=final_semester_overload_ceiling,
+            include_ai_summary=include_ai_summary,
+        )
+        return jsonify(result), 200
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        app.logger.exception("Plan of study generation failure: %s", exc)
+        return jsonify({"error": "Failed to generate plan of study."}), 500
+
+
 
 
 
@@ -1213,10 +1317,25 @@ def api_export_excel():
             return err
 
     hydrated_bp = _hydrate_blueprint_metadata_for_export(data["blueprint"], doc=doc)
+    cr_wf_for_export = (
+        copy.deepcopy(doc.get("class_record_workflow"))
+        if isinstance(doc, dict) and isinstance(doc.get("class_record_workflow"), dict)
+        else (
+            copy.deepcopy(hydrated_bp.get("_class_record_workflow"))
+            if isinstance(hydrated_bp.get("_class_record_workflow"), dict)
+            else None
+        )
+    )
+    if cr_wf_for_export is not None:
+        hydrated_bp["_class_record_workflow"] = cr_wf_for_export
     bp = SyllabusBlueprint.from_dict(hydrated_bp)
+    if cr_wf_for_export is not None:
+        setattr(bp, "_class_record_workflow", cr_wf_for_export)
 
     gen_params = inspect.signature(generate_class_record_workbook).parameters
-    if "doc" in gen_params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in gen_params.values()):
+    if "cr_workflow" in gen_params:
+        xlsx_bytes = generate_class_record_workbook(bp, doc=doc, cr_workflow=cr_wf_for_export)
+    elif "doc" in gen_params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in gen_params.values()):
         xlsx_bytes = generate_class_record_workbook(bp, doc=doc)
     else:
         xlsx_bytes = generate_class_record_workbook(bp)
@@ -1994,8 +2113,26 @@ def api_get_workflow_requests():
             c["last_reminder_sent_at"] = q_age.get("last_reminder_sent_at")
             c["student_ack_stats"] = syllabus_workflow.get_student_acknowledgment_stats(doc_raw)
 
+        raw_cr_wf = (doc_raw.get("class_record_workflow") or {}) if isinstance(doc_raw, dict) else {}
+        cr_status = str(cr_wf.get("status") or raw_cr_wf.get("status") or "draft").strip().lower()
+        cr_is_finalized = bool(
+            cr_wf.get("is_finalized")
+            or raw_cr_wf.get("is_finalized")
+            or cr_status == "finalized"
+        )
+        cr_is_resolved = bool(
+            cr_wf.get("resolved")
+            or raw_cr_wf.get("resolved")
+            or cr_is_finalized
+        )
         can_sign_cr = False
-        if doc_raw and (is_admin or not is_owner):
+        if (
+            doc_raw
+            and (is_admin or not is_owner)
+            and cr_status in class_record_workflow.IN_REVIEW_CR_STATUSES
+            and not cr_is_finalized
+            and not cr_is_resolved
+        ):
             can_sign_cr = class_record_workflow.user_can_sign_class_record(user, doc_raw)
         c["user_can_sign_cr"] = can_sign_cr
         c["is_owner"] = is_owner
@@ -2020,7 +2157,12 @@ def api_get_workflow_requests():
             if is_owner:
                 my_submitted_class_records.append(c)
 
-        if can_sign_cr and cr_wf.get("status") in {"for_program_head", "for_associate_dean", "for_qa_countersign", "for_dean_approval"}:
+        if (
+            can_sign_cr
+            and cr_status in class_record_workflow.IN_REVIEW_CR_STATUSES
+            and not cr_is_finalized
+            and not cr_is_resolved
+        ):
             pending_cr_action_for_me.append(c)
 
         if can_view_institutional:
@@ -5558,6 +5700,32 @@ def api_get_class_record_workflow(course_id):
     })
 
 
+@app.route("/api/courses/<course_id>/class-record/inspection", methods=["GET"])
+def api_get_class_record_inspection(course_id):
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+
+    doc = courses_store.find_course(course_id)
+    if not doc:
+        return jsonify({"error": f"Subject '{course_id}' not found."}), 404
+
+    is_admin = (user.get("role") == "admin")
+    u_lower = (user.get("username") or "").strip().lower()
+    owner_lower = (doc.get("owner") or "").strip().lower()
+    authors = courses_store.get_doc_authors(doc)
+    author_unames = {(a.get("username") or "").strip().lower() for a in authors}
+    is_author_or_owner = bool(u_lower) and (u_lower == owner_lower or u_lower in author_unames)
+    is_oversight = is_authorized_oversight_user(user)
+    can_sign = class_record_workflow.user_can_sign_class_record(user, doc)
+
+    if not (is_admin or is_author_or_owner or is_oversight or can_sign):
+        return jsonify({"error": "Forbidden: you are not authorized to inspect this Class Record."}), 403
+
+    packet = class_record_workflow.build_class_record_inspection_packet(doc, user)
+    return jsonify(packet), 200
+
+
 @app.route("/api/courses/<course_id>/class-record/submit", methods=["POST"])
 @faculty_tools_required
 def api_submit_class_record(course_id):
@@ -5575,8 +5743,29 @@ def api_submit_class_record(course_id):
     sig_data = data.get("signature_data") or user.get("signature_data") or ""
     try:
         cr_wf = class_record_workflow.submit_class_record(doc, user, notes=notes, signature_data=sig_data)
-        courses_store.save_course_doc(doc)
+        courses_store.save_course_doc(doc, raise_on_db_error=True if config.USE_FIREBASE else False)
         cr_view = class_record_workflow.public_cr_view(doc, user)
+
+        reviewers = class_record_workflow.get_cr_reviewers_for_step(doc)
+        bp = doc.get("blueprint") or {}
+        meta = bp.get("metadata") or {}
+        ccode = str(doc.get("course_code") or meta.get("course_code") or "Course")
+        sec = str(doc.get("section") or meta.get("section") or "")
+        actor_uname = user.get("username") or ""
+        actor_name = user.get("full_name") or actor_uname or "Faculty"
+        step_lbl = (cr_view.get("current_step") or {}).get("label") or cr_view.get("current_step_label") or "Reviewer"
+        user_notifications.notify_users(
+            reviewers,
+            event_type="class_record_submitted",
+            title=f"Class Record Awaiting {step_lbl}: {ccode}",
+            message=f"{actor_name} finalized and submitted the Class Record for {ccode} ({sec}) for your review.",
+            target_ribbon="approvals",
+            target_tab="tab-approvals",
+            actor_username=actor_uname,
+            actor_name=actor_name,
+            doc=doc,
+        )
+
         return jsonify({
             "success": True,
             "message": f"Class record finalized and submitted for institutional sign-off. ({cr_view['status_label']})",
@@ -5601,15 +5790,107 @@ def api_sign_class_record(course_id):
     decision = (data.get("decision") or "approve").strip().lower()
     remarks = (data.get("remarks") or "").strip()
     sig_data = data.get("signature_data") or user.get("signature_data") or ""
+    _insp_raw = data.get("inspection_confirmed")
+    inspection_confirmed = (
+        _insp_raw
+        if isinstance(_insp_raw, bool)
+        else str(_insp_raw or "").strip().lower() in ("1", "true", "yes")
+    )
+    inspected_at = (data.get("inspected_at") or "").strip() or None
     try:
-        cr_wf = class_record_workflow.sign_class_record(doc, user, decision=decision, remarks=remarks, signature_data=sig_data)
-        courses_store.save_course_doc(doc)
+        cr_wf = class_record_workflow.sign_class_record(
+            doc,
+            user,
+            decision=decision,
+            remarks=remarks,
+            signature_data=sig_data,
+            inspection_confirmed=inspection_confirmed,
+            inspected_at=inspected_at,
+            require_inspection=True,
+        )
+        courses_store.save_course_doc(doc, raise_on_db_error=True if config.USE_FIREBASE else False)
         cr_view = class_record_workflow.public_cr_view(doc, user)
-        action_msg = "returned for grade revision" if decision == "return" else "signed and endorsed successfully"
+
+        authors = user_notifications.resolve_course_author_usernames(doc)
+        bp = doc.get("blueprint") or {}
+        meta = bp.get("metadata") or {}
+        ccode = str(doc.get("course_code") or meta.get("course_code") or "Course")
+        sec = str(doc.get("section") or meta.get("section") or "")
+        actor_uname = user.get("username") or ""
+        actor_name = user.get("full_name") or actor_uname or "Reviewer"
+        archived_cycle = None
+
+        if decision == "return":
+            user_notifications.notify_users(
+                authors,
+                event_type="class_record_returned",
+                title=f"Class Record Returned: {ccode}",
+                message=f"{actor_name} returned the Class Record for {ccode} ({sec}) for grade revision. Remarks: {remarks}",
+                target_ribbon="gradebook",
+                target_tab="tab-gradebook",
+                actor_username=actor_uname,
+                actor_name=actor_name,
+                doc=doc,
+                exclude_actor=True,
+            )
+            action_msg = "returned for grade revision"
+        elif cr_wf.get("status") == "finalized":
+            user_notifications.notify_users(
+                authors,
+                event_type="class_record_finalized",
+                title=f"Class Record Finalized & Locked: {ccode}",
+                message=f"{actor_name} granted final approval and sealed official grades for {ccode} ({sec}).",
+                target_ribbon="gradebook",
+                target_tab="tab-gradebook",
+                actor_username=actor_uname,
+                actor_name=actor_name,
+                doc=doc,
+                exclude_actor=True,
+            )
+            try:
+                archive_fn = getattr(cqi_archive, "maybe_archive_completed_cycle", None) or getattr(
+                    cqi_archive, "maybe_archive_cqi_cycle", None
+                )
+                if callable(archive_fn):
+                    archived_cycle = archive_fn(doc)
+                    if archived_cycle:
+                        _notify_cqi_cycle_archived(archived_cycle, doc=doc, actor=user)
+            except Exception as arch_exc:
+                app.logger.warning("CQI archive hook after CR finalization failed safely: %s", arch_exc)
+            action_msg = "signed and finalized successfully"
+        else:
+            next_reviewers = class_record_workflow.get_cr_reviewers_for_step(doc)
+            next_lbl = (cr_view.get("current_step") or {}).get("label") or cr_view.get("current_step_label") or "Next Reviewer"
+            user_notifications.notify_users(
+                next_reviewers,
+                event_type="class_record_review_pending",
+                title=f"Class Record Awaiting {next_lbl}: {ccode}",
+                message=f"{actor_name} endorsed the Class Record for {ccode} ({sec}); now awaiting {next_lbl}.",
+                target_ribbon="approvals",
+                target_tab="tab-approvals",
+                actor_username=actor_uname,
+                actor_name=actor_name,
+                doc=doc,
+            )
+            user_notifications.notify_users(
+                authors,
+                event_type="class_record_endorsed",
+                title=f"Class Record Endorsed: {ccode}",
+                message=f"{actor_name} endorsed the Class Record for {ccode} ({sec}) to {next_lbl}.",
+                target_ribbon="gradebook",
+                target_tab="tab-gradebook",
+                actor_username=actor_uname,
+                actor_name=actor_name,
+                doc=doc,
+                exclude_actor=True,
+            )
+            action_msg = "signed and endorsed successfully"
+
         return jsonify({
             "success": True,
             "message": f"Class record {action_msg}. (Current stage: {cr_view['status_label']})",
             "class_record_workflow": cr_view,
+            "archived_cqi_cycle": archived_cycle,
         })
     except class_record_workflow.ClassRecordWorkflowError as e:
         return jsonify({"error": str(e)}), 400

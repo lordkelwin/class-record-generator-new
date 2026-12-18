@@ -12,6 +12,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.formatting.rule import CellIsRule
 from openpyxl.chart import BarChart, Reference
 
+import time_utils
 from models import (
     SyllabusBlueprint,
     AssessmentCategory,
@@ -216,7 +217,61 @@ def _map_sa_clo_header(cat_name: str, sa_code: str = "") -> str:
     return f"SUMMATIVE ASSESSMENT {suffix} CLO GRADE".strip()
 
 
-def generate_class_record_workbook(blueprint, doc: Optional[Dict[str, Any]] = None) -> bytes:
+def _resolve_cr_signatory_dates(cr_wf: Optional[Dict[str, Any]]) -> Tuple[str, str, str]:
+    """
+    Resolve (faculty_date, program_head_date, dean_date) formatted in PST (mm-dd-yy)
+    strictly from confirmed class_record_workflow signatures. Returns '' for any
+    unapproved or draft stage.
+    """
+    if not isinstance(cr_wf, dict) or not cr_wf:
+        return "", "", ""
+
+    status = str(cr_wf.get("status") or "").strip().lower()
+    sigs = cr_wf.get("signatures") if isinstance(cr_wf.get("signatures"), list) else []
+    in_active_chain = status in {
+        "for_program_head",
+        "for_associate_dean",
+        "for_qa_countersign",
+        "for_dean_approval",
+        "finalized",
+    }
+    if not in_active_chain:
+        return "", "", ""
+
+    def _find_sig_ts(keys: set) -> str:
+        for s in sigs:
+            if not isinstance(s, dict):
+                continue
+            rk = str(s.get("role_key") or "").strip().lower()
+            sk = str(s.get("step") or "").strip().lower()
+            dec = str(s.get("decision") or "").strip().lower()
+            if (rk in keys or sk in keys) and dec in ("", "submit", "approve", "approved", "endorse"):
+                ts = str(s.get("signed_at") or "").strip()
+                if ts:
+                    return ts
+        return ""
+
+    fac_ts = _find_sig_ts({"faculty", "faculty_submission"}) or str(cr_wf.get("submitted_at") or "").strip()
+    fac_date = time_utils.format_pst(fac_ts, "%m-%d-%y") if fac_ts else ""
+
+    ph_date = ""
+    if status in {"for_qa_countersign", "for_dean_approval", "finalized"}:
+        ph_ts = _find_sig_ts({"program_head", "associate_dean"})
+        ph_date = time_utils.format_pst(ph_ts, "%m-%d-%y") if ph_ts else ""
+
+    dean_date = ""
+    if status == "finalized" or cr_wf.get("is_finalized") is True:
+        dean_ts = _find_sig_ts({"dean"}) or str(cr_wf.get("finalized_at") or "").strip()
+        dean_date = time_utils.format_pst(dean_ts, "%m-%d-%y") if dean_ts else ""
+
+    return fac_date, ph_date, dean_date
+
+
+def generate_class_record_workbook(
+    blueprint,
+    doc: Optional[Dict[str, Any]] = None,
+    cr_workflow: Optional[Dict[str, Any]] = None,
+) -> bytes:
     """
     Generates a USeP College of Engineering OBE Class Record Excel (.xlsx) workbook
     modeled directly after 'samples/class record.xlsx' and 'EE 211.pdf':
@@ -228,12 +283,26 @@ def generate_class_record_workbook(blueprint, doc: Optional[Dict[str, Any]] = No
       3. 'CLO & CQI Report' sheet: Dedicated print-ready CLO Assessment Report, CO Assessment Tool + Chart,
          Class Grade Outcome Summary, and CQI Plan.
     """
+    bp_cr_wf = (
+        blueprint.get("_class_record_workflow")
+        if isinstance(blueprint, dict)
+        else getattr(blueprint, "_class_record_workflow", None)
+    )
     if isinstance(blueprint, dict):
         blueprint = SyllabusBlueprint.from_dict(blueprint)
 
     doc_dict = doc if isinstance(doc, dict) else {}
     doc_bp = doc_dict.get("blueprint") if isinstance(doc_dict.get("blueprint"), dict) else {}
     doc_meta = doc_bp.get("metadata") if isinstance(doc_bp.get("metadata"), dict) else {}
+    active_cr_wf = (
+        cr_workflow
+        if isinstance(cr_workflow, dict)
+        else (
+            doc_dict.get("class_record_workflow")
+            if isinstance(doc_dict.get("class_record_workflow"), dict)
+            else (bp_cr_wf if isinstance(bp_cr_wf, dict) else {})
+        )
+    )
 
     wb = Workbook()
 
@@ -1505,8 +1574,10 @@ def generate_class_record_workbook(blueprint, doc: Optional[Dict[str, Any]] = No
     c_fac.alignment = al_center
     c_fac.border = cr_bottom_b
 
+    fac_sig_date_val, ph_sig_date_val, dean_sig_date_val = _resolve_cr_signatory_dates(active_cr_wf)
+
     ws.merge_cells(start_row=sub_row, start_column=6, end_row=sub_row, end_column=8)
-    c_fdt = ws.cell(row=sub_row, column=6, value="=TODAY()")
+    c_fdt = ws.cell(row=sub_row, column=6, value=fac_sig_date_val)
     c_fdt.number_format = "mm-dd-yy"
     _style_cr_range(sub_row, 6, sub_row, 8, fill=cr_no_fill, font=cr_f_reg, align=al_center, border=cr_bottom_b)
 
@@ -1515,7 +1586,7 @@ def generate_class_record_workbook(blueprint, doc: Optional[Dict[str, Any]] = No
     _style_cr_range(sub_row, 12, sub_row, 15, fill=cr_no_fill, font=cr_f_reg, align=al_center, border=cr_bottom_b)
 
     ws.merge_cells(start_row=sub_row, start_column=18, end_row=sub_row, end_column=20)
-    c_pdt = ws.cell(row=sub_row, column=18, value="=TODAY()")
+    c_pdt = ws.cell(row=sub_row, column=18, value=ph_sig_date_val)
     c_pdt.number_format = "mm-dd-yy"
     _style_cr_range(sub_row, 18, sub_row, 20, fill=cr_no_fill, font=cr_f_reg, align=al_center, border=cr_bottom_b)
 
@@ -1543,7 +1614,7 @@ def generate_class_record_workbook(blueprint, doc: Optional[Dict[str, Any]] = No
         _style_cr_range(sub_row, 22, sub_row, 25, fill=cr_no_fill, font=cr_f_reg, align=al_center, border=cr_bottom_b)
 
         ws.merge_cells(start_row=sub_row, start_column=26, end_row=sub_row, end_column=28)
-        c_ddt = ws.cell(row=sub_row, column=26, value="=TODAY()")
+        c_ddt = ws.cell(row=sub_row, column=26, value=dean_sig_date_val)
         c_ddt.number_format = "mm-dd-yy"
         _style_cr_range(sub_row, 26, sub_row, 28, fill=cr_no_fill, font=cr_f_reg, align=al_center, border=cr_bottom_b)
 
@@ -1565,7 +1636,7 @@ def generate_class_record_workbook(blueprint, doc: Optional[Dict[str, Any]] = No
         c_dn.border = cr_bottom_b
 
         ws.merge_cells(start_row=dean_row, start_column=6, end_row=dean_row, end_column=8)
-        c_ddt = ws.cell(row=dean_row, column=6, value="=TODAY()")
+        c_ddt = ws.cell(row=dean_row, column=6, value=dean_sig_date_val)
         c_ddt.number_format = "mm-dd-yy"
         _style_cr_range(dean_row, 6, dean_row, 8, fill=cr_no_fill, font=cr_f_reg, align=al_center, border=cr_bottom_b)
 

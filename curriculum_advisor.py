@@ -1413,6 +1413,151 @@ def query_curriculum_guide_agent(
     return _normalize_response(res, prog)
 
 
+_PLAN_OF_STUDY_PAT = re.compile(
+    r"\b("
+    r"plan of study|study plan|graduation roadmap|curriculum roadmap|course roadmap|"
+    r"semester[- ]by[- ]semester|generate\s+(?:a\s+|my\s+)?plan|"
+    r"build\s+(?:a\s+|my\s+)?plan|schedule\s+.*until\s+graduation|"
+    r"when\s+will\s+i\s+graduate|how\s+many\s+years\s+.*graduate|"
+    r"6[- ]year\s+residency|residency\s+limit"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _is_plan_of_study_query(query: str) -> bool:
+    return bool(_PLAN_OF_STUDY_PAT.search(query or ""))
+
+
+def _analyze_plan_of_study_query(
+    query: str,
+    program_code: str,
+    valid_codes: Set[str],
+    courses: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Routes natural-language Plan of Study / roadmap queries to `plan_of_study_engine`."""
+    import plan_of_study_engine
+
+    q_clean = query or ""
+    q_low = q_clean.lower()
+
+    # Parse failed vs passed courses from clauses
+    failed_codes: List[str] = []
+    passed_codes: List[str] = []
+    all_codes = extract_course_codes(q_clean, valid_codes=valid_codes, courses=courses)
+
+    # Split on conditional/list keywords to separate failed vs passed clauses
+    m_fail = re.search(r"\b(fail(?:ed|ing)?|drop(?:ped|ping)?|flunk(?:ed)?|retake|did(?:n't| not)\s+pass)\b", q_low)
+    m_pass = re.search(r"\b(pass(?:ed)?|complet(?:ed|e)|finish(?:ed)?|taken|took)\b", q_low)
+
+    if all_codes:
+        if m_fail and not m_pass:
+            failed_codes = list(all_codes)
+        elif m_pass and not m_fail:
+            passed_codes = list(all_codes)
+        elif m_fail and m_pass:
+            # Assign codes after each keyword based on position
+            fail_pos = m_fail.start()
+            pass_pos = m_pass.start()
+            if fail_pos < pass_pos:
+                failed_codes = extract_course_codes(q_clean[fail_pos:pass_pos], valid_codes=valid_codes, courses=courses)
+                passed_codes = [c for c in extract_course_codes(q_clean[pass_pos:], valid_codes=valid_codes, courses=courses) if c not in failed_codes]
+            else:
+                passed_codes = extract_course_codes(q_clean[pass_pos:fail_pos], valid_codes=valid_codes, courses=courses)
+                failed_codes = [c for c in extract_course_codes(q_clean[fail_pos:], valid_codes=valid_codes, courses=courses) if c not in passed_codes]
+        else:
+            failed_codes = list(all_codes)
+
+    allow_midyear = not bool(re.search(r"\b(no|without|skip|exclude)\s+midyear\b", q_low))
+    allow_off_cycle = not bool(re.search(r"\b(no|without|disallow)\s+(off[- ]cycle|petition)\b", q_low))
+
+    starting_year: Optional[int] = None
+    starting_semester: str = "1st Semester"
+    elapsed_years: Optional[float] = None
+
+    m_yr = re.search(r"\b(?:year\s*([1-6])|([1-6])(?:st|nd|rd|th)\s+year)\b", q_low)
+    if m_yr:
+        starting_year = int(m_yr.group(1) or m_yr.group(2))
+    if re.search(r"\b(2nd|second)\s+sem", q_low):
+        starting_semester = "2nd Semester"
+    elif re.search(r"\b(midyear|summer)\b", q_low):
+        starting_semester = "Midyear Term"
+
+    m_elapsed = re.search(r"\b(\d+(?:\.\d+)?)\s*(?:residency\s+)?years?\s+(?:elapsed|already|spent)\b", q_low)
+    if m_elapsed:
+        elapsed_years = float(m_elapsed.group(1))
+
+    # Infer completed baseline prior to/up through the failed course's term when user didn't specify completed_courses
+    if failed_codes and not passed_codes:
+        opts = plan_of_study_engine.get_plan_of_study_options(program_code)
+        terms = opts.get("terms", [])
+        term_idx_by_key = {t["key"]: idx for idx, t in enumerate(terms)}
+        course_term_idx: Dict[str, int] = {}
+        for t in terms:
+            idx = term_idx_by_key[t["key"]]
+            for c in t.get("courses", []):
+                course_term_idx[c["code"]] = idx
+
+        graph = curriculum_flowchart.build_curriculum_graph(opts["program_code"])
+        resolved_failed = [
+            rc for rc in (curriculum_flowchart.resolve_course_code(fc, graph) for fc in failed_codes) if rc
+        ]
+        if resolved_failed:
+            max_failed_idx = max(course_term_idx.get(fc, 0) for fc in resolved_failed)
+            downstream = curriculum_flowchart.trace_downstream_chain(resolved_failed, graph, include_same_term_coreqs=False)
+            blocked_set = set(downstream.get("all_codes", [])) | set(resolved_failed)
+            inferred_passed: List[str] = []
+            for t in terms:
+                if term_idx_by_key[t["key"]] <= max_failed_idx:
+                    for c in t.get("courses", []):
+                        if c["code"] not in blocked_set:
+                            inferred_passed.append(c["code"])
+            passed_codes = inferred_passed
+            if starting_year is None:
+                if max_failed_idx + 1 < len(terms):
+                    nxt_t = terms[max_failed_idx + 1]
+                    starting_year = int(nxt_t.get("year_num") or 1)
+                    starting_semester = nxt_t.get("semester") or "1st Semester"
+                else:
+                    last_t = terms[max_failed_idx] if terms else {"year_num": 4}
+                    starting_year = int(last_t.get("year_num") or 4) + 1
+                    starting_semester = "1st Semester"
+
+    pos = plan_of_study_engine.generate_plan_of_study(
+        program_code=program_code,
+        completed_courses=passed_codes,
+        failed_courses=failed_codes,
+        starting_year=starting_year,
+        starting_semester=starting_semester,
+        elapsed_years=elapsed_years,
+        allow_midyear=allow_midyear,
+        allow_off_cycle_petition=allow_off_cycle,
+        include_ai_summary=True,
+    )
+
+    hl = pos.get("highlight_action", {}) or {}
+    highlight_courses = _dedupe_preserve(
+        list(hl.get("failed", []))
+        + list(hl.get("blocked", []))
+        + list(hl.get("eligible", []))
+    )
+
+    return {
+        "success": True,
+        "intent": "plan_of_study",
+        "program_code": pos["program_code"],
+        "primary_course": hl.get("primary_course"),
+        "plan_of_study": pos,
+        "standing_evaluation": pos.get("starting_standing"),
+        "highlight_courses": highlight_courses,
+        "eligible_courses": list(hl.get("eligible", [])),
+        "blocked_courses": list(hl.get("blocked", [])),
+        "advisor_badges": [],
+        "highlight_action": hl,
+        "advice_markdown": pos["advice_markdown"],
+    }
+
+
 def _query_curriculum_guide_agent_core(
     query: str,
     program_code: str = "BSEE",
@@ -1442,6 +1587,10 @@ def _query_curriculum_guide_agent_core(
     if not extracted_codes:
         extracted_codes = _resolve_course_from_history(q_clean, history, valid_codes, courses)
     unknown_codes = _extract_unknown_code_candidates(q_clean, valid_codes)
+
+    # 0. Plan of Study / Graduation Roadmap Inquiry
+    if _is_plan_of_study_query(q_clean):
+        return _analyze_plan_of_study_query(q_clean, program_code=program_code, valid_codes=valid_codes, courses=courses)
 
     # Detect intent signals cleanly
     drop_keywords = ("drop", "dropped", "dropping", "withdraw", "withdrew")
