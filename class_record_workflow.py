@@ -39,8 +39,16 @@ CR_STATUS_LABELS = {
     "returned": "Returned for Grade Revision ↩️",
 }
 
+MIN_RECEIPT_COMPLETION_PCT = 50.0
+
 class ClassRecordWorkflowError(Exception):
     pass
+
+class ClassRecordReceiptThresholdError(ClassRecordWorkflowError):
+    def __init__(self, message: str, stats: Optional[Dict[str, Any]] = None):
+        super().__init__(message)
+        self.stats = dict(stats or {})
+        self.status_code = 422
 
 def _now() -> str:
     return time_utils.now_iso()
@@ -324,11 +332,10 @@ def get_cr_reviewers_for_step(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 def get_assessment_acknowledgment_stats(doc: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Computes student assessment receipt and score acknowledgment metrics for Class Record finalization.
-    Under university policy, students must acknowledge receipt of their graded assessments
-    before faculty can finalize and submit the Class Record for institutional sign-off.
+    Computes student Receipt of Scores & Paper completion metrics for Class Record finalization.
+    Under university policy, at least 50% of students must acknowledge receipt of their graded
+    assessments before faculty can finalize and submit the Class Record for institutional sign-off.
     """
-    import math
     bp = doc.get("blueprint") or {}
     students = bp.get("students") or []
     categories = bp.get("categories") or []
@@ -346,6 +353,11 @@ def get_assessment_acknowledgment_stats(doc: Dict[str, Any]) -> Dict[str, Any]:
     total_possible = total_students * total_items
 
     if total_students == 0 or total_items == 0:
+        min_required = max(1, (total_students + 1) // 2) if total_students > 0 else 0
+        pending_students = [
+            s.get("name") or f"{s.get('last_name', '')}, {s.get('first_name', '')}".strip(", ") or s.get("student_id")
+            for s in students
+        ]
         return {
             "total_students": total_students,
             "total_items": total_items,
@@ -353,10 +365,13 @@ def get_assessment_acknowledgment_stats(doc: Dict[str, Any]) -> Dict[str, Any]:
             "total_confirmed_acks": 0,
             "students_acknowledged": 0,
             "percentage": 0.0,
-            "min_required": 1 if total_students > 0 else 0,
+            "min_required": min_required,
+            "min_threshold_pct": MIN_RECEIPT_COMPLETION_PCT,
+            "additional_needed": min_required,
+            "item_completion_percentage": 0.0,
             "meets_threshold": False,
             "pending_count": total_students,
-            "pending_students": [s.get("name") or s.get("student_id") for s in students],
+            "pending_students": pending_students,
         }
 
     students_acknowledged = 0
@@ -379,9 +394,11 @@ def get_assessment_acknowledgment_stats(doc: Dict[str, Any]) -> Dict[str, Any]:
             s_name = st.get("name") or f"{st.get('last_name', '')}, {st.get('first_name', '')}".strip(", ") or st.get("student_id")
             pending_students.append(s_name)
 
-    pct = round((students_acknowledged / total_students * 100.0), 1) if total_students > 0 else 0.0
-    min_required = max(1, math.ceil(total_students * 0.80)) if total_students > 0 else 0
-    meets_threshold = (students_acknowledged >= min_required) and (total_confirmed_acks > 0)
+    pct = round((students_acknowledged / total_students * 100.0), 1)
+    item_completion_pct = round((total_confirmed_acks / total_possible * 100.0), 1)
+    min_required = max(1, (total_students + 1) // 2)
+    additional_needed = max(0, min_required - students_acknowledged)
+    meets_threshold = (total_confirmed_acks > 0) and ((students_acknowledged * 100) >= (total_students * 50))
     pending_count = total_students - students_acknowledged
 
     return {
@@ -392,6 +409,9 @@ def get_assessment_acknowledgment_stats(doc: Dict[str, Any]) -> Dict[str, Any]:
         "students_acknowledged": students_acknowledged,
         "percentage": pct,
         "min_required": min_required,
+        "min_threshold_pct": MIN_RECEIPT_COMPLETION_PCT,
+        "additional_needed": additional_needed,
+        "item_completion_percentage": item_completion_pct,
         "meets_threshold": meets_threshold,
         "pending_count": pending_count,
         "pending_students": pending_students,
@@ -423,16 +443,32 @@ def submit_class_record(doc: Dict[str, Any], user: Dict[str, Any], notes: str = 
     if not students:
         raise ClassRecordWorkflowError("Cannot submit an empty class record. Please input student scores first.")
 
-    # Validation: Student Assessment Acknowledgment gating
+    # Validation: Receipt of Scores & Paper 50% minimum completion gating
     ack_stats = get_assessment_acknowledgment_stats(doc)
     if not ack_stats["meets_threshold"]:
-        pending_desc = ", ".join(ack_stats["pending_students"][:3])
+        additional_needed = ack_stats["additional_needed"]
+        receipt_word = "student receipt" if additional_needed == 1 else "student receipts"
+        min_pct_label = int(MIN_RECEIPT_COMPLETION_PCT) if MIN_RECEIPT_COMPLETION_PCT.is_integer() else MIN_RECEIPT_COMPLETION_PCT
+        if ack_stats["total_items"] == 0:
+            raise ClassRecordReceiptThresholdError(
+                f"Cannot finalize and submit class record: Receipt of Scores & Paper has not reached the "
+                f"minimum {min_pct_label}% completion rate "
+                f"({ack_stats['students_acknowledged']}/{ack_stats['total_students']} acknowledged, {ack_stats['percentage']}%). "
+                f"No assessment items are available for student receipt acknowledgment yet; "
+                f"{additional_needed} more {receipt_word} required (minimum {ack_stats['min_required']} students) to reach {min_pct_label}%.",
+                stats=ack_stats,
+            )
+        pending_desc = ", ".join(str(p) for p in ack_stats["pending_students"][:3] if p)
         if len(ack_stats["pending_students"]) > 3:
             pending_desc += f" and {len(ack_stats['pending_students']) - 3} more"
-        raise ClassRecordWorkflowError(
-            f"Cannot finalize and submit class record: Student assessment acknowledgment has not reached the required threshold "
-            f"({ack_stats['students_acknowledged']}/{ack_stats['total_students']} acknowledged, {ack_stats['percentage']}%. "
-            f"Minimum required: {ack_stats['min_required']} students; {ack_stats['pending_count']} pending: {pending_desc})."
+        pending_clause = f"; {ack_stats['pending_count']} pending: {pending_desc}" if pending_desc else ""
+        raise ClassRecordReceiptThresholdError(
+            f"Cannot finalize and submit class record: Receipt of Scores & Paper has not reached the "
+            f"minimum {min_pct_label}% completion rate "
+            f"({ack_stats['students_acknowledged']}/{ack_stats['total_students']} acknowledged, {ack_stats['percentage']}%). "
+            f"{additional_needed} more {receipt_word} needed (minimum {ack_stats['min_required']} students) to reach {min_pct_label}%"
+            f"{pending_clause}.",
+            stats=ack_stats,
         )
 
     now_ts = _now()

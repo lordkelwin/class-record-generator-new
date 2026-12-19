@@ -182,20 +182,13 @@
     const style = doc.createElement("style");
     style.id = STYLE_TAG_ID;
     style.textContent = `
-      /* Drawer Wide & Mode Tabs (Split-Workspace Harmonized) */
+      /* Drawer Wide & Mode Tabs (Stacked Full-Width Harmonized) */
       .fc-ai-drawer.fc-ai-drawer--wide {
         width: 100%;
         max-width: 100%;
-        height: 100%;
+        height: auto;
+        min-height: 420px;
         max-height: none;
-      }
-      @media (max-width: 1023.98px) {
-        .fc-ai-drawer.fc-ai-drawer--wide.fc-ai-mobile-open {
-          width: min(560px, 100vw);
-          max-width: 100vw;
-          height: 100dvh;
-          max-height: 100dvh;
-        }
       }
       .fc-ai-mode-tabs {
         display: flex;
@@ -235,8 +228,10 @@
       /* Plan of Study Mount Container */
       #curriculumPosMount {
         flex: 1;
+        width: 100%;
+        box-sizing: border-box;
         overflow-y: auto;
-        padding: 12px 14px 16px;
+        padding: 14px 16px 18px;
         background: #f8fafc;
         color: #0f172a;
         display: none;
@@ -603,10 +598,17 @@
 
       /* Term Roadmap Cards */
       .pos-roadmap-list {
-        display: flex;
-        flex-direction: column;
-        gap: 9px;
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 10px;
         margin-top: 8px;
+      }
+      @media (min-width: 1024px) {
+        .pos-roadmap-list {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 12px;
+          align-items: start;
+        }
       }
       .pos-term-card {
         border: 1px solid #cbd5e1;
@@ -758,13 +760,20 @@
         color: #ffffff;
       }
       .pos-term-groups-wrap {
-        display: flex;
-        flex-direction: column;
-        gap: 7px;
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 8px;
         margin-top: 9px;
-        max-height: 360px;
+        max-height: 420px;
         overflow-y: auto;
         padding-right: 2px;
+        align-items: start;
+      }
+      @media (min-width: 1024px) {
+        .pos-term-groups-wrap {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 10px;
+        }
       }
       .pos-term-group {
         border: 1px solid #cbd5e1;
@@ -1312,7 +1321,7 @@
     init();
     const doc = getDoc();
     if (typeof globalScope.toggleCurriculumAiDrawer === "function") {
-      globalScope.toggleCurriculumAiDrawer(true);
+      globalScope.toggleCurriculumAiDrawer(true, true);
     } else if (doc) {
       const drawer = doc.getElementById(DRAWER_ID);
       if (drawer) drawer.style.display = "flex";

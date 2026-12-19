@@ -1170,11 +1170,43 @@
     color: var(--usep-muted, #94a3b8);
   }
 
-  /* Split Workspace & Curriculum Guide AI Drawer */
+  /* Split Workspace, Stacked Workspace & Curriculum Guide AI Drawer */
   html[data-theme="dark"] .fc-split-workspace,
+  html[data-theme="dark"] .fc-stacked-workspace,
   html[data-theme="dark"] .fc-map-pane,
   html[data-theme="dark"] .fc-ai-pane {
     border-color: var(--usep-border, #334155);
+  }
+
+  html[data-theme="dark"] .fc-stacked-workspace {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    background: transparent;
+  }
+
+  html[data-theme="dark"] .fc-stacked-workspace .fc-map-pane,
+  html[data-theme="dark"] .fc-stacked-workspace .fc-ai-pane {
+    width: 100%;
+    flex: none;
+  }
+
+  html[data-theme="dark"] .fc-ai-panel-toggle-btn:not(.active) {
+    background: var(--usep-surface-elevated, #273549);
+    border-color: rgba(96, 165, 250, 0.45);
+    color: #93c5fd;
+  }
+
+  html[data-theme="dark"] .fc-ai-model-badge {
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    color: #7dd3fc;
+  }
+
+  html[data-theme="dark"] .fc-ai-fallback-notice {
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    color: #fcd34d;
   }
 
   html[data-theme="dark"] .fc-ai-drawer {
@@ -1702,6 +1734,14 @@
   html[data-theme="dark"] [style*="background: #fef3c7" i],
   html[data-theme="dark"] [style*="background-color:#fef3c7" i],
   html[data-theme="dark"] [style*="background-color: #fef3c7" i],
+  html[data-theme="dark"] [style*="background:#fefce8" i],
+  html[data-theme="dark"] [style*="background: #fefce8" i],
+  html[data-theme="dark"] [style*="background-color:#fefce8" i],
+  html[data-theme="dark"] [style*="background-color: #fefce8" i],
+  html[data-theme="dark"] [style*="background:#fef08a" i],
+  html[data-theme="dark"] [style*="background: #fef08a" i],
+  html[data-theme="dark"] [style*="background-color:#fef08a" i],
+  html[data-theme="dark"] [style*="background-color: #fef08a" i],
   html[data-theme="dark"] [style*="background:#fffbeb" i],
   html[data-theme="dark"] [style*="background: #fffbeb" i],
   html[data-theme="dark"] [style*="background-color:#fffbeb" i],
@@ -1711,6 +1751,8 @@
   html[data-theme="dark"] [style*="background-color:#fff7ed" i],
   html[data-theme="dark"] [style*="background-color: #fff7ed" i],
   html[data-theme="dark"] [style*="background:" i][style*="#fef3c7" i],
+  html[data-theme="dark"] [style*="background:" i][style*="#fefce8" i],
+  html[data-theme="dark"] [style*="background:" i][style*="#fef08a" i],
   html[data-theme="dark"] [style*="background:" i][style*="#fffbeb" i],
   html[data-theme="dark"] [style*="background:" i][style*="#fff7ed" i] {
     background: rgba(245, 158, 11, 0.16) !important;
@@ -2027,6 +2069,602 @@
   html[data-theme="dark"] button[style*="background:#0f766e" i],
   html[data-theme="dark"] button[style*="background: #0f766e" i] {
     color: #ffffff !important;
+  }
+
+  /* ---- 5E. Syllabus Approval Card, 7-Stage Stepper, Alerts, FM-USeP-MID-07 & Receipt of Scores ---- */
+  /* Shared crisp outline buttons for dark mode */
+  html[data-theme="dark"] .btn-secondary {
+    background: #273549 !important;
+    border: 1px solid #475569 !important;
+    color: #f1f5f9 !important;
+  }
+  html[data-theme="dark"] .btn-secondary:hover {
+    background: #334155 !important;
+    border-color: #64748b !important;
+    color: #f8fafc !important;
+  }
+  html[data-theme="dark"] .btn-outline-secondary {
+    background: #1e293b !important;
+    border: 1px solid #475569 !important;
+    color: #e2e8f0 !important;
+  }
+  html[data-theme="dark"] .btn-outline-secondary:hover {
+    background: #334155 !important;
+    border-color: #64748b !important;
+    color: #f8fafc !important;
+  }
+  html[data-theme="dark"] .btn-outline-primary {
+    background: rgba(56, 189, 248, 0.12) !important;
+    border: 1px solid rgba(56, 189, 248, 0.45) !important;
+    color: #93c5fd !important;
+  }
+  html[data-theme="dark"] .btn-outline-primary:hover {
+    background: rgba(56, 189, 248, 0.22) !important;
+    border-color: #60a5fa !important;
+    color: #e0f2fe !important;
+  }
+  html[data-theme="dark"] .btn-outline-success {
+    background: rgba(16, 185, 129, 0.14) !important;
+    border: 1px solid rgba(52, 211, 153, 0.45) !important;
+    color: #86efac !important;
+  }
+  html[data-theme="dark"] .btn-outline-success:hover {
+    background: rgba(16, 185, 129, 0.24) !important;
+    border-color: #34d399 !important;
+    color: #dcfce7 !important;
+  }
+  html[data-theme="dark"] .btn-outline-warning {
+    background: rgba(245, 158, 11, 0.14) !important;
+    border: 1px solid rgba(251, 191, 36, 0.45) !important;
+    color: #fcd34d !important;
+  }
+  html[data-theme="dark"] .btn-outline-warning:hover {
+    background: rgba(245, 158, 11, 0.24) !important;
+    border-color: #fbbf24 !important;
+    color: #fef3c7 !important;
+  }
+  html[data-theme="dark"] .btn-outline-danger {
+    background: rgba(225, 29, 72, 0.20) !important;
+    border: 1px solid rgba(251, 113, 133, 0.48) !important;
+    color: #fecdd3 !important;
+  }
+  html[data-theme="dark"] .btn-outline-danger:hover {
+    background: #be123c !important;
+    border-color: rgba(251, 113, 133, 0.72) !important;
+    color: #ffe4e6 !important;
+  }
+
+  /* Syllabus Workflow Status Card */
+  html[data-theme="dark"] #syllabusWorkflowCard {
+    background: #111827 !important;
+    border: 1px solid #334155 !important;
+    border-radius: 12px !important;
+    color: #e2e8f0 !important;
+    box-shadow: 0 6px 20px rgba(2, 6, 23, 0.42) !important;
+  }
+  html[data-theme="dark"] #syllabusWorkflowCard .card-header {
+    background: #1e293b !important;
+    border-bottom: 1px solid #334155 !important;
+    border-top-left-radius: 11px;
+    border-top-right-radius: 11px;
+  }
+  html[data-theme="dark"] #syllabusWorkflowCard .card-header h2 {
+    color: #f8fafc !important;
+  }
+  html[data-theme="dark"] #wfCycleBadge {
+    color: #cbd5e1 !important;
+  }
+
+  /* Workflow Action Buttons Toolbar */
+  html[data-theme="dark"] #wfActionButtons .btn,
+  html[data-theme="dark"] #wfActionButtons button {
+    background: #273549 !important;
+    border: 1px solid #475569 !important;
+    color: #f1f5f9 !important;
+  }
+  html[data-theme="dark"] #wfActionButtons .btn:hover:not(:disabled),
+  html[data-theme="dark"] #wfActionButtons button:hover:not(:disabled) {
+    background: #334155 !important;
+    border-color: #64748b !important;
+    color: #f8fafc !important;
+  }
+  html[data-theme="dark"] #wfActionButtons .btn-outline-danger {
+    background: rgba(225, 29, 72, 0.24) !important;
+    color: #ffe4e6 !important;
+    border: 1px solid rgba(251, 113, 133, 0.5) !important;
+  }
+  html[data-theme="dark"] #wfActionButtons .btn-outline-danger:hover:not(:disabled) {
+    background: #be123c !important;
+    color: #ffe4e6 !important;
+    border-color: rgba(251, 113, 133, 0.78) !important;
+  }
+  html[data-theme="dark"] #wfActionButtons .btn-outline-primary {
+    background: rgba(56, 189, 248, 0.12) !important;
+    border: 1px solid rgba(56, 189, 248, 0.45) !important;
+    color: #93c5fd !important;
+  }
+  html[data-theme="dark"] #wfActionButtons .btn-outline-primary:hover:not(:disabled) {
+    background: rgba(56, 189, 248, 0.22) !important;
+    border-color: #60a5fa !important;
+    color: #e0f2fe !important;
+  }
+  html[data-theme="dark"] #wfActionButtons .btn-primary {
+    background: #2563eb !important;
+    border-color: #3b82f6 !important;
+    color: #f8fafc !important;
+  }
+  html[data-theme="dark"] #wfActionButtons .btn-success {
+    background: #047857 !important;
+    border-color: #10b981 !important;
+    color: #f8fafc !important;
+  }
+  html[data-theme="dark"] #wfActionButtons .btn-danger {
+    background: rgba(225, 29, 72, 0.28) !important;
+    border: 1px solid rgba(251, 113, 133, 0.55) !important;
+    color: #ffe4e6 !important;
+  }
+  html[data-theme="dark"] #wfActionButtons .btn-danger:hover:not(:disabled) {
+    background: #be123c !important;
+  }
+
+  /* Workflow Status Badge (Modifier Classes + Inline-Style Fallbacks) */
+  html[data-theme="dark"] #wfStatusBadge {
+    background: #1e293b !important;
+    color: #e2e8f0 !important;
+    border: 1px solid #475569 !important;
+  }
+  html[data-theme="dark"] #wfStatusBadge.wf-badge--approved,
+  html[data-theme="dark"] #wfStatusBadge[style*="#dcfce7" i],
+  html[data-theme="dark"] #wfStatusBadge[style*="success-bg" i] {
+    background: rgba(16, 185, 129, 0.16) !important;
+    color: #6ee7b7 !important;
+    border: 1px solid rgba(16, 185, 129, 0.35) !important;
+  }
+  html[data-theme="dark"] #wfStatusBadge.wf-badge--draft,
+  html[data-theme="dark"] #wfStatusBadge[style*="#e2e8f0" i] {
+    background: #1e293b !important;
+    color: #cbd5e1 !important;
+    border: 1px solid #475569 !important;
+  }
+  html[data-theme="dark"] #wfStatusBadge.wf-badge--in-review,
+  html[data-theme="dark"] #wfStatusBadge[style*="#e0e7ff" i],
+  html[data-theme="dark"] #wfStatusBadge[style*="#f3e8ff" i],
+  html[data-theme="dark"] #wfStatusBadge[style*="#e0f2fe" i],
+  html[data-theme="dark"] #wfStatusBadge[style*="#dbeafe" i],
+  html[data-theme="dark"] #wfStatusBadge[style*="info-bg" i],
+  html[data-theme="dark"] #wfStatusBadge[style*="teal-bg" i] {
+    background: rgba(14, 165, 233, 0.16) !important;
+    color: #7dd3fc !important;
+    border: 1px solid rgba(56, 189, 248, 0.38) !important;
+  }
+  html[data-theme="dark"] #wfStatusBadge.wf-badge--revision,
+  html[data-theme="dark"] #wfStatusBadge[style*="#fef3c7" i],
+  html[data-theme="dark"] #wfStatusBadge[style*="#fef08a" i],
+  html[data-theme="dark"] #wfStatusBadge[style*="warning-bg" i] {
+    background: rgba(245, 158, 11, 0.16) !important;
+    color: #fcd34d !important;
+    border: 1px solid rgba(251, 191, 36, 0.38) !important;
+  }
+  html[data-theme="dark"] #wfStatusBadge.wf-badge--returned,
+  html[data-theme="dark"] #wfStatusBadge[style*="#fee2e2" i],
+  html[data-theme="dark"] #wfStatusBadge[style*="danger-bg" i] {
+    background: rgba(244, 63, 94, 0.16) !important;
+    color: #fda4af !important;
+    border: 1px solid rgba(251, 113, 133, 0.4) !important;
+  }
+
+  /* 7-Stage Horizontal Progress Stepper */
+  html[data-theme="dark"] .workflow-stepper-track .wf-stepper-rail,
+  html[data-theme="dark"] .workflow-stepper-track > div[style*="height:3px" i],
+  html[data-theme="dark"] .workflow-stepper-track > div[style*="height: 3px" i] {
+    background: #334155 !important;
+  }
+  html[data-theme="dark"] #wfProgressBar {
+    background: #3b82f6 !important;
+  }
+  html[data-theme="dark"] #wfProgressBar[style*="#16a34a" i],
+  html[data-theme="dark"] #wfProgressBar[style*="rgb(22, 163, 74)" i],
+  html[data-theme="dark"] #wfProgressBar[style*="#10b981" i] {
+    background: #10b981 !important;
+  }
+  html[data-theme="dark"] .wf-circle {
+    border: 3px solid #111827 !important;
+    box-shadow: 0 2px 6px rgba(2, 6, 23, 0.55) !important;
+    background: #1e293b !important;
+    color: #94a3b8 !important;
+  }
+  html[data-theme="dark"] .wf-circle[style*="#16a34a" i],
+  html[data-theme="dark"] .wf-circle[style*="rgb(22, 163, 74)" i],
+  html[data-theme="dark"] .wf-circle[style*="#10b981" i] {
+    background: #10b981 !important;
+    color: #f8fafc !important;
+  }
+  html[data-theme="dark"] .wf-circle[style*="#2563eb" i],
+  html[data-theme="dark"] .wf-circle[style*="rgb(37, 99, 235)" i],
+  html[data-theme="dark"] .wf-circle[style*="#3b82f6" i] {
+    background: #2563eb !important;
+    color: #f8fafc !important;
+  }
+  html[data-theme="dark"] .wf-step .wf-step-title,
+  html[data-theme="dark"] .wf-step > div:nth-child(2) {
+    color: #e2e8f0 !important;
+  }
+  html[data-theme="dark"] .wf-step .wf-step-sub,
+  html[data-theme="dark"] .wf-step > div:nth-child(3),
+  html[data-theme="dark"] .wf-step .wf-step-subtext,
+  html[data-theme="dark"] .wf-step .wf-st-ts {
+    color: #cbd5e1 !important;
+  }
+  html[data-theme="dark"] .wf-step .wf-step-subtext [style*="#64748b" i],
+  html[data-theme="dark"] .wf-step .wf-step-subtext [style*="#475569" i] {
+    color: #cbd5e1 !important;
+  }
+  html[data-theme="dark"] .wf-step .wf-step-subtext [style*="#0f172a" i],
+  html[data-theme="dark"] .wf-step .wf-step-subtext [style*="#1e293b" i] {
+    color: #e2e8f0 !important;
+  }
+  html[data-theme="dark"] .wf-step .wf-st-done,
+  html[data-theme="dark"] .wf-step .wf-step-subtext [style*="#16a34a" i],
+  html[data-theme="dark"] .wf-step .wf-step-subtext [style*="rgb(22, 163, 74)" i] {
+    color: #6ee7b7 !important;
+  }
+  html[data-theme="dark"] .wf-step .wf-st-wait,
+  html[data-theme="dark"] .wf-step .wf-step-subtext [style*="#d97706" i],
+  html[data-theme="dark"] .wf-step .wf-step-subtext [style*="#b45309" i],
+  html[data-theme="dark"] .wf-step .wf-step-subtext [style*="rgb(217, 119, 6)" i] {
+    color: #fcd34d !important;
+  }
+  html[data-theme="dark"] .wf-step .wf-st-pending,
+  html[data-theme="dark"] .wf-step .wf-step-subtext [style*="#94a3b8" i] {
+    color: #94a3b8 !important;
+  }
+
+  /* Workflow Status Info Callout */
+  html[data-theme="dark"] #wfStatusInfoBox {
+    background: rgba(14, 165, 233, 0.14) !important;
+    border: 1px solid rgba(56, 189, 248, 0.35) !important;
+    border-left: 4px solid #38bdf8 !important;
+    border-radius: 8px !important;
+    color: #e2e8f0 !important;
+  }
+  html[data-theme="dark"] #wfStatusDescription {
+    color: #e2e8f0 !important;
+  }
+  html[data-theme="dark"] #wfStatusDescription strong {
+    color: #7dd3fc !important;
+  }
+  html[data-theme="dark"] #wfStatusDescription strong.wf-desc-approved,
+  html[data-theme="dark"] #wfStatusDescription strong[style*="#166534" i] {
+    color: #6ee7b7 !important;
+  }
+  html[data-theme="dark"] #wfStatusDescription strong.wf-desc-revision,
+  html[data-theme="dark"] #wfStatusDescription strong[style*="#92400e" i] {
+    color: #fcd34d !important;
+  }
+  html[data-theme="dark"] #wfStatusDescription strong.wf-desc-returned,
+  html[data-theme="dark"] #wfStatusDescription strong[style*="#b91c1c" i] {
+    color: #fda4af !important;
+  }
+  html[data-theme="dark"] #wfSignaturesSummary {
+    color: #e2e8f0 !important;
+  }
+  html[data-theme="dark"] #wfSignaturesSummary strong {
+    color: #7dd3fc !important;
+  }
+
+  /* Approved & Locked Warning Card */
+  html[data-theme="dark"] #syllabusApprovedLockBanner,
+  html[data-theme="dark"] .srg-lock-banner--approved {
+    background: rgba(244, 63, 94, 0.12) !important;
+    border: 1px solid rgba(251, 113, 133, 0.35) !important;
+    border-radius: 12px !important;
+    color: #e2e8f0 !important;
+    box-shadow: none !important;
+  }
+  html[data-theme="dark"] #syllabusApprovedLockBanner h4,
+  html[data-theme="dark"] .srg-lock-banner--approved h4 {
+    color: #fda4af !important;
+  }
+  html[data-theme="dark"] #syllabusApprovedLockBanner .srg-lock-sub,
+  html[data-theme="dark"] #syllabusApprovedLockBanner div[style*="color:#7f1d1d" i],
+  html[data-theme="dark"] .srg-lock-banner--approved .srg-lock-sub {
+    color: #e2e8f0 !important;
+  }
+  html[data-theme="dark"] #syllabusApprovedLockBanner .srg-lock-action-btn,
+  html[data-theme="dark"] #syllabusApprovedLockBanner button.btn-danger,
+  html[data-theme="dark"] .srg-lock-banner--approved .srg-lock-action-btn,
+  html[data-theme="dark"] .srg-lock-banner--approved button.btn-danger {
+    background: rgba(225, 29, 72, 0.28) !important;
+    color: #ffe4e6 !important;
+    border: 1px solid rgba(251, 113, 133, 0.55) !important;
+    box-shadow: none !important;
+  }
+  html[data-theme="dark"] #syllabusApprovedLockBanner .srg-lock-action-btn:hover,
+  html[data-theme="dark"] #syllabusApprovedLockBanner button.btn-danger:hover,
+  html[data-theme="dark"] .srg-lock-banner--approved .srg-lock-action-btn:hover,
+  html[data-theme="dark"] .srg-lock-banner--approved button.btn-danger:hover {
+    background: #be123c !important;
+    color: #ffe4e6 !important;
+    border-color: rgba(251, 113, 133, 0.78) !important;
+  }
+
+  /* Cohesive Bypass Audit Log */
+  html[data-theme="dark"] .srg-bypass-log {
+    border-radius: 10px !important;
+    background: #1e293b !important;
+    border: 1px solid #334155 !important;
+    color: #cbd5e1 !important;
+  }
+  html[data-theme="dark"] .srg-bypass-log summary {
+    color: #f8fafc !important;
+  }
+  html[data-theme="dark"] .srg-bypass-entry {
+    background: #0f172a !important;
+    border-left-color: #f59e0b !important;
+    color: #cbd5e1 !important;
+  }
+
+  /* Student Acknowledgment (FM-USeP-MID-07) Panel */
+  html[data-theme="dark"] #studentAcknowledgmentCard {
+    background: #1e293b !important;
+    border: 1px solid #334155 !important;
+    border-radius: 12px !important;
+    color: #e2e8f0 !important;
+  }
+  html[data-theme="dark"] #studentAcknowledgmentCard > div:first-child {
+    border-bottom: 1px solid #334155 !important;
+  }
+  html[data-theme="dark"] #studentAcknowledgmentCard h3 {
+    color: #f8fafc !important;
+  }
+  html[data-theme="dark"] #studentAcknowledgmentCard div[style*="color:#64748b" i] {
+    color: #cbd5e1 !important;
+  }
+  html[data-theme="dark"] #studentAckProgressText {
+    color: #e2e8f0 !important;
+  }
+  html[data-theme="dark"] #studentAcknowledgmentCard .wf-ack-toolbar button,
+  html[data-theme="dark"] #studentAcknowledgmentCard > div:first-child button.btn {
+    font-weight: 700 !important;
+  }
+  html[data-theme="dark"] #studentAcknowledgmentCard .wf-ack-toolbar .btn-outline-success,
+  html[data-theme="dark"] #studentAcknowledgmentCard button.btn-outline-success {
+    background: rgba(16, 185, 129, 0.16) !important;
+    border: 1px solid rgba(52, 211, 153, 0.5) !important;
+    color: #86efac !important;
+  }
+  html[data-theme="dark"] #studentAcknowledgmentCard .wf-ack-toolbar .btn-outline-warning,
+  html[data-theme="dark"] #studentAcknowledgmentCard button.btn-outline-warning {
+    background: rgba(245, 158, 11, 0.16) !important;
+    border: 1px solid rgba(251, 191, 36, 0.5) !important;
+    color: #fcd34d !important;
+  }
+  html[data-theme="dark"] #studentAcknowledgmentCard .wf-ack-toolbar .btn-outline-secondary,
+  html[data-theme="dark"] #studentAcknowledgmentCard button.btn-outline-secondary {
+    background: #273549 !important;
+    border: 1px solid #475569 !important;
+    color: #f8fafc !important;
+  }
+  html[data-theme="dark"] #studentAcknowledgmentCard .wf-ack-toolbar .btn-outline-primary,
+  html[data-theme="dark"] #studentAcknowledgmentCard button.btn-outline-primary {
+    background: rgba(56, 189, 248, 0.14) !important;
+    border: 1px solid rgba(56, 189, 248, 0.48) !important;
+    color: #93c5fd !important;
+  }
+  html[data-theme="dark"] #studentAckListContainer {
+    background: #0f172a !important;
+    border: 1px solid #334155 !important;
+    color: #e2e8f0 !important;
+  }
+  html[data-theme="dark"] #studentAckListContainer .wf-ack-table thead tr,
+  html[data-theme="dark"] #studentAckListContainer table thead tr {
+    background: #273549 !important;
+    border-bottom: 1px solid #334155 !important;
+    color: #f1f5f9 !important;
+  }
+  html[data-theme="dark"] #studentAckListContainer .wf-ack-table thead th,
+  html[data-theme="dark"] #studentAckListContainer table thead th {
+    background: #273549 !important;
+    color: #f1f5f9 !important;
+    border-color: #334155 !important;
+  }
+  html[data-theme="dark"] #studentAckListContainer .wf-ack-table tbody tr,
+  html[data-theme="dark"] #studentAckListContainer table tbody tr {
+    border-bottom: 1px solid #334155 !important;
+    color: #e2e8f0 !important;
+  }
+  html[data-theme="dark"] #studentAckListContainer table tbody tr[style*="#f0fdf4" i] {
+    background: rgba(16, 185, 129, 0.10) !important;
+  }
+  html[data-theme="dark"] #studentAckListContainer table tbody td {
+    border-color: #334155 !important;
+    color: #e2e8f0 !important;
+  }
+  html[data-theme="dark"] #studentAckListContainer table tbody img {
+    background: var(--usep-sig-surface, #e2e8f0) !important;
+    border-color: #475569 !important;
+  }
+
+  /* Role Test Switcher (Admin Only) */
+  html[data-theme="dark"] #roleTestSwitcherBar {
+    background: #162032 !important;
+    border: 1px solid #334155 !important;
+    color: #cbd5e1 !important;
+  }
+  html[data-theme="dark"] #roleTestSwitcherBar strong {
+    color: #f8fafc !important;
+  }
+  html[data-theme="dark"] #roleTestSwitcherBar .btn-outline-secondary {
+    background: #1e293b !important;
+    border: 1px solid #475569 !important;
+    color: #e2e8f0 !important;
+  }
+  html[data-theme="dark"] #roleTestSwitcherBar .btn-outline-secondary:hover {
+    background: #334155 !important;
+    color: #f8fafc !important;
+  }
+  html[data-theme="dark"] #roleTestSwitcherBar select,
+  html[data-theme="dark"] #moreFacultySwitcher {
+    background: #0f172a !important;
+    color: #f1f5f9 !important;
+    border: 1px solid #475569 !important;
+  }
+
+  /* Class Record Workflow Banner & Badges */
+  html[data-theme="dark"] #crWorkflowBanner {
+    background: #1e293b !important;
+    border: 1px solid #334155 !important;
+    border-radius: 12px !important;
+    color: #e2e8f0 !important;
+  }
+  html[data-theme="dark"] #crStepperContainer {
+    border-top-color: #334155 !important;
+  }
+  html[data-theme="dark"] #crStatusBadge {
+    border: 1px solid rgba(56, 189, 248, 0.35) !important;
+  }
+  html[data-theme="dark"] #crGradeFreezeBadge {
+    background: rgba(244, 63, 94, 0.16) !important;
+    color: #fda4af !important;
+    border: 1px solid rgba(251, 113, 133, 0.4) !important;
+  }
+  html[data-theme="dark"] #classRecordFrozenBanner {
+    background: rgba(245, 158, 11, 0.14) !important;
+    border: 1px solid rgba(251, 191, 36, 0.38) !important;
+    color: #fcd34d !important;
+  }
+
+  /* Receipt of Scores & Paper KPI Cards, Badges & Table */
+  html[data-theme="dark"] #receiptAckTabContent > .card,
+  html[data-theme="dark"] #tab-receipt-ack .card {
+    background: #1e293b !important;
+    border: 1px solid #334155 !important;
+    border-radius: 12px !important;
+    color: #e2e8f0 !important;
+  }
+  html[data-theme="dark"] #receiptAckTabContent .card h2 {
+    color: #f8fafc !important;
+  }
+  html[data-theme="dark"] #receiptAckTabContent .receipt-kpi-card,
+  html[data-theme="dark"] #receiptAckTabContent .card div[style*="grid-template-columns"] > div {
+    background: #162032 !important;
+    border: 1px solid #334155 !important;
+    border-radius: 10px !important;
+  }
+  html[data-theme="dark"] #receiptAckTabContent .receipt-kpi-card--students > div:first-child,
+  html[data-theme="dark"] #receiptAckTabContent .card div[style*="grid-template-columns"] > div:nth-child(1) > div:first-child {
+    color: #cbd5e1 !important;
+  }
+  html[data-theme="dark"] #receiptAckTotalStudents {
+    color: #f8fafc !important;
+  }
+  html[data-theme="dark"] #receiptAckTabContent .receipt-kpi-card--items > div:first-child,
+  html[data-theme="dark"] #receiptAckTabContent .card div[style*="grid-template-columns"] > div:nth-child(2) > div:first-child {
+    color: #cbd5e1 !important;
+  }
+  html[data-theme="dark"] #receiptAckTotalItems {
+    color: #7dd3fc !important;
+  }
+  html[data-theme="dark"] #receiptAckTabContent .receipt-kpi-card--confirmed,
+  html[data-theme="dark"] #receiptAckTabContent .card div[style*="grid-template-columns"] > div:nth-child(3) {
+    background: rgba(16, 185, 129, 0.16) !important;
+    border-color: rgba(16, 185, 129, 0.35) !important;
+  }
+  html[data-theme="dark"] #receiptAckTabContent .receipt-kpi-card--confirmed > div:first-child,
+  html[data-theme="dark"] #receiptAckTabContent .card div[style*="grid-template-columns"] > div:nth-child(3) > div:first-child,
+  html[data-theme="dark"] #receiptAckTotalConfirmed {
+    color: #6ee7b7 !important;
+  }
+  html[data-theme="dark"] #receiptAckTabContent .receipt-kpi-card--rate,
+  html[data-theme="dark"] #receiptAckTabContent .card div[style*="grid-template-columns"] > div:nth-child(4) {
+    background: rgba(245, 158, 11, 0.14) !important;
+    border-color: rgba(251, 191, 36, 0.35) !important;
+  }
+  html[data-theme="dark"] #receiptAckTabContent .receipt-kpi-card--rate > div:first-child,
+  html[data-theme="dark"] #receiptAckTabContent .card div[style*="grid-template-columns"] > div:nth-child(4) > div:first-child,
+  html[data-theme="dark"] #receiptAckCompletionRate {
+    color: #fcd34d !important;
+  }
+  html[data-theme="dark"] #receiptAckThresholdBadge {
+    border-radius: 999px;
+    border: 1px solid #475569 !important;
+    background: #1e293b !important;
+    color: #cbd5e1 !important;
+  }
+  html[data-theme="dark"] #receiptAckThresholdBadge.is-warning,
+  html[data-theme="dark"] #receiptAckThresholdBadge[style*="#fef3c7" i],
+  html[data-theme="dark"] #receiptAckThresholdBadge[style*="#fefce8" i],
+  html[data-theme="dark"] #receiptAckThresholdBadge[style*="#fffbeb" i] {
+    background: rgba(245, 158, 11, 0.16) !important;
+    border-color: rgba(251, 191, 36, 0.4) !important;
+    color: #fcd34d !important;
+  }
+  html[data-theme="dark"] #receiptAckThresholdBadge.is-eligible,
+  html[data-theme="dark"] #receiptAckThresholdBadge[style*="#dcfce7" i],
+  html[data-theme="dark"] #receiptAckThresholdBadge[style*="#f0fdf4" i] {
+    background: rgba(16, 185, 129, 0.16) !important;
+    border-color: rgba(16, 185, 129, 0.38) !important;
+    color: #6ee7b7 !important;
+  }
+  html[data-theme="dark"] #receiptAckThresholdBadge.is-empty {
+    background: #1e293b !important;
+    border-color: #334155 !important;
+    color: #94a3b8 !important;
+  }
+  html[data-theme="dark"] #receiptAckSearchInput {
+    background: #0f172a !important;
+    color: #f1f5f9 !important;
+    border: 1px solid #475569 !important;
+  }
+  html[data-theme="dark"] #receiptAckTable thead th {
+    background: #273549 !important;
+    color: #f1f5f9 !important;
+    border-color: #334155 !important;
+  }
+  html[data-theme="dark"] #receiptAckTable thead th[style*="#fefce8" i] {
+    background: rgba(245, 158, 11, 0.16) !important;
+    color: #fcd34d !important;
+    border-color: rgba(251, 191, 36, 0.35) !important;
+  }
+  html[data-theme="dark"] #receiptAckTable tbody td {
+    background: #0f172a !important;
+    color: #e2e8f0 !important;
+    border-color: #334155 !important;
+  }
+  html[data-theme="dark"] #receiptAckTable tbody td[style*="#f0fdf4" i] {
+    background: rgba(16, 185, 129, 0.12) !important;
+  }
+  html[data-theme="dark"] #receiptAckTable tbody td[style*="#fefce8" i] {
+    background: rgba(245, 158, 11, 0.12) !important;
+    color: #fcd34d !important;
+  }
+  html[data-theme="dark"] #receiptAckTable tbody div[style*="#dcfce7" i],
+  html[data-theme="dark"] #receiptAckTable tbody span[style*="#dcfce7" i] {
+    background: rgba(16, 185, 129, 0.18) !important;
+    color: #6ee7b7 !important;
+    border-color: rgba(16, 185, 129, 0.38) !important;
+  }
+  html[data-theme="dark"] #receiptAckTable tbody span[style*="#f8fafc" i] {
+    background: #1e293b !important;
+    color: #94a3b8 !important;
+    border-color: #334155 !important;
+  }
+  html[data-theme="dark"] #receiptAckTable tbody span[style*="#eff6ff" i] {
+    background: rgba(56, 189, 248, 0.16) !important;
+    color: #7dd3fc !important;
+    border-color: rgba(56, 189, 248, 0.35) !important;
+  }
+  html[data-theme="dark"] #receiptAckTable tbody span[style*="#fee2e2" i] {
+    background: rgba(244, 63, 94, 0.16) !important;
+    color: #fda4af !important;
+    border-color: rgba(251, 113, 133, 0.38) !important;
+  }
+
+  /* Keep Syllabus Review Guard signature canvas/preview legible on dark matte pad */
+  html[data-theme="dark"] #sylInspectSigCanvas,
+  html[data-theme="dark"] #syllabusInspectionModal img[alt="Signature"] {
+    background: var(--usep-sig-surface, #e2e8f0) !important;
+    border-color: #475569 !important;
   }
 
   /* Mobile PWA Install Pop-Up Dark Theme */

@@ -283,6 +283,63 @@
     --usep-chart-label: #cbd5e1;
     --usep-sig-surface: #e2e8f0;
 
+    /* ---- Approval Stepper, Status Badges, Alerts & Acknowledgment Tokens (Dark v2.1.0) ---- */
+    --usep-wf-wrapper-bg: #111827;
+    --usep-wf-card-bg: #1e293b;
+    --usep-wf-border: #334155;
+    --usep-wf-rail-bg: #334155;
+    --usep-wf-progress-approved: #10b981;
+    --usep-wf-progress-active: #3b82f6;
+    --usep-wf-circle-border: #111827;
+    --usep-wf-circle-done-bg: #10b981;
+    --usep-wf-circle-done-text: #f8fafc;
+    --usep-wf-circle-idle-bg: #1e293b;
+    --usep-wf-circle-idle-text: #94a3b8;
+    --usep-wf-title-text: #e2e8f0;
+    --usep-wf-subtext: #cbd5e1;
+    --usep-wf-btn-bg: #273549;
+    --usep-wf-btn-hover-bg: #334155;
+    --usep-wf-btn-border: #475569;
+    --usep-wf-btn-text: #f1f5f9;
+
+    --usep-status-approved-bg: rgba(16, 185, 129, 0.16);
+    --usep-status-approved-text: #6ee7b7;
+    --usep-status-approved-border: rgba(16, 185, 129, 0.35);
+
+    --usep-info-callout-bg: rgba(14, 165, 233, 0.14);
+    --usep-info-callout-text: #7dd3fc;
+    --usep-info-callout-body: #e2e8f0;
+    --usep-info-callout-border: rgba(56, 189, 248, 0.35);
+    --usep-info-callout-accent: #38bdf8;
+
+    --usep-locked-alert-bg: rgba(244, 63, 94, 0.12);
+    --usep-locked-alert-heading: #fda4af;
+    --usep-locked-alert-text: #e2e8f0;
+    --usep-locked-alert-border: rgba(251, 113, 133, 0.35);
+    --usep-locked-alert-btn-bg: rgba(225, 29, 72, 0.28);
+    --usep-locked-alert-btn-hover: #be123c;
+    --usep-locked-alert-btn-text: #ffe4e6;
+    --usep-locked-alert-btn-border: rgba(251, 113, 133, 0.55);
+
+    --usep-ack-panel-bg: #1e293b;
+    --usep-ack-panel-border: #334155;
+    --usep-ack-list-bg: #0f172a;
+    --usep-ack-thead-bg: #273549;
+    --usep-ack-thead-text: #f1f5f9;
+    --usep-ack-row-border: #334155;
+    --usep-ack-row-text: #e2e8f0;
+
+    --usep-receipt-kpi-bg: #162032;
+    --usep-receipt-kpi-border: #334155;
+    --usep-receipt-kpi-students: #f8fafc;
+    --usep-receipt-kpi-items: #7dd3fc;
+    --usep-receipt-kpi-confirmed-bg: rgba(16, 185, 129, 0.16);
+    --usep-receipt-kpi-confirmed-border: rgba(16, 185, 129, 0.35);
+    --usep-receipt-kpi-confirmed-text: #6ee7b7;
+    --usep-receipt-kpi-rate-bg: rgba(245, 158, 11, 0.14);
+    --usep-receipt-kpi-rate-border: rgba(251, 191, 36, 0.35);
+    --usep-receipt-kpi-rate-text: #fcd34d;
+
     /* ---- Desaturated Semantic Status Colors (WCAG >= 4.5:1 on #1e293b) ---- */
     --usep-success: #34d399;
     --usep-success-bright: #6ee7b7;

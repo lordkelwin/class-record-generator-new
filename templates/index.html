@@ -1523,47 +1523,246 @@
       color: #ffffff;
     }
 
-    /* Side-by-Side Split Workspace: Curriculum Map (Left) + Curriculum Guide AI (Right) */
-    .fc-split-workspace {
+    /* Stacked Workspace: Curriculum Map (Top) + Curriculum Guide AI (Below) */
+    .fc-split-workspace,
+    .fc-stacked-workspace {
       display: flex;
+      flex-direction: column;
       align-items: stretch;
-      gap: 14px;
-      height: calc(100vh - 235px);
-      min-height: 620px;
-      max-height: 920px;
+      gap: 16px;
+      height: auto;
+      min-height: 0;
+      max-height: none;
       position: relative;
       width: 100%;
     }
     .fc-map-pane {
-      flex: 1 1 auto;
+      flex: none;
+      width: 100%;
       min-width: 0;
       display: flex;
       flex-direction: column;
-      height: 100%;
+      height: auto;
     }
     .fc-ai-pane {
-      flex: 0 0 430px;
-      width: 430px;
+      flex: none;
+      width: 100%;
+      max-width: 100%;
       min-width: 0;
-      height: 100%;
+      height: auto;
       display: flex;
       flex-direction: column;
-      transition: flex-basis 0.24s ease, width 0.24s ease, opacity 0.2s ease;
+      transition: opacity 0.2s ease;
     }
     .fc-split-workspace.pos-mode .fc-ai-pane {
-      flex: 0 0 540px;
-      width: 540px;
+      flex: none;
+      width: 100%;
     }
     .fc-split-workspace.ai-collapsed .fc-ai-pane {
-      flex: 0 0 0px;
-      width: 0;
-      opacity: 0;
-      overflow: hidden;
-      pointer-events: none;
-      margin-left: -14px;
+      display: none;
     }
     .fc-ai-mobile-backdrop {
-      display: none;
+      display: none !important;
+    }
+
+    /* Syllabus Approval Stepper, MID-07 & Receipt Completion Semantic Hooks (Light Mode Defaults) */
+    .wf-badge--draft {
+      background: var(--usep-surface-subtle, #e2e8f0);
+      color: var(--usep-text-secondary, #334155);
+      border: 1px solid var(--usep-border, #cbd5e1);
+    }
+    .wf-badge--returned {
+      background: var(--usep-danger-bg, #fee2e2);
+      color: var(--usep-danger-dark, #991b1b);
+      border: 1px solid #fca5a5;
+    }
+    .wf-badge--in-review {
+      background: var(--usep-warning-bg, #fef3c7);
+      color: var(--usep-warning-dark, #92400e);
+      border: 1px solid #fcd34d;
+    }
+    .wf-badge--revision {
+      background: var(--usep-warning-bg, #fef3c7);
+      color: var(--usep-warning-dark, #92400e);
+      border: 1px solid #fbbf24;
+    }
+    .wf-badge--approved {
+      background: var(--usep-success-bg, #dcfce7);
+      color: var(--usep-success-dark, #166534);
+      border: 1px solid #86efac;
+    }
+    .wf-stepper-rail {
+      background: #e2e8f0;
+    }
+    #wfProgressBar {
+      background: #2563eb;
+    }
+    #wfProgressBar.wf-progress-approved {
+      background: #16a34a;
+    }
+    .wf-circle {
+      border: 3px solid #ffffff;
+      background: #e2e8f0;
+      color: #64748b;
+    }
+    .wf-circle.wf-circle-done {
+      background: #16a34a;
+      color: #ffffff;
+    }
+    .wf-circle.wf-circle-active {
+      background: #2563eb;
+      color: #ffffff;
+    }
+    .wf-circle.wf-circle-pending {
+      background: #e2e8f0;
+      color: #64748b;
+    }
+    .wf-step-title {
+      font-size: 0.73rem;
+      font-weight: 700;
+      color: #1e293b;
+    }
+    .wf-step-sub {
+      font-size: 0.65rem;
+      color: #64748b;
+    }
+    .wf-st-done {
+      color: #16a34a;
+      font-weight: 700;
+    }
+    .wf-st-ts {
+      color: #475569;
+    }
+    .wf-st-wait {
+      color: #d97706;
+      font-weight: 700;
+    }
+    .wf-st-wait-name {
+      color: #0f172a;
+      font-weight: 600;
+    }
+    .wf-st-pending {
+      color: #94a3b8;
+    }
+    .wf-desc-approved {
+      color: #166534;
+    }
+    .wf-desc-revision {
+      color: #92400e;
+    }
+    .wf-desc-returned {
+      color: #b91c1c;
+    }
+    .wf-ack-badge-met {
+      background: #dcfce7;
+      color: #15803d;
+      border: 1px solid #86efac;
+      margin-left: 6px;
+      padding: 2px 8px;
+      border-radius: 8px;
+      font-size: 0.72rem;
+    }
+    .wf-ack-badge-pending {
+      background: #fef3c7;
+      color: #92400e;
+      border: 1px solid #fde68a;
+      margin-left: 6px;
+      padding: 2px 8px;
+      border-radius: 8px;
+      font-size: 0.72rem;
+    }
+    .receipt-kpi-card {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 12px 14px;
+      text-align: center;
+    }
+    .receipt-kpi-card--confirmed {
+      background: #f0fdf4;
+      border-color: #bbf7d0;
+    }
+    .receipt-kpi-card--rate {
+      background: #fefce8;
+      border-color: #fef08a;
+    }
+    .receipt-kpi-label {
+      font-size: 0.75rem;
+      color: #64748b;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .receipt-kpi-card--confirmed .receipt-kpi-label { color: #15803d; }
+    .receipt-kpi-card--rate .receipt-kpi-label { color: #854d0e; }
+    .receipt-kpi-value {
+      font-size: 1.5rem;
+      font-weight: 800;
+      color: #0f172a;
+      margin-top: 2px;
+    }
+    .receipt-kpi-card--items .receipt-kpi-value { color: #0369a1; }
+    .receipt-kpi-card--confirmed .receipt-kpi-value { color: #16a34a; }
+    .receipt-kpi-card--rate .receipt-kpi-value { color: #ca8a04; }
+    .receipt-kpi-sub {
+      color: #854d0e;
+      font-weight: 600;
+    }
+    .receipt-threshold-badge {
+      padding: 9px 14px;
+      border-radius: 8px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      border: 1px solid transparent;
+    }
+    .receipt-threshold-eligible {
+      background: #f0fdf4;
+      color: #166534;
+      border-color: #86efac;
+    }
+    .receipt-threshold-pending {
+      background: #fffbeb;
+      color: #92400e;
+      border-color: #fcd34d;
+    }
+    .receipt-threshold-empty {
+      background: #f8fafc;
+      color: #475569;
+      border-color: #cbd5e1;
+    }
+    .receipt-ack-cell-acked {
+      background: #f0fdf4;
+    }
+    .receipt-ack-cell-pending {
+      background: #ffffff;
+    }
+    .receipt-ack-badge-ok {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 0.68rem;
+      font-weight: 700;
+      background: #dcfce7;
+      color: #15803d;
+      border: 1px solid #86efac;
+    }
+    .receipt-ack-badge-pending {
+      font-size: 0.68rem;
+      color: #94a3b8;
+      padding: 2px 5px;
+      border-radius: 3px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+    }
+    .receipt-ack-ratio-cell {
+      background: #fefce8;
+      color: #854d0e;
     }
     .flowchart-header-card {
       background: var(--usep-surface, #ffffff);
@@ -1678,10 +1877,11 @@
       border: 1px solid var(--usep-border, #cbd5e1);
       border-radius: 12px;
       overflow: auto;
-      flex: 1 1 auto;
-      min-height: 540px;
+      flex: none;
+      width: 100%;
+      min-height: 420px;
       max-height: none;
-      height: 100%;
+      height: clamp(460px, 60vh, 720px);
       position: relative;
       box-shadow: inset 0 2px 6px rgba(0,0,0,0.04);
     }
@@ -2359,11 +2559,13 @@
       transform: translateY(-2px) scale(1.03);
       box-shadow: 0 6px 22px rgba(79, 70, 229, 0.60);
     }
-    .fc-ai-drawer {
+    .fc-ai-drawer,
+    #curriculumAiDrawer {
       position: static;
       width: 100%;
       max-width: 100%;
-      height: 100%;
+      height: auto;
+      min-height: 420px;
       max-height: none;
       background: var(--usep-surface, #ffffff);
       border: 1px solid var(--usep-border, #cbd5e1);
@@ -2374,75 +2576,30 @@
       flex-direction: column;
       overflow: hidden;
     }
-    @media (min-width: 1024px) {
-      .fc-ai-pane .fc-ai-drawer.fc-ai-drawer--wide {
-        width: 100%;
-        max-width: 100%;
-        height: 100%;
-        max-height: none;
-      }
-      .fc-split-workspace.ai-collapsed .fc-ai-pane .fc-ai-drawer {
-        visibility: hidden;
-      }
+    .fc-ai-pane .fc-ai-drawer.fc-ai-drawer--wide {
+      width: 100%;
+      max-width: 100%;
+      height: auto;
+      min-height: 420px;
+      max-height: none;
+    }
+    .fc-split-workspace.ai-collapsed .fc-ai-pane .fc-ai-drawer {
+      visibility: visible;
     }
     @media (max-width: 1023.98px) {
-      .fc-split-workspace {
-        display: block;
-        height: auto;
-        min-height: 520px;
-        max-height: none;
-      }
-      .fc-map-pane {
-        height: auto;
-      }
       .flowchart-viewport {
-        min-height: 460px;
-        max-height: 75vh;
-        height: auto;
+        min-height: 380px;
+        height: clamp(380px, 55vh, 560px);
       }
-      .fc-ai-pane {
+      .fc-ai-pane .fc-ai-drawer,
+      #curriculumAiDrawer {
         position: static;
-        width: auto;
+        width: 100%;
+        max-width: 100%;
         height: auto;
-        flex: none;
-        opacity: 1 !important;
-        margin-left: 0 !important;
-        pointer-events: auto !important;
-      }
-      .fc-ai-mobile-backdrop.active {
-        display: block;
-        position: fixed;
-        inset: 0;
-        background: rgba(15, 23, 42, 0.52);
-        z-index: 1190;
-        backdrop-filter: blur(2px);
-      }
-      .fc-ai-pane .fc-ai-drawer {
-        position: fixed;
-        top: 0;
-        right: 0;
-        bottom: 0;
-        width: min(440px, 100vw);
-        max-width: 100vw;
-        height: 100dvh;
-        max-height: 100dvh;
-        border-radius: 0;
-        border-top: none;
-        border-right: none;
-        border-bottom: none;
-        z-index: 1200;
-        box-shadow: -8px 0 32px rgba(15, 23, 42, 0.28);
-        display: none;
-        animation: fcSlideInRight 0.22s ease-out;
-      }
-      .fc-ai-pane .fc-ai-drawer.fc-ai-mobile-open {
-        display: flex;
-      }
-      .fc-ai-pane .fc-ai-drawer.fc-ai-drawer--wide.fc-ai-mobile-open {
-        width: min(560px, 100vw);
-        max-width: 100vw;
-        height: 100dvh;
-        max-height: 100dvh;
+        min-height: 380px;
+        max-height: none;
+        border-radius: 12px;
       }
     }
     @keyframes fcSlideInRight {
@@ -2639,6 +2796,8 @@
     .fc-ai-drawer-body {
       flex: 1;
       overflow-y: auto;
+      min-height: 280px;
+      max-height: 540px;
       padding: 14px;
       background: #f8fafc;
       display: flex;
@@ -4040,50 +4199,50 @@
       <div style="padding:14px 16px 8px; overflow-x:auto; -webkit-overflow-scrolling:touch;">
         <div class="workflow-stepper-track" style="display:flex; align-items:flex-start; justify-content:space-between; position:relative; margin-bottom:14px; min-width:680px;">
           <!-- Progress Line -->
-          <div style="position:absolute; top:18px; left:40px; right:40px; height:3px; background:#e2e8f0; z-index:1;">
-            <div id="wfProgressBar" style="height:100%; width:0%; background:#2563eb; transition:width 0.3s ease;"></div>
+          <div class="wf-stepper-rail" style="position:absolute; top:18px; left:40px; right:40px; height:3px; z-index:1;">
+            <div id="wfProgressBar" style="height:100%; width:0%; transition:width 0.3s ease;"></div>
           </div>
           <!-- Step 1: Draft -->
           <div class="wf-step" id="step_draft" style="position:relative; z-index:2; text-align:center; min-width:80px;">
-            <div class="wf-circle" id="circle_draft" style="width:34px; height:34px; border-radius:50%; background:#2563eb; color:#fff; display:flex; align-items:center; justify-content:center; margin:0 auto 5px; font-weight:700; font-size:0.82rem; border:3px solid #fff; box-shadow:0 1px 3px rgba(0,0,0,0.15);">1</div>
-            <div style="font-size:0.73rem; font-weight:700; color:#1e293b;">Faculty Prep</div>
-            <div style="font-size:0.65rem; color:#64748b;">Drafting</div>
+            <div class="wf-circle wf-circle-active" id="circle_draft" style="width:34px; height:34px; border-radius:50%; display:flex; align-items:center; justify-content:center; margin:0 auto 5px; font-weight:700; font-size:0.82rem; box-shadow:0 1px 3px rgba(0,0,0,0.15);">1</div>
+            <div class="wf-step-title">Faculty Prep</div>
+            <div class="wf-step-sub">Drafting</div>
           </div>
           <!-- Step 2: Committee Members -->
           <div class="wf-step" id="step_committee_members" style="position:relative; z-index:2; text-align:center; min-width:95px;">
-            <div class="wf-circle" id="circle_committee_members" style="width:34px; height:34px; border-radius:50%; background:#e2e8f0; color:#64748b; display:flex; align-items:center; justify-content:center; margin:0 auto 5px; font-weight:700; font-size:0.82rem; border:3px solid #fff; box-shadow:0 1px 3px rgba(0,0,0,0.15);">2</div>
-            <div style="font-size:0.73rem; font-weight:700; color:#1e293b;">Members Review</div>
-            <div style="font-size:0.65rem; color:#64748b;">Checklist &amp; Signs</div>
+            <div class="wf-circle wf-circle-pending" id="circle_committee_members" style="width:34px; height:34px; border-radius:50%; display:flex; align-items:center; justify-content:center; margin:0 auto 5px; font-weight:700; font-size:0.82rem; box-shadow:0 1px 3px rgba(0,0,0,0.15);">2</div>
+            <div class="wf-step-title">Members Review</div>
+            <div class="wf-step-sub">Checklist &amp; Signs</div>
           </div>
           <!-- Step 3: Committee Chair -->
           <div class="wf-step" id="step_committee_chair" style="position:relative; z-index:2; text-align:center; min-width:95px;">
-            <div class="wf-circle" id="circle_committee_chair" style="width:34px; height:34px; border-radius:50%; background:#e2e8f0; color:#64748b; display:flex; align-items:center; justify-content:center; margin:0 auto 5px; font-weight:700; font-size:0.82rem; border:3px solid #fff; box-shadow:0 1px 3px rgba(0,0,0,0.15);">3</div>
-            <div style="font-size:0.73rem; font-weight:700; color:#1e293b;">Committee Chair</div>
-            <div style="font-size:0.65rem; color:#64748b;">Endorsement</div>
+            <div class="wf-circle wf-circle-pending" id="circle_committee_chair" style="width:34px; height:34px; border-radius:50%; display:flex; align-items:center; justify-content:center; margin:0 auto 5px; font-weight:700; font-size:0.82rem; box-shadow:0 1px 3px rgba(0,0,0,0.15);">3</div>
+            <div class="wf-step-title">Committee Chair</div>
+            <div class="wf-step-sub">Endorsement</div>
           </div>
           <!-- Step 4: Program Head -->
           <div class="wf-step" id="step_program_head" style="position:relative; z-index:2; text-align:center; min-width:90px;">
-            <div class="wf-circle" id="circle_program_head" style="width:34px; height:34px; border-radius:50%; background:#e2e8f0; color:#64748b; display:flex; align-items:center; justify-content:center; margin:0 auto 5px; font-weight:700; font-size:0.82rem; border:3px solid #fff; box-shadow:0 1px 3px rgba(0,0,0,0.15);">4</div>
-            <div style="font-size:0.73rem; font-weight:700; color:#1e293b;">Program Head</div>
-            <div style="font-size:0.65rem; color:#64748b;">Endorsement</div>
+            <div class="wf-circle wf-circle-pending" id="circle_program_head" style="width:34px; height:34px; border-radius:50%; display:flex; align-items:center; justify-content:center; margin:0 auto 5px; font-weight:700; font-size:0.82rem; box-shadow:0 1px 3px rgba(0,0,0,0.15);">4</div>
+            <div class="wf-step-title">Program Head</div>
+            <div class="wf-step-sub">Endorsement</div>
           </div>
           <!-- Step 5: QA Head Countersign -->
           <div class="wf-step" id="step_qa_head" style="position:relative; z-index:2; text-align:center; min-width:95px;">
-            <div class="wf-circle" id="circle_qa_head" style="width:34px; height:34px; border-radius:50%; background:#e2e8f0; color:#64748b; display:flex; align-items:center; justify-content:center; margin:0 auto 5px; font-weight:700; font-size:0.82rem; border:3px solid #fff; box-shadow:0 1px 3px rgba(0,0,0,0.15);">5</div>
-            <div style="font-size:0.73rem; font-weight:700; color:#1e293b;">College QA Head</div>
-            <div style="font-size:0.65rem; color:#64748b;">Countersign</div>
+            <div class="wf-circle wf-circle-pending" id="circle_qa_head" style="width:34px; height:34px; border-radius:50%; display:flex; align-items:center; justify-content:center; margin:0 auto 5px; font-weight:700; font-size:0.82rem; box-shadow:0 1px 3px rgba(0,0,0,0.15);">5</div>
+            <div class="wf-step-title">College QA Head</div>
+            <div class="wf-step-sub">Countersign</div>
           </div>
           <!-- Step 6: Student Acknowledgment -->
           <div class="wf-step" id="step_student_ack" style="position:relative; z-index:2; text-align:center; min-width:95px;">
-            <div class="wf-circle" id="circle_student_ack" style="width:34px; height:34px; border-radius:50%; background:#e2e8f0; color:#64748b; display:flex; align-items:center; justify-content:center; margin:0 auto 5px; font-weight:700; font-size:0.82rem; border:3px solid #fff; box-shadow:0 1px 3px rgba(0,0,0,0.15);">6</div>
-            <div style="font-size:0.73rem; font-weight:700; color:#1e293b;">Student Ack</div>
-            <div style="font-size:0.65rem; color:#64748b;">FM-USeP-MID-07</div>
+            <div class="wf-circle wf-circle-pending" id="circle_student_ack" style="width:34px; height:34px; border-radius:50%; display:flex; align-items:center; justify-content:center; margin:0 auto 5px; font-weight:700; font-size:0.82rem; box-shadow:0 1px 3px rgba(0,0,0,0.15);">6</div>
+            <div class="wf-step-title">Student Ack</div>
+            <div class="wf-step-sub">FM-USeP-MID-07</div>
           </div>
           <!-- Step 7: Dean Approval -->
           <div class="wf-step" id="step_dean" style="position:relative; z-index:2; text-align:center; min-width:90px;">
-            <div class="wf-circle" id="circle_dean" style="width:34px; height:34px; border-radius:50%; background:#e2e8f0; color:#64748b; display:flex; align-items:center; justify-content:center; margin:0 auto 5px; font-weight:700; font-size:0.82rem; border:3px solid #fff; box-shadow:0 1px 3px rgba(0,0,0,0.15);">7</div>
-            <div style="font-size:0.73rem; font-weight:700; color:#1e293b;">Dean Approval</div>
-            <div style="font-size:0.65rem; color:#64748b;">Lock-In &amp; Release</div>
+            <div class="wf-circle wf-circle-pending" id="circle_dean" style="width:34px; height:34px; border-radius:50%; display:flex; align-items:center; justify-content:center; margin:0 auto 5px; font-weight:700; font-size:0.82rem; box-shadow:0 1px 3px rgba(0,0,0,0.15);">7</div>
+            <div class="wf-step-title">Dean Approval</div>
+            <div class="wf-step-sub">Lock-In &amp; Release</div>
           </div>
         </div>
 
@@ -4107,7 +4266,7 @@
           </div>
         </div>
         <div>
-          <button type="button" class="btn btn-danger btn-sm" onclick="promptRequestSyllabusRevision()" style="font-weight:700; padding:7px 15px; box-shadow:0 2px 4px rgba(220,38,38,0.25);">
+          <button type="button" class="btn btn-danger btn-sm srg-lock-action-btn" onclick="promptRequestSyllabusRevision()" style="font-weight:700; padding:7px 15px; box-shadow:0 2px 4px rgba(220,38,38,0.25);">
             📝 Request Revision (Unlock Syllabus)
           </button>
         </div>
@@ -4126,7 +4285,7 @@
             </div>
           </div>
         </div>
-        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+        <div class="wf-ack-toolbar" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
           <button type="button" class="btn btn-outline-success btn-sm" onclick="openImportRosterModal()" title="Upload class roster via CSV or Excel">
             📥 Import Student List (.csv / .xlsx)
           </button>
@@ -5234,23 +5393,29 @@
       </div>
 
       <!-- Overview Metric Cards -->
-      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:12px; margin-bottom:18px;">
-        <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px 14px; text-align:center;">
-          <div style="font-size:0.75rem; color:#64748b; font-weight:700; text-transform:uppercase;">Enrolled Students</div>
-          <div id="receiptAckTotalStudents" style="font-size:1.5rem; font-weight:800; color:#0f172a; margin-top:2px;">0</div>
+      <div class="receipt-kpi-grid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:12px; margin-bottom:12px;">
+        <div class="receipt-kpi-card receipt-kpi-card--students">
+          <div class="receipt-kpi-label">Enrolled Students</div>
+          <div id="receiptAckTotalStudents" class="receipt-kpi-value">0</div>
         </div>
-        <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px 14px; text-align:center;">
-          <div style="font-size:0.75rem; color:#64748b; font-weight:700; text-transform:uppercase;">Total Assessment Tasks</div>
-          <div id="receiptAckTotalItems" style="font-size:1.5rem; font-weight:800; color:#0369a1; margin-top:2px;">0</div>
+        <div class="receipt-kpi-card receipt-kpi-card--items">
+          <div class="receipt-kpi-label">Total Assessment Tasks</div>
+          <div id="receiptAckTotalItems" class="receipt-kpi-value">0</div>
         </div>
-        <div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:12px 14px; text-align:center;">
-          <div style="font-size:0.75rem; color:#15803d; font-weight:700; text-transform:uppercase;">Confirmed Acknowledgments</div>
-          <div id="receiptAckTotalConfirmed" style="font-size:1.5rem; font-weight:800; color:#16a34a; margin-top:2px;">0</div>
+        <div class="receipt-kpi-card receipt-kpi-card--confirmed">
+          <div class="receipt-kpi-label">Confirmed Acknowledgments</div>
+          <div id="receiptAckTotalConfirmed" class="receipt-kpi-value">0</div>
         </div>
-        <div style="background:#fefce8; border:1px solid #fef08a; border-radius:8px; padding:12px 14px; text-align:center;">
-          <div style="font-size:0.75rem; color:#854d0e; font-weight:700; text-transform:uppercase;">Completion Rate</div>
-          <div id="receiptAckCompletionRate" style="font-size:1.5rem; font-weight:800; color:#ca8a04; margin-top:2px;">0.0%</div>
+        <div class="receipt-kpi-card receipt-kpi-card--rate">
+          <div class="receipt-kpi-label">Completion Rate</div>
+          <div id="receiptAckCompletionRate" class="receipt-kpi-value">0.0%</div>
+          <div id="receiptAckCompletionSub" class="receipt-kpi-sub" style="font-size:0.7rem; margin-top:2px;">0 / 0 students</div>
         </div>
+      </div>
+
+      <!-- 50% Minimum Completion Threshold Gate Status -->
+      <div id="receiptAckThresholdBadge" class="receipt-threshold-badge receipt-threshold-empty" style="margin-bottom:14px;">
+        No students enrolled yet — at least 50% student receipt completion is required before Class Record submission.
       </div>
 
       <!-- Search & Filters -->
@@ -5264,7 +5429,7 @@
 
       <!-- Main Tracking Grid -->
       <div style="overflow-x:auto; border:1px solid #e2e8f0; border-radius:8px;">
-        <table id="receiptAckTable" style="width:100%; border-collapse:collapse; font-size:0.8rem;">
+        <table id="receiptAckTable" class="receipt-ack-table" style="width:100%; border-collapse:collapse; font-size:0.8rem;">
           <thead id="receiptAckThead"></thead>
           <tbody id="receiptAckTbody"></tbody>
         </table>
@@ -5846,8 +6011,8 @@
       <!-- Curriculum-Wide CDIO Coverage Panel (Collapsible) -->
       <div id="fcCdioCoveragePanel" class="fc-cdio-coverage-panel" style="display:none;"></div>
 
-      <!-- Side-by-Side Split Workspace: Curriculum Map (Left) + Curriculum Guide AI (Right) -->
-      <div class="fc-split-workspace" id="fcSplitWorkspace">
+      <!-- Stacked Workspace: Curriculum Map (Top) + Curriculum Guide AI (Below) -->
+      <div class="fc-split-workspace fc-stacked-workspace" id="fcSplitWorkspace">
         <div class="fc-map-pane" id="fcMapPane">
       <div class="flowchart-viewport" id="flowchartViewport" onclick="onFlowchartCanvasClick(event)">
         <div class="flowchart-canvas" id="flowchartCanvas">
@@ -5887,7 +6052,7 @@
         <!-- Mobile Slide-Over Backdrop -->
         <div id="fcAiMobileBackdrop" class="fc-ai-mobile-backdrop" onclick="toggleCurriculumAiDrawer(false)"></div>
 
-        <!-- Right Pane: Docked Curriculum Guide AI Agent -->
+        <!-- Bottom Pane: Stacked Curriculum Guide AI Agent (Directly Below Map) -->
         <aside class="fc-ai-pane" id="fcAiPane" aria-label="Curriculum Guide AI Panel">
           <div class="fc-ai-drawer" id="curriculumAiDrawer">
             <div class="fc-ai-drawer-header">
@@ -17945,28 +18110,27 @@
     const badge = document.getElementById("wfStatusBadge");
     if (badge) {
       badge.textContent = wf.status_label || wf.status;
-      badge.className = "badge";
-      if (wf.status === "draft") {
-        badge.style.background = "var(--usep-surface-subtle, #e2e8f0)"; badge.style.color = "var(--usep-text-secondary, #334155)";
-      } else if (wf.status === "returned") {
-        badge.style.background = "var(--usep-danger-bg, #fee2e2)"; badge.style.color = "var(--usep-danger-dark, #991b1b)";
-      } else if (wf.status === "for_committee_review") {
-        badge.style.background = "var(--usep-warning-bg, #fef3c7)"; badge.style.color = "var(--usep-warning-dark, #92400e)";
-      } else if (wf.status === "for_committee_chair") {
-        badge.style.background = "var(--usep-warning-bg, #fef08a)"; badge.style.color = "var(--usep-warning-dark, #854d0e)";
-      } else if (wf.status === "for_program_head") {
-        badge.style.background = "var(--usep-info-bg, #e0e7ff)"; badge.style.color = "var(--usep-info-dark, #3730a3)";
-      } else if (wf.status === "for_qa_countersign") {
-        badge.style.background = "var(--usep-teal-bg, #f3e8ff)"; badge.style.color = "var(--usep-teal, #6b21a8)";
-      } else if (wf.status === "for_student_acknowledgment") {
-        badge.style.background = "var(--usep-info-bg, #e0f2fe)"; badge.style.color = "var(--usep-info-dark, #0369a1)";
-      } else if (wf.status === "for_dean_approval") {
-        badge.style.background = "var(--usep-info-bg, #dbeafe)"; badge.style.color = "var(--usep-info-dark, #1e40af)";
+      badge.style.background = "";
+      badge.style.color = "";
+      badge.style.borderColor = "";
+      let badgeMod = "wf-badge--draft";
+      if (wf.status === "returned") {
+        badgeMod = "wf-badge--returned";
+      } else if ([
+        "for_committee_review",
+        "for_committee_chair",
+        "for_program_head",
+        "for_qa_countersign",
+        "for_student_acknowledgment",
+        "for_dean_approval",
+      ].includes(wf.status)) {
+        badgeMod = "wf-badge--in-review";
       } else if (wf.status === "approved") {
-        badge.style.background = "var(--usep-success-bg, #dcfce7)"; badge.style.color = "var(--usep-success-dark, #166534)";
+        badgeMod = "wf-badge--approved";
       } else if (["revision_for_program_head", "revision_for_associate_dean", "revision_for_dean"].includes(wf.status)) {
-        badge.style.background = "var(--usep-warning-bg, #fef3c7)"; badge.style.color = "var(--usep-warning-dark, #92400e)";
+        badgeMod = "wf-badge--revision";
       }
+      badge.className = `badge ${badgeMod}`;
     }
 
     const cycleBadge = document.getElementById("wfCycleBadge");
@@ -17989,7 +18153,8 @@
     if (pBar) {
       const pct = Math.min(100, Math.round((curIdx / 6) * 100));
       pBar.style.width = `${pct}%`;
-      pBar.style.background = wf.status === "approved" ? "#16a34a" : "#2563eb";
+      pBar.style.background = "";
+      pBar.classList.toggle("wf-progress-approved", wf.status === "approved");
     }
 
     const circleMap = {
@@ -18008,17 +18173,18 @@
     for (let i = 0; i <= 6; i++) {
       const el = document.getElementById(circleMap[i]);
       if (!el) continue;
+      el.style.background = "";
+      el.style.color = "";
+      el.style.border = "";
+      el.classList.remove("wf-circle-done", "wf-circle-active", "wf-circle-pending");
       if (i < curIdx || wf.status === "approved") {
-        el.style.background = "#16a34a";
-        el.style.color = "#fff";
+        el.classList.add("wf-circle-done");
         el.innerHTML = "&#10003;";
       } else if (i === curIdx) {
-        el.style.background = "#2563eb";
-        el.style.color = "#fff";
+        el.classList.add("wf-circle-active");
         el.innerHTML = String(i + 1);
       } else {
-        el.style.background = "var(--usep-surface-subtle, #e2e8f0)";
-        el.style.color = "var(--usep-muted, #64748b)";
+        el.classList.add("wf-circle-pending");
         el.innerHTML = String(i + 1);
       }
 
@@ -18035,27 +18201,27 @@
           stepElem.appendChild(subTextEl);
         }
         if (i === 0) {
-          subTextEl.innerHTML = wf.submitted_at ? `<span style="color:#16a34a; font-weight:700;">Submitted:</span> ${formatWorkflowTimestamp(wf.submitted_at)}` : `<span style="color:#64748b;">In Drafting</span>`;
+          subTextEl.innerHTML = wf.submitted_at ? `<span class="wf-st-done">Submitted:</span> <span class="wf-st-ts">${formatWorkflowTimestamp(wf.submitted_at)}</span>` : `<span class="wf-st-pending">In Drafting</span>`;
         } else if (i === 1) { // committee_members
           const memList = (wf.committee_members || []).filter(m => m.role !== "Review Committee Chair");
           const memSigs = sigs.filter(s => s.step === "committee_members" || (s.step === "committee" && s.role !== "Review Committee Chair"));
           if (curIdx > 1 || wf.status === "approved") {
-            subTextEl.innerHTML = `<span style="color:#16a34a; font-weight:700;">✓ Members (${memSigs.length}/${memList.length || memSigs.length})</span>`;
+            subTextEl.innerHTML = `<span class="wf-st-done">✓ Members (${memSigs.length}/${memList.length || memSigs.length})</span>`;
           } else if (curIdx === 1) {
-            subTextEl.innerHTML = `<span style="color:#d97706; font-weight:700;">⏳ Members (${memSigs.length}/${memList.length || 2} signed)</span>`;
+            subTextEl.innerHTML = `<span class="wf-st-wait">⏳ Members (${memSigs.length}/${memList.length || 2} signed)</span>`;
           } else {
-            subTextEl.innerHTML = `<span style="color:#94a3b8;">Pending Prior Step</span>`;
+            subTextEl.innerHTML = `<span class="wf-st-pending">Pending Prior Step</span>`;
           }
         } else if (i === 2) { // committee_chair
           const chairSig = sigs.find(s => s.step === "committee_chair" || (s.step === "committee" && s.role === "Review Committee Chair"));
           if (chairSig) {
-            subTextEl.innerHTML = `<span style="color:#16a34a; font-weight:700;">✓ Chair: ${escapeHtml(chairSig.full_name)}</span><br><span style="color:#475569;">🕒 ${formatWorkflowTimestamp(chairSig.signed_at)}</span>`;
+            subTextEl.innerHTML = `<span class="wf-st-done">✓ Chair: ${escapeHtml(chairSig.full_name)}</span><br><span class="wf-st-ts">🕒 ${formatWorkflowTimestamp(chairSig.signed_at)}</span>`;
           } else if (curIdx === 2) {
             const chairMem = (wf.committee_members || []).find(m => m.role === "Review Committee Chair");
             const chairName = chairMem ? chairMem.name : (wf.assigned_committee_name || 'Committee Chair');
-            subTextEl.innerHTML = `<span style="color:#d97706; font-weight:700;">⏳ Waiting:</span> <span style="color:#0f172a; font-weight:600;">${escapeHtml(chairName)}</span>`;
+            subTextEl.innerHTML = `<span class="wf-st-wait">⏳ Waiting:</span> <span class="wf-st-wait-name">${escapeHtml(chairName)}</span>`;
           } else {
-            subTextEl.innerHTML = `<span style="color:#94a3b8;">Pending Members</span>`;
+            subTextEl.innerHTML = `<span class="wf-st-pending">Pending Members</span>`;
           }
         } else if (i === 5) { // student_ack
           const ackStats = normalizeStudentAckStats(wf.student_ack_stats, wf, (blueprint && blueprint.students) || []);
@@ -18064,22 +18230,22 @@
           const pendingCount = ackStats.pending_count;
 
           if (curIdx > 5 || wf.status === "approved") {
-            subTextEl.innerHTML = `<span style="color:#16a34a; font-weight:700;">✓ ${totalAck}/${totalEnrolled} Signed</span>` +
-                                  (pendingCount > 0 ? `<br><span style="color:#64748b; font-size:0.7rem;">${pendingCount} Pending (${ackStats.percentage}%)</span>` : `<br><span style="color:#16a34a; font-size:0.7rem;">100% Complete</span>`);
+            subTextEl.innerHTML = `<span class="wf-st-done">✓ ${totalAck}/${totalEnrolled} Signed</span>` +
+                                  (pendingCount > 0 ? `<br><span class="wf-st-ts" style="font-size:0.7rem;">${pendingCount} Pending (${ackStats.percentage}%)</span>` : `<br><span class="wf-st-done" style="font-size:0.7rem;">100% Complete</span>`);
           } else if (curIdx === 5) {
-            subTextEl.innerHTML = `<span style="color:#d97706; font-weight:700;">⏳ ${totalAck}/${totalEnrolled} Signed</span><br><span style="color:#b45309; font-size:0.7rem;">${pendingCount} Pending</span>`;
+            subTextEl.innerHTML = `<span class="wf-st-wait">⏳ ${totalAck}/${totalEnrolled} Signed</span><br><span class="wf-st-wait" style="font-size:0.7rem;">${pendingCount} Pending</span>`;
           } else {
-            subTextEl.innerHTML = `<span style="color:#94a3b8;">${totalAck}/${totalEnrolled} Signed</span><br><span style="color:#94a3b8; font-size:0.7rem;">Pending QA</span>`;
+            subTextEl.innerHTML = `<span class="wf-st-pending">${totalAck}/${totalEnrolled} Signed</span><br><span class="wf-st-pending" style="font-size:0.7rem;">Pending QA</span>`;
           }
         } else { // 3: program_head, 4: qa_head, 6: dean
           const sig = sigs.find(s => s.step === stepKeys[i]);
           if (sig) {
-            subTextEl.innerHTML = `<span style="color:#16a34a; font-weight:700;">✓ ${escapeHtml(sig.full_name)}</span><br><span style="color:#475569;">🕒 ${formatWorkflowTimestamp(sig.signed_at)}</span>`;
+            subTextEl.innerHTML = `<span class="wf-st-done">✓ ${escapeHtml(sig.full_name)}</span><br><span class="wf-st-ts">🕒 ${formatWorkflowTimestamp(sig.signed_at)}</span>`;
           } else if (i === curIdx) {
             const who = (i === 3 ? 'Program Head' : (i === 4 ? 'College QA Head' : 'Dean'));
-            subTextEl.innerHTML = `<span style="color:#d97706; font-weight:700;">⏳ Waiting:</span> <span style="color:#0f172a; font-weight:600;">${escapeHtml(who)}</span>`;
+            subTextEl.innerHTML = `<span class="wf-st-wait">⏳ Waiting:</span> <span class="wf-st-wait-name">${escapeHtml(who)}</span>`;
           } else {
-            subTextEl.innerHTML = `<span style="color:#94a3b8;">Pending Prior Step</span>`;
+            subTextEl.innerHTML = `<span class="wf-st-pending">Pending Prior Step</span>`;
           }
         }
       }
@@ -18252,7 +18418,7 @@
       } else if (wf.status === "returned") {
         const lastRet = [...(wf.history || [])].reverse().find(h => h.action === "returned");
         const rem = lastRet ? ` Remarks: "${escapeHtml(lastRet.remarks)}"` : "";
-        descEl.innerHTML = `<strong style="color:#b91c1c;">Status: Returned for Revision.</strong>${rem} Revise the indicated portions and resubmit.`;
+        descEl.innerHTML = `<strong class="wf-desc-returned">Status: Returned for Revision.</strong>${rem} Revise the indicated portions and resubmit.`;
       } else if (wf.status === "for_committee_review") {
         descEl.innerHTML = "<strong>Status: With Review Committee Members.</strong> Committee members evaluate syllabus using <em>FM-USeP-MID-02</em> and sign before chair endorsement.";
       } else if (wf.status === "for_committee_chair") {
@@ -18266,13 +18432,13 @@
       } else if (wf.status === "for_dean_approval") {
         descEl.innerHTML = "<strong>Status: With Dean.</strong> Final Dean approval and official lock-in.";
       } else if (wf.status === "approved") {
-        descEl.innerHTML = "<strong style=" + '"color:#166534;"' + ">Status: APPROVED &amp; LOCKED &#128274;.</strong> Syllabus is officially approved and locked from direct edits. Class record setup and grade recording are completely unlocked.";
+        descEl.innerHTML = `<strong class="wf-desc-approved">Status: APPROVED &amp; LOCKED &#128274;.</strong> Syllabus is officially approved and locked from direct edits. Class record setup and grade recording are completely unlocked.`;
       } else if (wf.status === "revision_for_program_head") {
-        descEl.innerHTML = "<strong style='color:#92400e;'>Status: REVISION REQUEST PENDING &#128221;.</strong> Awaiting Program Head endorsement. Forwarded to Dean for final approval.";
+        descEl.innerHTML = `<strong class="wf-desc-revision">Status: REVISION REQUEST PENDING &#128221;.</strong> Awaiting Program Head endorsement. Forwarded to Dean for final approval.`;
       } else if (wf.status === "revision_for_associate_dean") {
-        descEl.innerHTML = "<strong style='color:#92400e;'>Status: REVISION REQUEST PENDING &#128221;.</strong> Awaiting Associate Dean endorsement (Program Head Course). Forwarded to Dean for final approval.";
+        descEl.innerHTML = `<strong class="wf-desc-revision">Status: REVISION REQUEST PENDING &#128221;.</strong> Awaiting Associate Dean endorsement (Program Head Course). Forwarded to Dean for final approval.`;
       } else if (wf.status === "revision_for_dean") {
-        descEl.innerHTML = "<strong style='color:#92400e;'>Status: REVISION REQUEST PENDING &#128221;.</strong> Awaiting Dean's final approval to unlock syllabus for editing.";
+        descEl.innerHTML = `<strong class="wf-desc-revision">Status: REVISION REQUEST PENDING &#128221;.</strong> Awaiting Dean's final approval to unlock syllabus for editing.`;
       }
     }
 
@@ -18886,7 +19052,7 @@
               </div>
             </div>
             <div>
-              <button type="button" class="btn btn-danger btn-sm" onclick="promptRequestSyllabusRevision()" style="font-weight:700; padding:7px 15px; box-shadow:0 2px 4px rgba(220,38,38,0.25);">
+              <button type="button" class="btn btn-danger btn-sm srg-lock-action-btn" onclick="promptRequestSyllabusRevision()" style="font-weight:700; padding:7px 15px; box-shadow:0 2px 4px rgba(220,38,38,0.25);">
                 📝 Request Revision (Unlock Syllabus)
               </button>
             </div>
@@ -23360,30 +23526,58 @@
     if (actionButtons) {
       let btnsHtml = "";
       const canSubmitRole = wf.can_submit || (wf.status === "draft" || isReturned);
-      const ackStats = wf.assessment_ack_stats;
-      const meetsAck = Boolean(wf.is_ack_threshold_met || (ackStats && ackStats.meets_threshold));
+      const localAckStats = computeReceiptCompletionStats(blueprint);
+      const rawAckStats = wf.assessment_ack_stats;
+      const ackStats = rawAckStats ? Object.assign({}, localAckStats, rawAckStats) : localAckStats;
+      if (ackStats.total_students > 0) {
+        ackStats.min_required = Math.max(1, Math.ceil(ackStats.total_students * 0.50));
+        ackStats.additional_needed = Math.max(0, ackStats.min_required - (ackStats.students_acknowledged || 0));
+        ackStats.percentage = Math.round(((ackStats.students_acknowledged || 0) / ackStats.total_students) * 1000) / 10;
+        const hasConfirmed = (ackStats.total_confirmed_acks !== undefined) ? (ackStats.total_confirmed_acks > 0) : ((ackStats.students_acknowledged || 0) > 0);
+        ackStats.meets_threshold = Boolean(hasConfirmed && ((ackStats.students_acknowledged || 0) * 100 >= ackStats.total_students * 50));
+      } else {
+        ackStats.min_required = 0;
+        ackStats.additional_needed = 0;
+        ackStats.percentage = 0.0;
+        ackStats.meets_threshold = false;
+      }
+      const meetsAck = Boolean(ackStats.meets_threshold);
 
       if (wf.status === "draft" || isReturned) {
+        const ackedCount = ackStats.students_acknowledged || 0;
+        const totCount = ackStats.total_students || 0;
+        const pctStr = Number(ackStats.percentage || 0).toFixed(1);
+        const needCount = ackStats.additional_needed || 0;
         if (meetsAck) {
           btnsHtml += `
             <button class="btn btn-warning btn-sm" style="font-weight:700; color:#78350f; background:#fef3c7; border:1px solid #fde68a;" onclick="openSubmitClassRecordModal()">
               🔒 Finalize &amp; Submit Class Record
             </button>
-            <span class="badge" style="background:#dcfce7; color:#15803d; border:1px solid #86efac; padding:6px 10px; font-size:0.75rem; font-weight:700;">
-              ✓ Ack Ready: ${(ackStats ? ackStats.students_acknowledged : 1)}/${(ackStats ? ackStats.total_students : 1)} Signed
+            <span class="badge receipt-gate-badge receipt-gate-badge--ok" style="background:#dcfce7; color:#15803d; border:1px solid #86efac; padding:6px 10px; font-size:0.75rem; font-weight:700;">
+              ✓ &ge; 50% Receipt Rate Met (${ackedCount}/${totCount}, ${pctStr}%)
             </span>
           `;
         } else {
-          const ackedCount = ackStats ? ackStats.students_acknowledged : 0;
-          const totCount = ackStats ? ackStats.total_students : (blueprint.students ? blueprint.students.length : 0);
-          const pendCount = ackStats ? ackStats.pending_count : totCount;
-          const pendNames = ackStats && ackStats.pending_students ? ackStats.pending_students.join(", ") : "";
+          const pendCount = ackStats.pending_count != null ? ackStats.pending_count : Math.max(0, totCount - ackedCount);
+          const pendNames = ackStats.pending_students ? ackStats.pending_students.join(", ") : "";
+          let lockReason = "";
+          let badgeText = "";
+          if (totCount === 0) {
+            lockReason = "Locked: No students enrolled yet. Minimum 50% Receipt of Scores & Paper completion rate is required before Class Record submission.";
+            badgeText = "⏳ Receipt Rate: 0.0% (No students enrolled)";
+          } else if ((ackStats.total_items || 0) === 0) {
+            lockReason = "Locked: No assessment tasks defined yet. Minimum 50% Receipt of Scores & Paper completion rate is required before Class Record submission.";
+            badgeText = `⏳ Receipt Rate: 0.0% (No assessments defined)`;
+          } else {
+            lockReason = `Locked: Minimum 50% Receipt of Scores & Paper completion rate required (${ackedCount}/${totCount} students = ${pctStr}%; ${needCount} more student receipt${needCount === 1 ? '' : 's'} needed to reach 50%).`;
+            badgeText = `⏳ Receipt Rate: ${pctStr}% (${ackedCount}/${totCount} — need ${needCount} more for 50%)`;
+          }
           btnsHtml += `
-            <button class="btn btn-warning btn-sm" disabled style="opacity:0.65; cursor:not-allowed; font-weight:700; color:#78350f; background:#fef3c7; border:1px solid #fde68a;" title="Locked: Student assessment acknowledgment required before submission (${ackedCount}/${totCount} acknowledged, ${pendCount} pending).">
+            <button class="btn btn-warning btn-sm" disabled style="opacity:0.65; cursor:not-allowed; font-weight:700; color:#78350f; background:#fef3c7; border:1px solid #fde68a;" title="${escapeHtml(lockReason)}">
               🔒 Finalize &amp; Submit Class Record
             </button>
-            <span class="badge" style="background:#fffbeb; color:#b45309; border:1px solid #fcd34d; padding:6px 10px; font-size:0.75rem; font-weight:700;" title="Pending students: ${escapeHtml(pendNames)}">
-              ⏳ Ack Progress: ${ackedCount}/${totCount} signed (${pendCount} pending)
+            <span class="badge receipt-gate-badge receipt-gate-badge--pending" style="background:#fffbeb; color:#b45309; border:1px solid #fcd34d; padding:6px 10px; font-size:0.75rem; font-weight:700;" title="${escapeHtml(pendNames ? ('Pending students: ' + pendNames + ' (' + pendCount + ')') : lockReason)}">
+              ${escapeHtml(badgeText)}
             </span>
           `;
         }
@@ -23540,9 +23734,28 @@
 
   function openSubmitClassRecordModal() {
     const crWf = currentClassRecordWorkflow || (window.activeCourseDoc && window.activeCourseDoc.class_record_workflow);
-    const ackStats = crWf && crWf.assessment_ack_stats;
-    if (ackStats && !ackStats.meets_threshold) {
-      const msg = `Cannot finalize: Student assessment acknowledgment has not reached the required threshold (${ackStats.students_acknowledged}/${ackStats.total_students} signed, ${ackStats.pending_count} pending).`;
+    const localStats = computeReceiptCompletionStats(blueprint);
+    const rawStats = crWf && crWf.assessment_ack_stats;
+    const ackStats = rawStats ? Object.assign({}, localStats, rawStats) : localStats;
+    if (ackStats.total_students > 0) {
+      ackStats.min_required = Math.max(1, Math.ceil(ackStats.total_students * 0.50));
+      ackStats.additional_needed = Math.max(0, ackStats.min_required - (ackStats.students_acknowledged || 0));
+      ackStats.percentage = Math.round(((ackStats.students_acknowledged || 0) / ackStats.total_students) * 1000) / 10;
+      const hasConfirmed = (ackStats.total_confirmed_acks !== undefined) ? (ackStats.total_confirmed_acks > 0) : ((ackStats.students_acknowledged || 0) > 0);
+      ackStats.meets_threshold = Boolean(hasConfirmed && ((ackStats.students_acknowledged || 0) * 100 >= ackStats.total_students * 50));
+    } else {
+      ackStats.min_required = 0;
+      ackStats.additional_needed = 0;
+      ackStats.percentage = 0.0;
+      ackStats.meets_threshold = false;
+    }
+    if (!ackStats.meets_threshold) {
+      const pctStr = Number(ackStats.percentage || 0).toFixed(1);
+      const msg = ackStats.total_students === 0
+        ? "Cannot finalize Class Record: No students are enrolled yet. At least 50% Receipt of Scores & Paper completion rate is required."
+        : (ackStats.total_items === 0
+          ? "Cannot finalize Class Record: No assessment tasks are defined yet. At least 50% Receipt of Scores & Paper completion rate is required."
+          : `Cannot finalize Class Record: Receipt of Scores & Paper completion rate is ${pctStr}% (${ackStats.students_acknowledged}/${ackStats.total_students} students). At least 50% (${ackStats.min_required}/${ackStats.total_students}) is required — ${ackStats.additional_needed} more student receipt${ackStats.additional_needed === 1 ? '' : 's'} needed.`);
       if (typeof showToast === "function") {
         showToast(msg, "warning");
       } else {
@@ -24838,8 +25051,8 @@
             ? data.student_ack_stats.percentage
             : Math.round((count / totalStud) * 100);
           const thresholdBadge = ackStats.meets_threshold
-            ? `<span class="badge" style="background:#dcfce7; color:#15803d; border:1px solid #86efac; margin-left:6px; padding:2px 8px; border-radius:8px; font-size:0.72rem;">&#10003; &ge; 80% Threshold Met &rarr; Endorsed to Dean</span>`
-            : `<span class="badge" style="background:#fef3c7; color:#92400e; border:1px solid #fde68a; margin-left:6px; padding:2px 8px; border-radius:8px; font-size:0.72rem;">&#9203; Need ${ackStats.min_required}/${totalStud} (80%) for Dean Endorsement</span>`;
+            ? `<span class="badge wf-ack-badge-met">&#10003; &ge; 80% Threshold Met &rarr; Endorsed to Dean</span>`
+            : `<span class="badge wf-ack-badge-pending">&#9203; Need ${ackStats.min_required}/${totalStud} (80%) for Dean Endorsement</span>`;
           progressEl.innerHTML = `Student Acknowledgment Status: <strong>${count} of ${totalStud} enrolled students acknowledged (${pctDisplay}%)</strong> ${thresholdBadge}`;
         } else {
           progressEl.innerHTML = `Student Acknowledgment Status: <span style="color:#64748b; font-weight:normal;">No students enrolled yet. Use <strong>Import Student List</strong> or <strong>Manually Encode</strong> above.</span>`;
@@ -24861,7 +25074,7 @@
           `;
         } else {
           container.innerHTML = `
-            <table style="width:100%; border-collapse:collapse; font-size:0.75rem;">
+            <table class="wf-ack-table" style="width:100%; border-collapse:collapse; font-size:0.75rem;">
               <thead>
                 <tr style="background:#f1f5f9; border-bottom:1px solid #cbd5e1; text-align:left; color:#334155;">
                   <th style="padding:6px 10px; width:30px;">#</th>
@@ -25471,6 +25684,148 @@
   // ==========================================
   // ACKNOWLEDGEMENT OF RECEIPT OF SCORES & PAPER (SUB-RIBBON TAB 4)
   // ==========================================
+  function computeReceiptCompletionStats(bp) {
+    const src = bp || {};
+    const students = Array.isArray(src.students) ? src.students : [];
+    const categories = Array.isArray(src.categories) ? src.categories : [];
+    const allItems = [];
+    categories.forEach(cat => {
+      if (!cat || typeof cat !== "object") return;
+      (cat.items || []).forEach(it => {
+        if (it && typeof it === "object" && it.item_id) {
+          allItems.push(it);
+        }
+      });
+    });
+
+    const total_students = students.length;
+    const total_items = allItems.length;
+    const total_possible_acks = total_students * total_items;
+
+    if (total_students === 0) {
+      return {
+        total_students: 0,
+        total_items,
+        total_possible_acks: 0,
+        total_confirmed_acks: 0,
+        students_acknowledged: 0,
+        percentage: 0.0,
+        item_completion_percentage: 0.0,
+        min_required: 0,
+        additional_needed: 0,
+        min_threshold_pct: 50.0,
+        meets_threshold: false,
+        pending_count: 0,
+        pending_students: [],
+      };
+    }
+
+    const min_required = Math.max(1, Math.ceil(total_students * 0.50));
+    if (total_items === 0) {
+      return {
+        total_students,
+        total_items: 0,
+        total_possible_acks: 0,
+        total_confirmed_acks: 0,
+        students_acknowledged: 0,
+        percentage: 0.0,
+        item_completion_percentage: 0.0,
+        min_required,
+        additional_needed: min_required,
+        min_threshold_pct: 50.0,
+        meets_threshold: false,
+        pending_count: total_students,
+        pending_students: students.map(s => s.name || s.student_id || ""),
+      };
+    }
+
+    let students_acknowledged = 0;
+    let total_confirmed_acks = 0;
+    const pending_students = [];
+
+    students.forEach(st => {
+      const acks = (st && st.assessment_acknowledgments) || {};
+      let stConfirmed = 0;
+      allItems.forEach(it => {
+        const itAck = acks[it.item_id];
+        if (itAck && typeof itAck === "object" && itAck.acknowledged) {
+          stConfirmed++;
+          total_confirmed_acks++;
+        }
+      });
+      if (stConfirmed > 0) {
+        students_acknowledged++;
+      } else {
+        const sName = (st && (st.name || `${st.last_name || ""}, ${st.first_name || ""}`.replace(/^,\s*|,\s*$/g, "") || st.student_id)) || "";
+        pending_students.push(sName);
+      }
+    });
+
+    const percentage = Math.round((students_acknowledged / total_students) * 1000) / 10;
+    const item_completion_percentage = total_possible_acks > 0
+      ? Math.round((total_confirmed_acks / total_possible_acks) * 1000) / 10
+      : 0.0;
+    const additional_needed = Math.max(0, min_required - students_acknowledged);
+    const meets_threshold = (total_confirmed_acks > 0) && ((students_acknowledged * 100) >= (total_students * 50));
+
+    return {
+      total_students,
+      total_items,
+      total_possible_acks,
+      total_confirmed_acks,
+      students_acknowledged,
+      percentage,
+      item_completion_percentage,
+      min_required,
+      additional_needed,
+      min_threshold_pct: 50.0,
+      meets_threshold,
+      pending_count: pending_students.length,
+      pending_students,
+    };
+  }
+
+  function updateReceiptThresholdUI(stats) {
+    const totalStudentsEl = document.getElementById("receiptAckTotalStudents");
+    const totalItemsEl = document.getElementById("receiptAckTotalItems");
+    const totalConfirmedEl = document.getElementById("receiptAckTotalConfirmed");
+    const completionRateEl = document.getElementById("receiptAckCompletionRate");
+    const completionSubEl = document.getElementById("receiptAckCompletionSub");
+    const thresholdBadgeEl = document.getElementById("receiptAckThresholdBadge");
+
+    if (totalStudentsEl) totalStudentsEl.textContent = String(stats.total_students);
+    if (totalItemsEl) totalItemsEl.textContent = String(stats.total_items);
+    if (totalConfirmedEl) totalConfirmedEl.textContent = String(stats.total_confirmed_acks);
+    if (completionRateEl) completionRateEl.textContent = `${Number(stats.percentage || 0).toFixed(1)}%`;
+    if (completionSubEl) {
+      completionSubEl.textContent = `${stats.students_acknowledged} / ${stats.total_students} students (${stats.total_confirmed_acks}/${stats.total_possible_acks} item receipts)`;
+    }
+    if (thresholdBadgeEl) {
+      thresholdBadgeEl.classList.remove("receipt-threshold-eligible", "receipt-threshold-pending", "receipt-threshold-empty");
+      if (stats.total_students === 0) {
+        thresholdBadgeEl.classList.add("receipt-threshold-empty");
+        thresholdBadgeEl.innerHTML = `<span>ℹ️ No students enrolled yet — at least <strong>50%</strong> student receipt completion is required before Class Record submission.</span>`;
+      } else if (stats.total_items === 0) {
+        thresholdBadgeEl.classList.add("receipt-threshold-pending");
+        thresholdBadgeEl.innerHTML = `<span>⚠️ No assessment tasks defined yet — add assessments and collect at least <strong>50%</strong> student receipts (${stats.min_required}/${stats.total_students} students) before submitting.</span>`;
+      } else if (stats.meets_threshold) {
+        thresholdBadgeEl.classList.add("receipt-threshold-eligible");
+        thresholdBadgeEl.innerHTML = `<span>✓ <strong>&ge; 50% Eligible to Submit Class Record</strong> — ${stats.students_acknowledged}/${stats.total_students} students (${Number(stats.percentage).toFixed(1)}%) have acknowledged receipt of scores &amp; paper.</span><span>Item receipts: ${stats.total_confirmed_acks}/${stats.total_possible_acks} (${Number(stats.item_completion_percentage).toFixed(1)}%)</span>`;
+      } else {
+        thresholdBadgeEl.classList.add("receipt-threshold-pending");
+        thresholdBadgeEl.innerHTML = `<span>⚠️ Below 50% Minimum (${Number(stats.percentage).toFixed(1)}%) — Need <strong>${stats.additional_needed}</strong> more student receipt${stats.additional_needed === 1 ? '' : 's'} (${stats.students_acknowledged}/${stats.min_required} required of ${stats.total_students} enrolled) to submit Class Record.</span><span>Item receipts: ${stats.total_confirmed_acks}/${stats.total_possible_acks} (${Number(stats.item_completion_percentage).toFixed(1)}%)</span>`;
+      }
+    }
+
+    if (typeof currentClassRecordWorkflow === "object" && currentClassRecordWorkflow) {
+      currentClassRecordWorkflow.assessment_ack_stats = stats;
+      currentClassRecordWorkflow.is_ack_threshold_met = Boolean(stats.meets_threshold);
+      if (typeof renderClassRecordWorkflowBar === "function") {
+        renderClassRecordWorkflowBar();
+      }
+    }
+  }
+
   function renderReceiptAckTab() {
     if (!blueprint) return;
     const thead = document.getElementById("receiptAckThead");
@@ -25479,6 +25834,7 @@
 
     const students = blueprint.students || [];
     const categories = blueprint.categories || [];
+    const stats = computeReceiptCompletionStats(blueprint);
 
     // Collect all assessment items
     const allItems = [];
@@ -25508,14 +25864,6 @@
         });
       }
     });
-
-    const totalStudentsEl = document.getElementById("receiptAckTotalStudents");
-    const totalItemsEl = document.getElementById("receiptAckTotalItems");
-    const totalConfirmedEl = document.getElementById("receiptAckTotalConfirmed");
-    const completionRateEl = document.getElementById("receiptAckCompletionRate");
-
-    const totalPossibleAcks = students.length * allItems.length;
-    let totalConfirmedAcks = 0;
 
     let thRow1 = `
       <th rowspan="2" style="padding:8px; vertical-align:middle; text-align:center; width:45px; background:#f1f5f9; border:1px solid #cbd5e1;">#</th>
@@ -25547,10 +25895,7 @@
 
     if (!students.length) {
       tbody.innerHTML = `<tr><td colspan="${allItems.length + 5}" style="text-align:center; padding:30px; color:#64748b;">No students enrolled yet.</td></tr>`;
-      if (totalStudentsEl) totalStudentsEl.textContent = "0";
-      if (totalItemsEl) totalItemsEl.textContent = String(allItems.length);
-      if (totalConfirmedEl) totalConfirmedEl.textContent = "0";
-      if (completionRateEl) completionRateEl.textContent = "0.0%";
+      updateReceiptThresholdUI(stats);
       return;
     }
 
@@ -25570,7 +25915,6 @@
         const isAcked = Boolean(itAck.acknowledged);
         if (isAcked) {
           studentAckCount++;
-          totalConfirmedAcks++;
           const scoreVal = st.scores && st.scores[it.item_id] !== undefined ? st.scores[it.item_id] : '—';
           const ackDisplayTs = formatWorkflowTimestamp(itAck.acknowledged_at || '');
           const ackDateObj = parseManilaDateObj(itAck.acknowledged_at || '');
@@ -25578,17 +25922,17 @@
             ? ackDateObj.toLocaleDateString("en-US", { timeZone: "Asia/Manila", month: "short", day: "numeric", year: "numeric" })
             : (itAck.acknowledged_at ? itAck.acknowledged_at.split(' ')[0] : '');
           cells += `
-            <td style="padding:5px 6px; text-align:center; border:1px solid #e2e8f0; background:#f0fdf4;" title="Score: ${scoreVal} / ${it.max_score}&#10;Received paper & confirmed final score: ${escapeHtml(ackDisplayTs)}">
-              <div style="display:inline-flex; align-items:center; gap:3px; padding:2px 6px; border-radius:4px; font-size:0.68rem; font-weight:700; background:#dcfce7; color:#15803d; border:1px solid #86efac;">
+            <td class="receipt-ack-cell-acked" style="padding:5px 6px; text-align:center; border:1px solid #e2e8f0;" title="Score: ${scoreVal} / ${it.max_score}&#10;Received paper & confirmed final score: ${escapeHtml(ackDisplayTs)}">
+              <div class="receipt-ack-badge-ok">
                 ✓ Ack
               </div>
-              <div style="font-size:0.6rem; color:#15803d; margin-top:2px;">${escapeHtml(ackShortDate)}</div>
+              <div class="receipt-ack-date" style="font-size:0.6rem; color:#15803d; margin-top:2px;">${escapeHtml(ackShortDate)}</div>
             </td>
           `;
         } else {
           cells += `
-            <td style="padding:5px 6px; text-align:center; border:1px solid #e2e8f0; background:#ffffff;">
-              <span style="font-size:0.68rem; color:#94a3b8; padding:2px 5px; border-radius:3px; background:#f8fafc; border:1px solid #e2e8f0;">
+            <td class="receipt-ack-cell-pending" style="padding:5px 6px; text-align:center; border:1px solid #e2e8f0;">
+              <span class="receipt-ack-badge-pending">
                 ⏳ Pending
               </span>
             </td>
@@ -25600,11 +25944,11 @@
       const isComplete = allItems.length > 0 && studentAckCount === allItems.length;
 
       cells += `
-        <td style="padding:6px; text-align:center; border:1px solid #e2e8f0; font-weight:800; background:#fefce8; color:#854d0e;">
+        <td class="receipt-ack-ratio-cell" style="padding:6px; text-align:center; border:1px solid #e2e8f0; font-weight:800;">
           ${studentAckCount} / ${allItems.length}
         </td>
         <td style="padding:6px; text-align:center; border:1px solid #e2e8f0;">
-          <span style="display:inline-block; padding:3px 8px; border-radius:4px; font-size:0.72rem; font-weight:800; background:${isComplete ? '#dcfce7; color:#15803d;' : (studentAckCount > 0 ? '#eff6ff; color:#1d4ed8;' : '#fee2e2; color:#b91c1c;')}">
+          <span class="receipt-status-pill ${isComplete ? 'receipt-status-complete' : (studentAckCount > 0 ? 'receipt-status-partial' : 'receipt-status-none')}" style="display:inline-block; padding:3px 8px; border-radius:4px; font-size:0.72rem; font-weight:800; background:${isComplete ? '#dcfce7; color:#15803d;' : (studentAckCount > 0 ? '#eff6ff; color:#1d4ed8;' : '#fee2e2; color:#b91c1c;')}">
             ${isComplete ? '✓ Completed' : (studentAckCount > 0 ? `${stPct}% Partial` : 'None')}
           </span>
         </td>
@@ -25614,14 +25958,7 @@
     });
 
     tbody.innerHTML = tbodyHtml;
-
-    if (totalStudentsEl) totalStudentsEl.textContent = String(students.length);
-    if (totalItemsEl) totalItemsEl.textContent = String(allItems.length);
-    if (totalConfirmedEl) totalConfirmedEl.textContent = String(totalConfirmedAcks);
-    if (completionRateEl) {
-      const rate = totalPossibleAcks > 0 ? ((totalConfirmedAcks / totalPossibleAcks) * 100).toFixed(1) : "0.0";
-      completionRateEl.textContent = `${rate}%`;
-    }
+    updateReceiptThresholdUI(stats);
   }
 
   function filterReceiptAckTable() {
@@ -26794,7 +27131,7 @@ function setFlowchartZoom(zoomLevel) {
 
 /* ==================== CURRICULUM GUIDE AI AGENT ==================== */
 let curriculumAiConversation = [];
-let curriculumAiIsOpen = (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true);
+let curriculumAiIsOpen = true;
 let advisorActiveHighlights = null;
 let flowchartAiHighlightActive = false;
 let _fcAiResizeTimer = null;
@@ -26803,40 +27140,27 @@ function isCurriculumDesktopSplit() {
   return typeof window !== 'undefined' && window.innerWidth >= 1024;
 }
 
-function syncCurriculumAiPaneLayout(focusInput) {
+function syncCurriculumAiPaneLayout(focusInput, scrollIntoView) {
   const workspace = document.getElementById('fcSplitWorkspace');
+  const aiPane = document.getElementById('fcAiPane');
   const drawer = document.getElementById('curriculumAiDrawer');
   const trigger = document.getElementById('fcAiFloatingTrigger');
   const backdrop = document.getElementById('fcAiMobileBackdrop');
   const toggleBtn = document.getElementById('btnFlowchartToggleAi');
   if (!drawer) return;
 
-  const isDesktop = isCurriculumDesktopSplit();
-  // Ensure CSS classes drive visibility cleanly across viewport resizes
+  // Stacked vertical layout works identically on desktop and mobile (no fixed mobile slide-over)
   drawer.style.display = '';
-
-  if (isDesktop) {
-    if (workspace) {
-      workspace.classList.toggle('ai-collapsed', !curriculumAiIsOpen);
-    }
-    drawer.classList.remove('fc-ai-mobile-open');
-    drawer.setAttribute('aria-hidden', curriculumAiIsOpen ? 'false' : 'true');
-    if (backdrop) backdrop.classList.remove('active');
-    if (trigger) {
-      trigger.classList.toggle('fc-trigger-visible', !curriculumAiIsOpen);
-      trigger.style.display = '';
-    }
-  } else {
-    if (workspace) {
-      workspace.classList.remove('ai-collapsed');
-    }
-    drawer.classList.toggle('fc-ai-mobile-open', curriculumAiIsOpen);
-    drawer.setAttribute('aria-hidden', curriculumAiIsOpen ? 'false' : 'true');
-    if (backdrop) backdrop.classList.toggle('active', curriculumAiIsOpen);
-    if (trigger) {
-      trigger.classList.toggle('fc-trigger-visible', !curriculumAiIsOpen);
-      trigger.style.display = '';
-    }
+  drawer.classList.remove('fc-ai-mobile-open');
+  drawer.setAttribute('aria-hidden', curriculumAiIsOpen ? 'false' : 'true');
+  if (workspace) {
+    workspace.classList.add('fc-stacked-workspace');
+    workspace.classList.toggle('ai-collapsed', !curriculumAiIsOpen);
+  }
+  if (backdrop) backdrop.classList.remove('active');
+  if (trigger) {
+    trigger.classList.toggle('fc-trigger-visible', !curriculumAiIsOpen);
+    trigger.style.display = '';
   }
 
   if (toggleBtn) {
@@ -26854,14 +27178,23 @@ function syncCurriculumAiPaneLayout(focusInput) {
     if (curriculumAiConversation.length === 0) {
       initCurriculumAiWelcome();
     }
+    if (scrollIntoView && aiPane && typeof aiPane.scrollIntoView === 'function') {
+      setTimeout(() => {
+        try {
+          aiPane.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } catch (e) {
+          aiPane.scrollIntoView();
+        }
+      }, 60);
+    }
     if (focusInput) {
       const input = document.getElementById('curriculumAiInput');
-      if (input) setTimeout(() => input.focus(), 120);
+      if (input) setTimeout(() => input.focus(), 140);
     }
   }
 }
 
-function toggleCurriculumAiDrawer(forceOpen) {
+function toggleCurriculumAiDrawer(forceOpen, scrollIntoView) {
   const drawer = document.getElementById('curriculumAiDrawer');
   if (!drawer) return;
 
@@ -26871,7 +27204,8 @@ function toggleCurriculumAiDrawer(forceOpen) {
     curriculumAiIsOpen = !curriculumAiIsOpen;
   }
 
-  syncCurriculumAiPaneLayout(curriculumAiIsOpen);
+  const shouldScroll = typeof scrollIntoView === 'boolean' ? scrollIntoView : curriculumAiIsOpen;
+  syncCurriculumAiPaneLayout(curriculumAiIsOpen, shouldScroll);
 
   if (typeof renderFlowchartConnectors === 'function') {
     requestAnimationFrame(() => {
@@ -26883,18 +27217,12 @@ function toggleCurriculumAiDrawer(forceOpen) {
 
 if (typeof window !== 'undefined' && !window._fcAiSplitResizeBound) {
   window._fcAiSplitResizeBound = true;
-  let _wasFcDesktop = isCurriculumDesktopSplit();
   window.addEventListener('resize', () => {
     clearTimeout(_fcAiResizeTimer);
     _fcAiResizeTimer = setTimeout(() => {
-      const nowDesktop = isCurriculumDesktopSplit();
-      if (nowDesktop !== _wasFcDesktop) {
-        _wasFcDesktop = nowDesktop;
-        curriculumAiIsOpen = nowDesktop;
-      }
       const tabCurr = document.getElementById('tab-curriculum');
       if (tabCurr && tabCurr.classList.contains('active')) {
-        syncCurriculumAiPaneLayout(false);
+        syncCurriculumAiPaneLayout(false, false);
         if (typeof renderFlowchartConnectors === 'function') {
           renderFlowchartConnectors();
         }

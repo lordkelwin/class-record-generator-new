@@ -302,7 +302,7 @@
         margin-top: 8px;
         background: #f8fafc;
         border: 1px solid #cbd5e1;
-        border-radius: 8px;
+        border-radius: 10px;
         padding: 7px 10px;
         font-size: 0.75rem;
         color: #334155;
@@ -540,12 +540,27 @@
       }
 
       [data-theme="dark"] .srg-lock-banner--approved {
-        background: rgba(239, 68, 68, 0.16) !important;
-        border-color: rgba(248, 113, 113, 0.45) !important;
-        color: #F8FAFC !important;
+        background: rgba(244, 63, 94, 0.12) !important;
+        border: 1px solid rgba(251, 113, 133, 0.35) !important;
+        border-radius: 12px !important;
+        color: #E2E8F0 !important;
+        box-shadow: none !important;
       }
-      [data-theme="dark"] .srg-lock-banner--approved h4 { color: #FCA5A5 !important; }
-      [data-theme="dark"] .srg-lock-banner--approved .srg-lock-sub { color: #CBD5E1 !important; }
+      [data-theme="dark"] .srg-lock-banner--approved h4 { color: #FDA4AF !important; }
+      [data-theme="dark"] .srg-lock-banner--approved .srg-lock-sub { color: #E2E8F0 !important; }
+      [data-theme="dark"] .srg-lock-banner--approved .srg-lock-action-btn,
+      [data-theme="dark"] .srg-lock-banner--approved button.btn-danger {
+        background: rgba(225, 29, 72, 0.28) !important;
+        color: #FFE4E6 !important;
+        border: 1px solid rgba(251, 113, 133, 0.55) !important;
+        box-shadow: none !important;
+      }
+      [data-theme="dark"] .srg-lock-banner--approved .srg-lock-action-btn:hover,
+      [data-theme="dark"] .srg-lock-banner--approved button.btn-danger:hover {
+        background: #BE123C !important;
+        color: #FFE4E6 !important;
+        border-color: rgba(251, 113, 133, 0.75) !important;
+      }
 
       [data-theme="dark"] .srg-lock-banner--revision {
         background: rgba(245, 158, 11, 0.16) !important;
@@ -611,6 +626,7 @@
       [data-theme="dark"] .srg-bypass-log {
         background: #1E293B;
         border-color: #334155;
+        border-radius: 10px;
         color: #CBD5E1;
       }
       [data-theme="dark"] .srg-bypass-log summary { color: #F8FAFC; }

@@ -1078,10 +1078,24 @@ console.log('PWA_MOBILE_ONLY_CHECKS_PASSED');
             f"Found raw white inline style leaks in student_dashboard.html: {raw_white_leaks}",
         )
 
-        # 6e. templates/index.html split layout + inline <script> node --check
+        # 6e. templates/index.html stacked below-map layout + inline <script> node --check
         idx_html = INDEX_HTML.read_text(encoding="utf-8")
-        for marker in (".fc-split-workspace", "fc-map-pane", "fc-ai-pane"):
-            self.assertIn(marker, idx_html, f"Missing '{marker}' split-workspace contract in index.html.")
+        for marker in (".fc-split-workspace", "fc-stacked-workspace", "fc-map-pane", "fc-ai-pane"):
+            self.assertIn(marker, idx_html, f"Missing '{marker}' stacked workspace contract in index.html.")
+        self.assertRegex(
+            idx_html,
+            r"\.fc-split-workspace(?:[^{])*\{[^}]*flex-direction\s*:\s*column",
+            "Expected .fc-split-workspace to use flex-direction: column (stacked below-map layout).",
+        )
+        map_pane_pos = idx_html.find('id="fcMapPane"')
+        ai_pane_pos = idx_html.find('id="fcAiPane"')
+        self.assertNotEqual(map_pane_pos, -1, "Missing id=\"fcMapPane\" in templates/index.html.")
+        self.assertNotEqual(ai_pane_pos, -1, "Missing id=\"fcAiPane\" in templates/index.html.")
+        self.assertLess(
+            map_pane_pos,
+            ai_pane_pos,
+            "Expected #fcMapPane to precede #fcAiPane in DOM (AI panel stacked below map).",
+        )
 
         inline_scripts = _extract_inline_scripts(idx_html)
         self.assertGreater(len(inline_scripts), 0, "Expected inline <script> blocks in index.html.")

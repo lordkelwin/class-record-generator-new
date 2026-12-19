@@ -377,6 +377,81 @@
         "ctaText": "#0f172a",
         "dismissBg": "rgba(148, 163, 184, 0.16)",
         "dismissText": "{color.dark.text.secondary}"
+      },
+      "approvalStepper": {
+        "wrapperBg": "#111827",
+        "cardBg": "#1e293b",
+        "border": "#334155",
+        "railBg": "#334155",
+        "progressApproved": "#10b981",
+        "progressActive": "#3b82f6",
+        "circleBorder": "#111827",
+        "circleCompletedBg": "#10b981",
+        "circleCompletedText": "#f8fafc",
+        "circleInactiveBg": "#1e293b",
+        "circleInactiveText": "#94a3b8",
+        "titleText": "#e2e8f0",
+        "subtext": "#cbd5e1",
+        "doneText": "#6ee7b7",
+        "waitText": "#fcd34d",
+        "pendingText": "#94a3b8",
+        "buttonBg": "#273549",
+        "buttonHoverBg": "#334155",
+        "buttonBorder": "#475569",
+        "buttonText": "#f1f5f9"
+      },
+      "statusBadgeApproved": {
+        "bg": "rgba(16, 185, 129, 0.16)",
+        "text": "#6ee7b7",
+        "border": "rgba(16, 185, 129, 0.35)"
+      },
+      "infoCallout": {
+        "bg": "rgba(14, 165, 233, 0.14)",
+        "text": "#7dd3fc",
+        "bodyText": "#e2e8f0",
+        "border": "rgba(56, 189, 248, 0.35)",
+        "accentBorder": "#38bdf8"
+      },
+      "lockedAlert": {
+        "bg": "rgba(244, 63, 94, 0.12)",
+        "heading": "#fda4af",
+        "text": "#e2e8f0",
+        "border": "rgba(251, 113, 133, 0.35)",
+        "buttonBg": "rgba(225, 29, 72, 0.28)",
+        "buttonHoverBg": "#be123c",
+        "buttonText": "#ffe4e6",
+        "buttonBorder": "rgba(251, 113, 133, 0.55)"
+      },
+      "studentAckPanel": {
+        "bg": "#1e293b",
+        "border": "#334155",
+        "listBg": "#0f172a",
+        "toolbarBtnBg": "#273549",
+        "toolbarBtnHoverBg": "#334155",
+        "toolbarBtnBorder": "#475569",
+        "toolbarBtnText": "#f8fafc",
+        "theadBg": "#273549",
+        "theadText": "#f1f5f9",
+        "rowBorder": "#334155",
+        "rowText": "#e2e8f0"
+      },
+      "receiptScoresPanel": {
+        "kpiSurface": "#162032",
+        "kpiBorder": "#334155",
+        "kpiStudentsText": "#f8fafc",
+        "kpiItemsText": "#7dd3fc",
+        "kpiConfirmedBg": "rgba(16, 185, 129, 0.16)",
+        "kpiConfirmedBorder": "rgba(16, 185, 129, 0.35)",
+        "kpiConfirmedText": "#6ee7b7",
+        "kpiRateBg": "rgba(245, 158, 11, 0.14)",
+        "kpiRateBorder": "rgba(251, 191, 36, 0.35)",
+        "kpiRateText": "#fcd34d",
+        "badgeAckBg": "rgba(16, 185, 129, 0.16)",
+        "badgeAckText": "#6ee7b7",
+        "badgeAckBorder": "rgba(16, 185, 129, 0.35)",
+        "badgePendingBg": "#1e293b",
+        "badgePendingText": "#94a3b8",
+        "badgePendingBorder": "#334155"
       }
     }
   }

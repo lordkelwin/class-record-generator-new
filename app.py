@@ -5860,6 +5860,12 @@ def api_submit_class_record(course_id):
             "message": f"Class record finalized and submitted for institutional sign-off. ({cr_view['status_label']})",
             "class_record_workflow": cr_view,
         })
+    except class_record_workflow.ClassRecordReceiptThresholdError as e:
+        return jsonify({
+            "error": str(e),
+            "code": "receipt_completion_below_threshold",
+            "receipt_stats": e.stats,
+        }), 422
     except class_record_workflow.ClassRecordWorkflowError as e:
         return jsonify({"error": str(e)}), 400
 
