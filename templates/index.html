@@ -1449,8 +1449,121 @@
     .flowchart-wrapper {
       display: flex;
       flex-direction: column;
-      gap: 14px;
+      gap: 12px;
       margin-top: 10px;
+    }
+    .fc-guide-banner {
+      background: var(--usep-info-bg, #eff6ff);
+      border: 1px solid var(--usep-info-border, #bfdbfe);
+      border-radius: 8px;
+      padding: 10px 16px;
+      font-size: 0.84rem;
+      color: var(--usep-info-dark, #1e40af);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .fc-guide-banner-main {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .fc-guide-banner-hint {
+      font-size: 0.80rem;
+      color: var(--usep-muted, #475569);
+    }
+    .fc-guide-pre { color: #2563eb; font-weight: 700; }
+    .fc-guide-post { color: #ea580c; font-weight: 700; }
+    .fc-legend-label {
+      font-size: 0.75rem;
+      font-weight: 700;
+      color: var(--usep-muted, #475569);
+      margin-right: 4px;
+    }
+    .fc-zoom-display {
+      font-size: 0.75rem;
+      font-weight: 700;
+      color: var(--usep-muted, #475569);
+      min-width: 38px;
+      text-align: center;
+    }
+    .fc-cdio-coverage-panel {
+      background: var(--usep-surface, #ffffff);
+      border: 1px solid var(--usep-border, #cbd5e1);
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-bottom: 4px;
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05);
+      color: var(--usep-text, #0f172a);
+    }
+    .fc-loading-placeholder {
+      padding: 40px;
+      color: var(--usep-muted, #64748b);
+      font-size: 0.95rem;
+      text-align: center;
+      width: 100%;
+    }
+    .fc-ai-panel-toggle-btn {
+      font-weight: 700;
+      font-size: 0.75rem;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      margin-left: 4px;
+    }
+    .fc-ai-panel-toggle-btn.active {
+      background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+      border-color: #4338ca;
+      color: #ffffff;
+    }
+    .fc-ai-panel-toggle-btn.active:hover {
+      background: linear-gradient(135deg, #4338ca 0%, #6d28d9 100%);
+      color: #ffffff;
+    }
+
+    /* Side-by-Side Split Workspace: Curriculum Map (Left) + Curriculum Guide AI (Right) */
+    .fc-split-workspace {
+      display: flex;
+      align-items: stretch;
+      gap: 14px;
+      height: calc(100vh - 235px);
+      min-height: 620px;
+      max-height: 920px;
+      position: relative;
+      width: 100%;
+    }
+    .fc-map-pane {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+    .fc-ai-pane {
+      flex: 0 0 430px;
+      width: 430px;
+      min-width: 0;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      transition: flex-basis 0.24s ease, width 0.24s ease, opacity 0.2s ease;
+    }
+    .fc-split-workspace.pos-mode .fc-ai-pane {
+      flex: 0 0 540px;
+      width: 540px;
+    }
+    .fc-split-workspace.ai-collapsed .fc-ai-pane {
+      flex: 0 0 0px;
+      width: 0;
+      opacity: 0;
+      overflow: hidden;
+      pointer-events: none;
+      margin-left: -14px;
+    }
+    .fc-ai-mobile-backdrop {
+      display: none;
     }
     .flowchart-header-card {
       background: var(--usep-surface, #ffffff);
@@ -1565,7 +1678,10 @@
       border: 1px solid var(--usep-border, #cbd5e1);
       border-radius: 12px;
       overflow: auto;
-      max-height: 80vh;
+      flex: 1 1 auto;
+      min-height: 540px;
+      max-height: none;
+      height: 100%;
       position: relative;
       box-shadow: inset 0 2px 6px rgba(0,0,0,0.04);
     }
@@ -2218,6 +2334,11 @@
       bottom: 24px;
       right: 28px;
       z-index: 1000;
+      display: none;
+    }
+    .fc-split-workspace.ai-collapsed ~ .fc-ai-floating-trigger,
+    .fc-ai-floating-trigger.fc-trigger-visible {
+      display: block;
     }
     .fc-ai-floating-btn {
       display: flex;
@@ -2239,22 +2360,209 @@
       box-shadow: 0 6px 22px rgba(79, 70, 229, 0.60);
     }
     .fc-ai-drawer {
-      position: fixed;
-      bottom: 24px;
-      right: 24px;
-      width: 420px;
-      max-width: calc(100vw - 40px);
-      height: 600px;
-      max-height: calc(100vh - 120px);
-      background: #ffffff;
-      border: 1px solid #cbd5e1;
+      position: static;
+      width: 100%;
+      max-width: 100%;
+      height: 100%;
+      max-height: none;
+      background: var(--usep-surface, #ffffff);
+      border: 1px solid var(--usep-border, #cbd5e1);
       border-radius: 12px;
-      box-shadow: 0 12px 36px rgba(15, 23, 42, 0.22);
-      z-index: 1100;
+      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
+      z-index: 30;
       display: flex;
       flex-direction: column;
       overflow: hidden;
-      animation: fcSlideUp 0.25s ease-out;
+    }
+    @media (min-width: 1024px) {
+      .fc-ai-pane .fc-ai-drawer.fc-ai-drawer--wide {
+        width: 100%;
+        max-width: 100%;
+        height: 100%;
+        max-height: none;
+      }
+      .fc-split-workspace.ai-collapsed .fc-ai-pane .fc-ai-drawer {
+        visibility: hidden;
+      }
+    }
+    @media (max-width: 1023.98px) {
+      .fc-split-workspace {
+        display: block;
+        height: auto;
+        min-height: 520px;
+        max-height: none;
+      }
+      .fc-map-pane {
+        height: auto;
+      }
+      .flowchart-viewport {
+        min-height: 460px;
+        max-height: 75vh;
+        height: auto;
+      }
+      .fc-ai-pane {
+        position: static;
+        width: auto;
+        height: auto;
+        flex: none;
+        opacity: 1 !important;
+        margin-left: 0 !important;
+        pointer-events: auto !important;
+      }
+      .fc-ai-mobile-backdrop.active {
+        display: block;
+        position: fixed;
+        inset: 0;
+        background: rgba(15, 23, 42, 0.52);
+        z-index: 1190;
+        backdrop-filter: blur(2px);
+      }
+      .fc-ai-pane .fc-ai-drawer {
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        width: min(440px, 100vw);
+        max-width: 100vw;
+        height: 100dvh;
+        max-height: 100dvh;
+        border-radius: 0;
+        border-top: none;
+        border-right: none;
+        border-bottom: none;
+        z-index: 1200;
+        box-shadow: -8px 0 32px rgba(15, 23, 42, 0.28);
+        display: none;
+        animation: fcSlideInRight 0.22s ease-out;
+      }
+      .fc-ai-pane .fc-ai-drawer.fc-ai-mobile-open {
+        display: flex;
+      }
+      .fc-ai-pane .fc-ai-drawer.fc-ai-drawer--wide.fc-ai-mobile-open {
+        width: min(560px, 100vw);
+        max-width: 100vw;
+        height: 100dvh;
+        max-height: 100dvh;
+      }
+    }
+    @keyframes fcSlideInRight {
+      from { opacity: 0.4; transform: translateX(36px); }
+      to { opacity: 1; transform: translateX(0); }
+    }
+    .fc-ai-quick-label {
+      font-size: 0.68rem;
+      font-weight: 700;
+      color: var(--usep-muted, #64748b);
+      margin-right: 4px;
+    }
+    .fc-ai-input {
+      font-size: 0.82rem;
+      padding: 7px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--usep-input-border, var(--usep-border, #cbd5e1));
+      background: var(--usep-input-bg, var(--usep-surface, #ffffff));
+      color: var(--usep-text, #0f172a);
+    }
+    .fc-ai-source-row {
+      margin-top: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .fc-ai-model-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 0.67rem;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #eef2ff;
+      color: #4338ca;
+      border: 1px solid #c7d2fe;
+    }
+    .fc-ai-fallback-notice {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 0.67rem;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--usep-surface-subtle, #f1f5f9);
+      color: var(--usep-muted, #64748b);
+      border: 1px solid var(--usep-border-subtle, #e2e8f0);
+    }
+    [data-theme="dark"] .fc-guide-banner {
+      background: rgba(30, 58, 138, 0.28);
+      border-color: rgba(96, 165, 250, 0.42);
+      color: #bfdbfe;
+    }
+    [data-theme="dark"] .fc-guide-banner-hint { color: #cbd5e1; }
+    [data-theme="dark"] .fc-guide-pre { color: #60a5fa; }
+    [data-theme="dark"] .fc-guide-post { color: #fb923c; }
+    [data-theme="dark"] .fc-legend-label,
+    [data-theme="dark"] .fc-zoom-display,
+    [data-theme="dark"] .fc-loading-placeholder,
+    [data-theme="dark"] .fc-ai-quick-label { color: var(--usep-muted, #cbd5e1); }
+    [data-theme="dark"] .fc-cdio-coverage-panel {
+      background: var(--usep-surface, #1e293b);
+      border-color: var(--usep-border, #334155);
+      color: var(--usep-text, #f8fafc);
+    }
+    [data-theme="dark"] .fc-ai-drawer {
+      background: var(--usep-surface, #1e293b);
+      border-color: var(--usep-border, #334155);
+      color: var(--usep-text, #f8fafc);
+    }
+    [data-theme="dark"] .fc-ai-quick-prompts {
+      background: var(--usep-surface-recessed, #162032);
+      border-bottom-color: var(--usep-border, #334155);
+    }
+    [data-theme="dark"] .fc-ai-chip {
+      background: var(--usep-elevated, #273549);
+      border-color: var(--usep-border, #334155);
+      color: var(--usep-text-secondary, #cbd5e1);
+    }
+    [data-theme="dark"] .fc-ai-chip:hover {
+      background: rgba(79, 70, 229, 0.28);
+      border-color: #818cf8;
+      color: #e0e7ff;
+    }
+    [data-theme="dark"] .fc-ai-drawer-body {
+      background: var(--usep-bg-secondary, #0f172a);
+    }
+    [data-theme="dark"] .fc-ai-msg-bubble.assistant {
+      background: var(--usep-surface, #1e293b);
+      border-color: var(--usep-border, #334155);
+      color: var(--usep-text, #f8fafc);
+    }
+    [data-theme="dark"] .fc-ai-msg-bubble.loading {
+      background: var(--usep-elevated, #273549);
+      color: var(--usep-muted, #cbd5e1);
+    }
+    [data-theme="dark"] .fc-ai-drawer-footer {
+      background: var(--usep-surface, #1e293b);
+      border-top-color: var(--usep-border, #334155);
+    }
+    [data-theme="dark"] .fc-ai-input {
+      background: var(--usep-input-bg, #0f172a);
+      border-color: var(--usep-input-border, #334155);
+      color: var(--usep-text, #f8fafc);
+    }
+    [data-theme="dark"] .fc-ai-card-actions {
+      border-top-color: var(--usep-border, #334155);
+    }
+    [data-theme="dark"] .fc-ai-model-badge {
+      background: rgba(99, 102, 241, 0.22);
+      color: #c7d2fe;
+      border-color: rgba(129, 140, 248, 0.45);
+    }
+    [data-theme="dark"] .fc-ai-fallback-notice {
+      background: rgba(30, 41, 59, 0.85);
+      color: #94a3b8;
+      border-color: #334155;
     }
     @keyframes fcSlideUp {
       from { opacity: 0; transform: translateY(20px); }
@@ -5491,25 +5799,25 @@
         </div>
       </div>
 
-      <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:10px 16px; font-size:0.84rem; color:#1e40af; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
-        <div style="display:flex; align-items:center; gap:8px;">
+      <div class="fc-guide-banner">
+        <div class="fc-guide-banner-main">
           <span style="font-size:1.1rem;">💡</span>
-          <span><strong>Interactive Guide:</strong> Click any course card to inspect its full description &amp; PGO-PI-IGA alignment. Hover to spotlight its prerequisites (<span style="color:#2563eb; font-weight:700;">solid arrows</span>) and dependent post-requisites (<span style="color:#ea580c; font-weight:700;">amber arrows</span>).</span>
+          <span><strong>Interactive Guide:</strong> Click any course card to inspect its full description &amp; PGO-PI-IGA alignment. Hover to spotlight its prerequisites (<span class="fc-guide-pre">solid arrows</span>) and dependent post-requisites (<span class="fc-guide-post">amber arrows</span>).</span>
         </div>
-        <div style="font-size:0.80rem; color:#475569;">
+        <div class="fc-guide-banner-hint">
           Hold <strong>Shift + Scroll</strong> to pan horizontally across academic terms.
         </div>
       </div>
 
       <!-- I-E-D Alignment Legend & Zoom Toolbar -->
-      <div class="fc-alignment-toolbar" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+      <div class="fc-alignment-toolbar">
         <div style="display:flex; align-items:center; gap:8px;">
           <span id="fcAlignmentStatusChip" class="fc-alignment-status-badge">
             Showing All Courses
           </span>
         </div>
         <div class="fc-alignment-legend">
-          <span style="font-size:0.75rem; font-weight:700; color:#475569; margin-right:4px;">I-E-D Legend:</span>
+          <span class="fc-legend-label">I-E-D Legend:</span>
           <span class="fc-legend-chip ied-i" title="Introductory Level Course Alignment">● <strong>I</strong> (Introductory)</span>
           <span class="fc-legend-chip ied-e" title="Enabling Level Course Alignment">● <strong>E</strong> (Enabling)</span>
           <span class="fc-legend-chip ied-d" title="Demonstrative Level Course Alignment">● <strong>D</strong> (Demonstrative)</span>
@@ -5522,19 +5830,25 @@
           <button type="button" class="btn btn-outline-secondary btn-sm" onclick="zoomFlowchart(-0.1)" title="Zoom Out" style="font-weight:700; font-size:0.75rem; padding:3px 8px;">
             ➖
           </button>
-          <span id="fcZoomDisplay" style="font-size:0.75rem; font-weight:700; color:#475569; min-width:38px; text-align:center;">70%</span>
+          <span id="fcZoomDisplay" class="fc-zoom-display">70%</span>
           <button type="button" class="btn btn-outline-secondary btn-sm" onclick="zoomFlowchart(0.1)" title="Zoom In" style="font-weight:700; font-size:0.75rem; padding:3px 8px;">
             ➕
           </button>
           <button type="button" id="btnFlowchartToolbarPlanOfStudy" class="btn btn-primary btn-sm" onclick="window.PlanOfStudyManager && window.PlanOfStudyManager.open()" title="Open Plan of Study Builder" style="background:linear-gradient(135deg, #059669 0%, #0d9488 100%); border:none; font-weight:700; font-size:0.75rem; margin-left:6px;">
             🧭 Plan of Study
           </button>
+          <button type="button" id="btnFlowchartToggleAi" class="btn btn-outline-primary btn-sm fc-ai-panel-toggle-btn active" onclick="toggleCurriculumAiDrawer()" aria-pressed="true" title="Collapse or expand Curriculum Guide AI Panel">
+            🤖 AI Panel
+          </button>
         </div>
       </div>
 
       <!-- Curriculum-Wide CDIO Coverage Panel (Collapsible) -->
-      <div id="fcCdioCoveragePanel" class="fc-cdio-coverage-panel" style="display:none; background:#ffffff; border:1px solid #cbd5e1; border-radius:10px; padding:12px 16px; margin-bottom:12px; box-shadow:0 1px 4px rgba(15,23,42,0.05);"></div>
+      <div id="fcCdioCoveragePanel" class="fc-cdio-coverage-panel" style="display:none;"></div>
 
+      <!-- Side-by-Side Split Workspace: Curriculum Map (Left) + Curriculum Guide AI (Right) -->
+      <div class="fc-split-workspace" id="fcSplitWorkspace">
+        <div class="fc-map-pane" id="fcMapPane">
       <div class="flowchart-viewport" id="flowchartViewport" onclick="onFlowchartCanvasClick(event)">
         <div class="flowchart-canvas" id="flowchartCanvas">
           <!-- Dynamic SVG connector overlay layer -->
@@ -5562,12 +5876,70 @@
           <!-- Columns container for all Year Levels and Semesters -->
           <div id="flowchartColumnsContainer" style="display:flex; gap:20px; position:relative; z-index:20;">
             <!-- Populated dynamically via JS -->
-            <div style="padding:40px; color:#64748b; font-size:0.95rem; text-align:center; width:100%;">
+            <div class="fc-loading-placeholder">
               ⏳ Loading Curriculum Flowchart from PGO-PI-IGA.accdb...
             </div>
           </div>
         </div>
       </div>
+        </div><!-- /.fc-map-pane -->
+
+        <!-- Mobile Slide-Over Backdrop -->
+        <div id="fcAiMobileBackdrop" class="fc-ai-mobile-backdrop" onclick="toggleCurriculumAiDrawer(false)"></div>
+
+        <!-- Right Pane: Docked Curriculum Guide AI Agent -->
+        <aside class="fc-ai-pane" id="fcAiPane" aria-label="Curriculum Guide AI Panel">
+          <div class="fc-ai-drawer" id="curriculumAiDrawer">
+            <div class="fc-ai-drawer-header">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <div class="fc-ai-drawer-avatar">🤖</div>
+                <div>
+                  <div class="fc-ai-drawer-title">Curriculum Guide AI Agent</div>
+                  <div class="fc-ai-drawer-sub">Interactive Academic Advising &bull; <span id="fcAiProgramBadge">BSEE</span></div>
+                </div>
+              </div>
+              <div style="display:flex; align-items:center; gap:4px;">
+                <button type="button" id="fcAiHeaderClearHighlightBtn" class="fc-ai-header-btn" onclick="clearAdvisorHighlights()" title="Clear AI Highlight on Flowchart" style="display:none; font-size:0.70rem; font-weight:700; background:rgba(239,68,68,0.28); color:#fecaca; padding:3px 7px;">✕ Clear Highlight</button>
+                <button type="button" class="fc-ai-header-btn" onclick="clearCurriculumAiChat()" title="Clear Chat History">🔄</button>
+                <button type="button" class="fc-ai-header-btn" onclick="toggleCurriculumAiDrawer(false)" title="Collapse AI Panel">&times;</button>
+              </div>
+            </div>
+
+            <!-- Drawer Mode Switcher Tabs -->
+            <div class="fc-ai-mode-tabs">
+              <button type="button" id="fcDrawerTabChat" class="fc-ai-mode-tab active" onclick="window.PlanOfStudyManager && window.PlanOfStudyManager.setMode('chat')">💬 AI Chat</button>
+              <button type="button" id="fcDrawerTabPos" class="fc-ai-mode-tab" onclick="window.PlanOfStudyManager && window.PlanOfStudyManager.setMode('pos')">🧭 Plan of Study</button>
+            </div>
+
+            <!-- Quick Action Starters -->
+            <div class="fc-ai-quick-prompts">
+              <span class="fc-ai-quick-label">Quick Ask:</span>
+              <button type="button" class="fc-ai-chip" onclick="askCurriculumAiPrompt('What courses can I take next semester if I failed EE 211?')">Failed EE 211</button>
+              <button type="button" class="fc-ai-chip" onclick="askCurriculumAiPrompt('What happens if I fail Math 121 in 1st year?')">Failed Math 121</button>
+              <button type="button" class="fc-ai-chip" onclick="askCurriculumAiPrompt('What can I take if I fail EE 311?')">Failed EE 311</button>
+              <button type="button" class="fc-ai-chip" onclick="askCurriculumAiPrompt('What are the prerequisites for EE 415?')">EE 415 Prereqs</button>
+            </div>
+
+            <!-- Messages History Container -->
+            <div class="fc-ai-drawer-body" id="curriculumAiMessages">
+              <!-- Rendered chat bubbles -->
+            </div>
+
+            <!-- Constraint-Aware Plan of Study Mount -->
+            <div id="curriculumPosMount" style="display:none;"></div>
+
+            <!-- Input Area -->
+            <div class="fc-ai-drawer-footer">
+              <form id="curriculumAiForm" onsubmit="event.preventDefault(); submitCurriculumAiQuery();" style="display:flex; gap:6px; width:100%; align-items:center;">
+                <input type="text" id="curriculumAiInput" class="form-control fc-ai-input" placeholder="Ask about failed courses, prerequisites, or load..." autocomplete="off" />
+                <button type="submit" id="curriculumAiSendBtn" class="btn btn-primary btn-sm" style="background:#4f46e5; border:none; padding:7px 14px; font-weight:700; border-radius:6px;" title="Send Message">
+                  <span>➤</span>
+                </button>
+              </form>
+            </div>
+          </div>
+        </aside>
+      </div><!-- /.fc-split-workspace -->
     </div>
 
     <!-- Floating Action Pill to Open Curriculum Guide AI -->
@@ -5577,57 +5949,6 @@
         <span class="fc-ai-icon">🤖</span>
         <span class="fc-ai-label">Curriculum Guide AI</span>
       </button>
-    </div>
-
-    <!-- Curriculum Guide AI Agent Drawer (Collapsible & Floating) -->
-    <div class="fc-ai-drawer" id="curriculumAiDrawer" style="display:none;">
-      <div class="fc-ai-drawer-header">
-        <div style="display:flex; align-items:center; gap:8px;">
-          <div class="fc-ai-drawer-avatar">🤖</div>
-          <div>
-            <div class="fc-ai-drawer-title">Curriculum Guide AI Agent</div>
-            <div class="fc-ai-drawer-sub">Interactive Academic Advising &bull; <span id="fcAiProgramBadge">BSEE</span></div>
-          </div>
-        </div>
-        <div style="display:flex; align-items:center; gap:4px;">
-          <button type="button" id="fcAiHeaderClearHighlightBtn" class="fc-ai-header-btn" onclick="clearAdvisorHighlights()" title="Clear AI Highlight on Flowchart" style="display:none; font-size:0.70rem; font-weight:700; background:rgba(239,68,68,0.28); color:#fecaca; padding:3px 7px;">✕ Clear Highlight</button>
-          <button type="button" class="fc-ai-header-btn" onclick="clearCurriculumAiChat()" title="Clear Chat History">🔄</button>
-          <button type="button" class="fc-ai-header-btn" onclick="toggleCurriculumAiDrawer(false)" title="Close Drawer">&times;</button>
-        </div>
-      </div>
-
-      <!-- Drawer Mode Switcher Tabs -->
-      <div class="fc-ai-mode-tabs">
-        <button type="button" id="fcDrawerTabChat" class="fc-ai-mode-tab active" onclick="window.PlanOfStudyManager && window.PlanOfStudyManager.setMode('chat')">💬 AI Chat</button>
-        <button type="button" id="fcDrawerTabPos" class="fc-ai-mode-tab" onclick="window.PlanOfStudyManager && window.PlanOfStudyManager.setMode('pos')">🧭 Plan of Study</button>
-      </div>
-
-      <!-- Quick Action Starters -->
-      <div class="fc-ai-quick-prompts">
-        <span style="font-size:0.68rem; font-weight:700; color:#64748b; margin-right:4px;">Quick Ask:</span>
-        <button type="button" class="fc-ai-chip" onclick="askCurriculumAiPrompt('What courses can I take next semester if I failed EE 211?')">Failed EE 211</button>
-        <button type="button" class="fc-ai-chip" onclick="askCurriculumAiPrompt('What happens if I fail Math 121 in 1st year?')">Failed Math 121</button>
-        <button type="button" class="fc-ai-chip" onclick="askCurriculumAiPrompt('What can I take if I fail EE 311?')">Failed EE 311</button>
-        <button type="button" class="fc-ai-chip" onclick="askCurriculumAiPrompt('What are the prerequisites for EE 415?')">EE 415 Prereqs</button>
-      </div>
-
-      <!-- Messages History Container -->
-      <div class="fc-ai-drawer-body" id="curriculumAiMessages">
-        <!-- Rendered chat bubbles -->
-      </div>
-
-      <!-- Constraint-Aware Plan of Study Mount -->
-      <div id="curriculumPosMount" style="display:none;"></div>
-
-      <!-- Input Area -->
-      <div class="fc-ai-drawer-footer">
-        <form id="curriculumAiForm" onsubmit="event.preventDefault(); submitCurriculumAiQuery();" style="display:flex; gap:6px; width:100%; align-items:center;">
-          <input type="text" id="curriculumAiInput" class="form-control" placeholder="Ask about failed courses, prerequisites, or load..." autocomplete="off" style="font-size:0.82rem; padding:7px 10px; border-radius:6px; border:1px solid #cbd5e1;" />
-          <button type="submit" id="curriculumAiSendBtn" class="btn btn-primary btn-sm" style="background:#4f46e5; border:none; padding:7px 14px; font-weight:700; border-radius:6px;" title="Send Message">
-            <span>➤</span>
-          </button>
-        </form>
-      </div>
     </div>
   </div>
 
@@ -9475,6 +9796,7 @@
     } else if (tabId === "tab-curriculum") {
       stopReceiptAckPolling();
       if (typeof initCurriculumFlowchart === 'function') initCurriculumFlowchart();
+      if (typeof syncCurriculumAiPaneLayout === 'function') syncCurriculumAiPaneLayout(false);
     } else if (tabId === "tab-approvals") {
       stopReceiptAckPolling();
       loadApprovalRequests(true);
@@ -9555,6 +9877,7 @@
     } else if (tabId === "tab-curriculum") {
       stopReceiptAckPolling();
       if (typeof initCurriculumFlowchart === 'function') initCurriculumFlowchart();
+      if (typeof syncCurriculumAiPaneLayout === 'function') syncCurriculumAiPaneLayout(false);
     } else if (tabId === "tab-approvals") {
       switchRibbon("ribbon-approvals", "tab-approvals");
     } else if (["tab-syllabus", "tab-assessments", "tab-gantt", "tab-gradebook", "tab-assessment-uploads", "tab-attendance", "tab-receipt-ack", "tab-tos", "tab-cloreport", "tab-cdio-iga-report", "tab-cqi"].includes(tabId)) {
@@ -25462,7 +25785,7 @@ async function onCurriculumProgramChange(programCode) {
 async function loadCurriculumFlowchart(programCode) {
   const container = document.getElementById('flowchartColumnsContainer');
   if (container) {
-    container.innerHTML = '<div style="padding:40px; color:#64748b; font-size:0.95rem; text-align:center; width:100%;">⏳ Loading Curriculum Flowchart &amp; Dependency Graph...</div>';
+    container.innerHTML = '<div class="fc-loading-placeholder">⏳ Loading Curriculum Flowchart &amp; Dependency Graph...</div>';
   }
 
   try {
@@ -25527,7 +25850,7 @@ function renderFlowchartColumns() {
 
   const terms = flowchartData.terms || [];
   if (terms.length === 0) {
-    container.innerHTML = '<div style="padding:40px; color:#64748b; font-size:0.95rem; text-align:center; width:100%;">No curriculum courses found for this program.</div>';
+    container.innerHTML = '<div class="fc-loading-placeholder">No curriculum courses found for this program.</div>';
     return;
   }
 
@@ -26471,13 +26794,75 @@ function setFlowchartZoom(zoomLevel) {
 
 /* ==================== CURRICULUM GUIDE AI AGENT ==================== */
 let curriculumAiConversation = [];
-let curriculumAiIsOpen = false;
+let curriculumAiIsOpen = (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true);
 let advisorActiveHighlights = null;
 let flowchartAiHighlightActive = false;
+let _fcAiResizeTimer = null;
+
+function isCurriculumDesktopSplit() {
+  return typeof window !== 'undefined' && window.innerWidth >= 1024;
+}
+
+function syncCurriculumAiPaneLayout(focusInput) {
+  const workspace = document.getElementById('fcSplitWorkspace');
+  const drawer = document.getElementById('curriculumAiDrawer');
+  const trigger = document.getElementById('fcAiFloatingTrigger');
+  const backdrop = document.getElementById('fcAiMobileBackdrop');
+  const toggleBtn = document.getElementById('btnFlowchartToggleAi');
+  if (!drawer) return;
+
+  const isDesktop = isCurriculumDesktopSplit();
+  // Ensure CSS classes drive visibility cleanly across viewport resizes
+  drawer.style.display = '';
+
+  if (isDesktop) {
+    if (workspace) {
+      workspace.classList.toggle('ai-collapsed', !curriculumAiIsOpen);
+    }
+    drawer.classList.remove('fc-ai-mobile-open');
+    drawer.setAttribute('aria-hidden', curriculumAiIsOpen ? 'false' : 'true');
+    if (backdrop) backdrop.classList.remove('active');
+    if (trigger) {
+      trigger.classList.toggle('fc-trigger-visible', !curriculumAiIsOpen);
+      trigger.style.display = '';
+    }
+  } else {
+    if (workspace) {
+      workspace.classList.remove('ai-collapsed');
+    }
+    drawer.classList.toggle('fc-ai-mobile-open', curriculumAiIsOpen);
+    drawer.setAttribute('aria-hidden', curriculumAiIsOpen ? 'false' : 'true');
+    if (backdrop) backdrop.classList.toggle('active', curriculumAiIsOpen);
+    if (trigger) {
+      trigger.classList.toggle('fc-trigger-visible', !curriculumAiIsOpen);
+      trigger.style.display = '';
+    }
+  }
+
+  if (toggleBtn) {
+    toggleBtn.classList.toggle('active', curriculumAiIsOpen);
+    toggleBtn.setAttribute('aria-pressed', curriculumAiIsOpen ? 'true' : 'false');
+    toggleBtn.title = curriculumAiIsOpen
+      ? 'Collapse Curriculum Guide AI Panel'
+      : 'Expand Curriculum Guide AI Panel';
+  }
+
+  if (curriculumAiIsOpen) {
+    if (window.PlanOfStudyManager && typeof window.PlanOfStudyManager.init === 'function') {
+      window.PlanOfStudyManager.init();
+    }
+    if (curriculumAiConversation.length === 0) {
+      initCurriculumAiWelcome();
+    }
+    if (focusInput) {
+      const input = document.getElementById('curriculumAiInput');
+      if (input) setTimeout(() => input.focus(), 120);
+    }
+  }
+}
 
 function toggleCurriculumAiDrawer(forceOpen) {
   const drawer = document.getElementById('curriculumAiDrawer');
-  const trigger = document.getElementById('fcAiFloatingTrigger');
   if (!drawer) return;
 
   if (typeof forceOpen === 'boolean') {
@@ -26486,19 +26871,36 @@ function toggleCurriculumAiDrawer(forceOpen) {
     curriculumAiIsOpen = !curriculumAiIsOpen;
   }
 
-  drawer.style.display = curriculumAiIsOpen ? 'flex' : 'none';
-  if (trigger) trigger.style.display = curriculumAiIsOpen ? 'none' : 'block';
+  syncCurriculumAiPaneLayout(curriculumAiIsOpen);
 
-  if (curriculumAiIsOpen) {
-    if (window.PlanOfStudyManager && typeof window.PlanOfStudyManager.init === 'function') {
-      window.PlanOfStudyManager.init();
-    }
-    const input = document.getElementById('curriculumAiInput');
-    if (input) setTimeout(() => input.focus(), 100);
-    if (curriculumAiConversation.length === 0) {
-      initCurriculumAiWelcome();
-    }
+  if (typeof renderFlowchartConnectors === 'function') {
+    requestAnimationFrame(() => {
+      renderFlowchartConnectors();
+      setTimeout(() => renderFlowchartConnectors(), 260);
+    });
   }
+}
+
+if (typeof window !== 'undefined' && !window._fcAiSplitResizeBound) {
+  window._fcAiSplitResizeBound = true;
+  let _wasFcDesktop = isCurriculumDesktopSplit();
+  window.addEventListener('resize', () => {
+    clearTimeout(_fcAiResizeTimer);
+    _fcAiResizeTimer = setTimeout(() => {
+      const nowDesktop = isCurriculumDesktopSplit();
+      if (nowDesktop !== _wasFcDesktop) {
+        _wasFcDesktop = nowDesktop;
+        curriculumAiIsOpen = nowDesktop;
+      }
+      const tabCurr = document.getElementById('tab-curriculum');
+      if (tabCurr && tabCurr.classList.contains('active')) {
+        syncCurriculumAiPaneLayout(false);
+        if (typeof renderFlowchartConnectors === 'function') {
+          renderFlowchartConnectors();
+        }
+      }
+    }, 150);
+  });
 }
 
 function initCurriculumAiWelcome() {
@@ -26883,11 +27285,23 @@ function renderAiMessageBubble(text, sender, highlightAction, fullAdvisorData) {
     `;
   }
 
+  let aiSourceHtml = '';
+  if (sender === 'assistant' && fullAdvisorData && typeof fullAdvisorData === 'object') {
+    if (fullAdvisorData.ai_enhanced) {
+      const modelName = fullAdvisorData.ai_model_used || 'gemini-2.5-flash';
+      aiSourceHtml = `<div class="fc-ai-source-row"><span class="fc-ai-model-badge">✨ Google Gemini (${escapeHtml(modelName)})</span></div>`;
+    } else if (fullAdvisorData.ai_fallback_notice) {
+      const notice = String(fullAdvisorData.ai_fallback_notice);
+      aiSourceHtml = `<div class="fc-ai-source-row"><span class="fc-ai-fallback-notice" title="${escapeHtml(notice)}">ℹ️ ${escapeHtml(notice)}</span></div>`;
+    }
+  }
+
   div.innerHTML = `
     <div class="fc-ai-msg-bubble ${sender}">
       ${parsedHtml}
       ${chipsSectionHtml}
       ${actionBtnHtml}
+      ${aiSourceHtml}
     </div>
   `;
 

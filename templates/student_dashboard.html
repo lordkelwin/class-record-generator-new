@@ -627,7 +627,7 @@
         </div>
         <div id="sigPreviewContainer" class="sp-sig-preview-box">
           {% if student and student.get('signature_data') %}
-            <img id="profileSigImg" src="{{ student.get('signature_data') }}" alt="Saved Signature" style="max-height:56px; max-width:185px; display:inline-block; background:#ffffff; border-radius:4px; padding:3px;" />
+            <img id="profileSigImg" class="sp-sig-img" src="{{ student.get('signature_data') }}" alt="Saved Signature" style="max-height:56px; max-width:185px; display:inline-block;" />
             <div style="font-size:0.71rem; color:var(--usep-success-dark); font-weight:700; margin-top:4px;">✓ Verified E-Signature Saved</div>
           {% else %}
             <span id="noSigText" style="font-size:0.8rem; color:var(--usep-slate-400); font-style:italic;">No signature stored yet</span>
@@ -2120,7 +2120,7 @@
                               onclick="viewAffixedSignatureModal('${escapeHtml(c.course_code || '')}', '${escapeHtml(it.item_id)}', '${escapeHtml(it.name || it.item_id)}', '${escapeHtml(it.signature_data || '')}', '${escapeHtml(formatManilaTimestamp(it.acknowledged_at || ''))}')"
                               title="Click to view full affixed signature and timestamp receipt">
                               ${it.signature_data ? `
-                                <img src="${it.signature_data}" alt="Affixed Signature" style="max-height:28px; max-width:85px; object-fit:contain; border-bottom:1px solid var(--usep-success-border, #bbf7d0); padding-bottom:1px; background:#ffffff; border-radius:3px;" />
+                                <img class="sp-sig-img--mini" src="${it.signature_data}" alt="Affixed Signature" style="max-height:28px; max-width:85px; object-fit:contain; border-bottom:1px solid var(--usep-success-border, #bbf7d0); padding-bottom:1px;" />
                               ` : `
                                 <div style="font-size:0.72rem; font-weight:700; color:var(--usep-success-dark, #15803d);">✓ Signed</div>
                               `}
@@ -2738,7 +2738,7 @@
             </div>
           </div>
           <div style="position:relative;">
-            <canvas id="ackScoreCanvas" width="480" height="110" style="width:100%; height:110px; border:1.5px dashed var(--usep-border-strong); border-radius:var(--usep-radius-sm); background:#ffffff; touch-action:none;"></canvas>
+            <canvas id="ackScoreCanvas" class="sp-sig-canvas" width="480" height="110" style="width:100%; height:110px; border:1.5px dashed var(--usep-border-strong); border-radius:var(--usep-radius-sm); touch-action:none;"></canvas>
           </div>
           <div style="display:flex; justify-content:space-between; align-items:center; margin-top:5px; font-size:0.71rem; color:var(--usep-slate-500); flex-wrap:wrap; gap:4px;">
             <span>Draw with mouse or finger, or load saved signature.</span>
@@ -2782,7 +2782,7 @@
         </div>
         <div style="font-size:0.75rem; color:var(--usep-slate-500); font-weight:700; margin-bottom:6px; text-transform:uppercase;">Affixed E-Signature:</div>
         <div style="background:var(--usep-surface-subtle, #f8fafc); border:1px solid var(--usep-border); border-radius:var(--usep-radius-md); padding:16px; text-align:center; min-height:120px; display:flex; align-items:center; justify-content:center;">
-          <img id="viewSigImage" src="" alt="Student Signature" style="max-height:120px; max-width:100%; object-fit:contain; background:#ffffff; padding:6px; border-radius:6px;" />
+          <img id="viewSigImage" class="sp-sig-img--modal" src="" alt="Student Signature" style="max-height:120px; max-width:100%; object-fit:contain;" />
           <div id="viewSigNone" style="display:none; color:var(--usep-slate-400); font-style:italic; font-size:0.8rem;">No signature image recorded.</div>
         </div>
         <div style="margin-top:12px; background:var(--usep-success-bg); border:1px solid var(--usep-success-border); border-radius:var(--usep-radius-sm); padding:8px 12px; font-size:0.75rem; color:var(--usep-success-dark); line-height:1.4;">

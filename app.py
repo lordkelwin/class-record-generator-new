@@ -370,6 +370,8 @@ def api_curriculum_advisor():
         query = str(request.args.get("query") or "").strip()
         program = str(request.args.get("program") or "BSEE").strip() or "BSEE"
         history = []
+        use_ai = _parse_pos_bool(request.args.get("use_ai"), default=True)
+        gemini_api_key = str(request.args.get("gemini_api_key") or "").strip()
     else:
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
@@ -379,24 +381,38 @@ def api_curriculum_advisor():
         history = payload.get("history")
         if not isinstance(history, list):
             history = []
+        use_ai = _parse_pos_bool(payload.get("use_ai", request.args.get("use_ai")), default=True)
+        gemini_api_key = str(payload.get("gemini_api_key") or "").strip()
 
     if not query:
         return jsonify({
             "success": True,
             "intent": "empty_query",
             "advice_markdown": "Please enter a question about your curriculum, prerequisites, or failed course scenario (e.g., *'What courses can I take next semester if I failed EE 211?'*).",
-            "highlight_action": {"blocked": [], "eligible": [], "retake": []}
+            "highlight_action": {"blocked": [], "eligible": [], "retake": []},
+            "ai_model_used": "deterministic_fallback",
+            "ai_enhanced": False,
+            "ai_fallback_notice": "",
         }), 200
 
     try:
-        res = curriculum_advisor.query_curriculum_guide_agent(query, program_code=program, history=history)
+        res = curriculum_advisor.query_curriculum_guide_agent(
+            query,
+            program_code=program,
+            history=history,
+            use_ai=use_ai,
+            gemini_api_key=gemini_api_key,
+        )
     except Exception as exc:
         app.logger.exception("Curriculum advisor endpoint failure: %s", exc)
         res = {
             "success": True,
             "intent": "engine_fallback",
             "advice_markdown": "⚠️ I couldn't analyze that question right now. Please mention a specific course code (e.g., *'What happens if I fail EE 211?'*).",
-            "highlight_action": {"blocked": [], "eligible": [], "retake": []}
+            "highlight_action": {"blocked": [], "eligible": [], "retake": []},
+            "ai_model_used": "deterministic_fallback",
+            "ai_enhanced": False,
+            "ai_fallback_notice": "Advisor encountered an unexpected error; fallback guidance returned.",
         }
     return jsonify(res)
 
@@ -414,26 +430,8 @@ def _parse_pos_bool(val: Any, default: bool = True) -> bool:
     return default
 
 
-@app.route("/api/curriculum/plan-of-study/options", methods=["GET"], strict_slashes=False)
-def api_curriculum_plan_of_study_options():
+def _build_plan_of_study_from_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     import plan_of_study_engine
-    program = str(request.args.get("program") or "BSEE").strip() or "BSEE"
-    try:
-        opts = plan_of_study_engine.get_plan_of_study_options(program)
-        return jsonify(opts), 200
-    except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
-    except Exception as exc:
-        app.logger.exception("Plan of study options error: %s", exc)
-        return jsonify({"error": "Failed to load plan of study options."}), 500
-
-
-@app.route("/api/curriculum/plan-of-study", methods=["POST"], strict_slashes=False)
-def api_curriculum_plan_of_study():
-    import plan_of_study_engine
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict):
-        payload = {}
 
     program_code = str(payload.get("program_code") or payload.get("program") or "BSEE").strip() or "BSEE"
     completed_courses = payload.get("completed_courses")
@@ -447,7 +445,7 @@ def api_curriculum_plan_of_study():
     try:
         starting_year = int(raw_start_yr) if raw_start_yr not in (None, "") else None
     except (TypeError, ValueError):
-        return jsonify({"error": "starting_year must be an integer."}), 400
+        raise ValueError("starting_year must be an integer.")
 
     starting_semester = str(payload.get("starting_semester") or "1st Semester").strip() or "1st Semester"
 
@@ -455,7 +453,7 @@ def api_curriculum_plan_of_study():
     try:
         elapsed_years = float(raw_elapsed) if raw_elapsed not in (None, "") else None
     except (TypeError, ValueError):
-        return jsonify({"error": "elapsed_years must be numeric."}), 400
+        raise ValueError("elapsed_years must be numeric.")
 
     allow_midyear = _parse_pos_bool(payload.get("allow_midyear"), default=True)
     allow_off_cycle_petition = _parse_pos_bool(payload.get("allow_off_cycle_petition"), default=True)
@@ -482,27 +480,118 @@ def api_curriculum_plan_of_study():
     except (TypeError, ValueError):
         final_semester_overload_ceiling = 29.0
 
+    return plan_of_study_engine.generate_plan_of_study(
+        program_code=program_code,
+        completed_courses=completed_courses,
+        failed_courses=failed_courses,
+        starting_year=starting_year,
+        starting_semester=starting_semester,
+        elapsed_years=elapsed_years,
+        allow_midyear=allow_midyear,
+        allow_off_cycle_petition=allow_off_cycle_petition,
+        max_residency_years=max_residency_years,
+        off_semester_unit_cap=off_semester_unit_cap,
+        final_semester_overload_ceiling=final_semester_overload_ceiling,
+        include_ai_summary=include_ai_summary,
+    )
+
+
+def _resolve_plan_for_export(payload: Dict[str, Any]) -> Dict[str, Any]:
+    candidate_plan = payload.get("plan")
+    if (
+        isinstance(candidate_plan, dict)
+        and candidate_plan.get("program_code")
+        and isinstance(candidate_plan.get("terms"), list)
+    ):
+        return candidate_plan
+    return _build_plan_of_study_from_payload(payload)
+
+
+def _safe_pos_export_filename(plan: Dict[str, Any], ext: str) -> str:
+    import re as _re
+    import time_utils as _tu
+    prog = _re.sub(r"[^A-Za-z0-9_-]", "", str(plan.get("program_code") or "BSEE")) or "BSEE"
+    stamp = _tu.now_manila().strftime("%Y%m%d")
+    return f"Plan_of_Study_{prog}_{stamp}.{ext}"
+
+
+@app.route("/api/curriculum/plan-of-study/options", methods=["GET"], strict_slashes=False)
+def api_curriculum_plan_of_study_options():
+    import plan_of_study_engine
+    program = str(request.args.get("program") or "BSEE").strip() or "BSEE"
     try:
-        result = plan_of_study_engine.generate_plan_of_study(
-            program_code=program_code,
-            completed_courses=completed_courses,
-            failed_courses=failed_courses,
-            starting_year=starting_year,
-            starting_semester=starting_semester,
-            elapsed_years=elapsed_years,
-            allow_midyear=allow_midyear,
-            allow_off_cycle_petition=allow_off_cycle_petition,
-            max_residency_years=max_residency_years,
-            off_semester_unit_cap=off_semester_unit_cap,
-            final_semester_overload_ceiling=final_semester_overload_ceiling,
-            include_ai_summary=include_ai_summary,
-        )
+        opts = plan_of_study_engine.get_plan_of_study_options(program)
+        return jsonify(opts), 200
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        app.logger.exception("Plan of study options error: %s", exc)
+        return jsonify({"error": "Failed to load plan of study options."}), 500
+
+
+@app.route("/api/curriculum/plan-of-study", methods=["POST"], strict_slashes=False)
+def api_curriculum_plan_of_study():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        payload = {}
+    try:
+        result = _build_plan_of_study_from_payload(payload)
         return jsonify(result), 200
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:
         app.logger.exception("Plan of study generation failure: %s", exc)
         return jsonify({"error": "Failed to generate plan of study."}), 500
+
+
+@app.route("/api/curriculum/plan-of-study/export-docx", methods=["POST"], strict_slashes=False)
+def api_curriculum_plan_of_study_export_docx():
+    import plan_of_study_exporter
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        payload = {}
+    try:
+        plan = _resolve_plan_for_export(payload)
+        docx_bytes = plan_of_study_exporter.generate_plan_of_study_docx(plan)
+        filename = _safe_pos_export_filename(plan, "docx")
+        resp = make_response(send_file(
+            io.BytesIO(docx_bytes),
+            mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            as_attachment=True,
+            download_name=filename,
+        ))
+        resp.headers["Cache-Control"] = "private, no-store"
+        return resp
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        app.logger.exception("Plan of study DOCX export failure: %s", exc)
+        return jsonify({"error": "Failed to export plan of study DOCX."}), 500
+
+
+@app.route("/api/curriculum/plan-of-study/export-pdf", methods=["POST"], strict_slashes=False)
+def api_curriculum_plan_of_study_export_pdf():
+    import plan_of_study_exporter
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        payload = {}
+    try:
+        plan = _resolve_plan_for_export(payload)
+        pdf_bytes = plan_of_study_exporter.generate_plan_of_study_pdf(plan)
+        filename = _safe_pos_export_filename(plan, "pdf")
+        resp = make_response(send_file(
+            io.BytesIO(pdf_bytes),
+            mimetype="application/pdf",
+            as_attachment=True,
+            download_name=filename,
+        ))
+        resp.headers["Cache-Control"] = "private, no-store"
+        return resp
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        app.logger.exception("Plan of study PDF export failure: %s", exc)
+        return jsonify({"error": "Failed to export plan of study PDF."}), 500
 
 
 

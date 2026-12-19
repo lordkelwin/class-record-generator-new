@@ -159,7 +159,7 @@ class TestPwaSupport(unittest.TestCase):
         self.assertIn("register('/sw.js', { scope: '/' })", reg_src)
         self.assertIn("beforeinstallprompt", reg_src)
         self.assertIn("appinstalled", reg_src)
-        self.assertIn("sessionStorage", reg_src)
+        self.assertIn("localStorage", reg_src)
         self.assertIn("window.UsepPwa", reg_src)
         self.assertIn("triggerInstall", reg_src)
         self.assertIn("canInstall", reg_src)

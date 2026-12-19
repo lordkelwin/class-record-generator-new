@@ -1,6 +1,6 @@
 /* ==========================================================================
    USeP College of Engineering — OBE Studio Design System Tokens & Utilities
-   Aligned with figma-design-tokens.json (W3C DTCG / Figma Variables)
+   Aligned with figma-design-tokens.json v2.1.0 (W3C DTCG / Figma Variables)
    ========================================================================== */
 
 @font-face {
@@ -62,6 +62,7 @@
 
   /* ---- Surface, Border & Typography Surfaces ---- */
   --usep-bg: var(--usep-slate-100);
+  --usep-bg-secondary: var(--usep-slate-50);
   --usep-surface: var(--usep-white);
   --usep-surface-subtle: var(--usep-slate-50);
   --usep-surface-elevated: var(--usep-white);
@@ -71,6 +72,16 @@
   --usep-text: var(--usep-slate-900);
   --usep-text-secondary: var(--usep-slate-700);
   --usep-muted: var(--usep-slate-600);
+
+  /* ---- Component Semantic Tokens (Synced with v2.1.0) ---- */
+  --usep-input-bg: var(--usep-white);
+  --usep-input-border: var(--usep-slate-300);
+  --usep-sticky-header-bg: var(--usep-slate-100);
+  --usep-node-bg: var(--usep-white);
+  --usep-node-border: var(--usep-slate-300);
+  --usep-chart-grid: var(--usep-slate-200);
+  --usep-chart-label: var(--usep-slate-600);
+  --usep-sig-surface: var(--usep-white);
 
   /* ---- Semantic Status Colors ---- */
   --usep-success: #15803d;
@@ -261,6 +272,16 @@
     --usep-text-secondary: #cbd5e1;
     --usep-muted: #94a3b8;
     --usep-white: #ffffff;
+
+    /* ---- Component Semantic Tokens (Dark Mode v2.1.0) ---- */
+    --usep-input-bg: #162032;
+    --usep-input-border: #334155;
+    --usep-sticky-header-bg: #273549;
+    --usep-node-bg: #1e293b;
+    --usep-node-border: #334155;
+    --usep-chart-grid: #334155;
+    --usep-chart-label: #cbd5e1;
+    --usep-sig-surface: #e2e8f0;
 
     /* ---- Desaturated Semantic Status Colors (WCAG >= 4.5:1 on #1e293b) ---- */
     --usep-success: #34d399;

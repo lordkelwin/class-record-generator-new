@@ -4,7 +4,7 @@
     "name": "USeP College of Engineering OBE Studio Design System",
     "institution": "University of Southeastern Philippines (USeP)",
     "unit": "College of Engineering",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "portals": ["Faculty Studio", "Student Portal", "Institutional Auth"],
     "gridBase": "4px / 8px"
   },
@@ -94,6 +94,97 @@
         "base": { "$value": "#0f766e", "$type": "color" },
         "surface": { "$value": "#ccfbf1", "$type": "color" },
         "border": { "$value": "#99f6e4", "$type": "color" }
+      }
+    },
+    "dark": {
+      "brand": {
+        "maroon": {
+          "official": { "$value": "#fb7185", "$type": "color", "$description": "WCAG AA desaturated USeP Maroon accent on dark surfaces" },
+          "primary": { "$value": "#fb7185", "$type": "color" },
+          "hover": { "$value": "#fda4af", "$type": "color" },
+          "dark": { "$value": "#f43f5e", "$type": "color" },
+          "surface": { "$value": "#9f1239", "$type": "color", "$description": "High-contrast button/badge fill for white ink" },
+          "50": { "$value": "rgba(244, 63, 94, 0.14)", "$type": "color" },
+          "100": { "$value": "rgba(244, 63, 94, 0.22)", "$type": "color" },
+          "200": { "$value": "rgba(251, 113, 133, 0.35)", "$type": "color" }
+        },
+        "navy": {
+          "deep": { "$value": "#e2e8f0", "$type": "color" },
+          "slate": { "$value": "#cbd5e1", "$type": "color" },
+          "royal": { "$value": "#60a5fa", "$type": "color" },
+          "primary": { "$value": "#60a5fa", "$type": "color" },
+          "primaryHover": { "$value": "#3b82f6", "$type": "color" },
+          "50": { "$value": "rgba(56, 189, 248, 0.14)", "$type": "color" },
+          "100": { "$value": "rgba(59, 130, 246, 0.24)", "$type": "color" },
+          "200": { "$value": "rgba(96, 165, 250, 0.38)", "$type": "color" }
+        },
+        "gold": {
+          "academic": { "$value": "#fbbf24", "$type": "color" },
+          "bright": { "$value": "#fcd34d", "$type": "color" },
+          "dark": { "$value": "#fde68a", "$type": "color" },
+          "50": { "$value": "rgba(245, 158, 11, 0.14)", "$type": "color" },
+          "100": { "$value": "rgba(245, 158, 11, 0.22)", "$type": "color" },
+          "200": { "$value": "rgba(251, 191, 36, 0.35)", "$type": "color" }
+        }
+      },
+      "surface": {
+        "canvas": { "$value": "#0b1120", "$type": "color", "$description": "Primary app canvas background" },
+        "canvasSecondary": { "$value": "#0f172a", "$type": "color", "$description": "Secondary viewport/map canvas" },
+        "base": { "$value": "#1e293b", "$type": "color", "$description": "Card, sidebar, and modal surface" },
+        "recessed": { "$value": "#162032", "$type": "color", "$description": "Recessed input, well, and subtle surface" },
+        "elevated": { "$value": "#273549", "$type": "color", "$description": "Dropdown, popover, and sticky header surface" },
+        "signaturePad": { "$value": "#e2e8f0", "$type": "color", "$description": "Low-glare matte paper pad keeping dark signature ink legible" }
+      },
+      "border": {
+        "default": { "$value": "#334155", "$type": "color" },
+        "subtle": { "$value": "#283548", "$type": "color" },
+        "strong": { "$value": "#475569", "$type": "color" }
+      },
+      "text": {
+        "primary": { "$value": "#f8fafc", "$type": "color", "$description": "WCAG AAA primary text on #1e293b" },
+        "secondary": { "$value": "#cbd5e1", "$type": "color", "$description": "WCAG AA/AAA secondary text on #1e293b" },
+        "muted": { "$value": "#94a3b8", "$type": "color", "$description": "WCAG AA muted text on #1e293b/#0f172a" }
+      },
+      "semantic": {
+        "success": {
+          "base": { "$value": "#34d399", "$type": "color" },
+          "bright": { "$value": "#6ee7b7", "$type": "color" },
+          "dark": { "$value": "#6ee7b7", "$type": "color" },
+          "surface": { "$value": "rgba(16, 185, 129, 0.16)", "$type": "color" },
+          "border": { "$value": "rgba(52, 211, 153, 0.36)", "$type": "color" }
+        },
+        "warning": {
+          "base": { "$value": "#fbbf24", "$type": "color" },
+          "bright": { "$value": "#fcd34d", "$type": "color" },
+          "dark": { "$value": "#fde68a", "$type": "color" },
+          "surface": { "$value": "rgba(245, 158, 11, 0.16)", "$type": "color" },
+          "border": { "$value": "rgba(251, 191, 36, 0.35)", "$type": "color" }
+        },
+        "danger": {
+          "base": { "$value": "#fb7185", "$type": "color" },
+          "bright": { "$value": "#fda4af", "$type": "color" },
+          "dark": { "$value": "#fda4af", "$type": "color" },
+          "surface": { "$value": "rgba(244, 63, 94, 0.16)", "$type": "color" },
+          "border": { "$value": "rgba(251, 113, 133, 0.36)", "$type": "color" }
+        },
+        "info": {
+          "base": { "$value": "#7dd3fc", "$type": "color" },
+          "bright": { "$value": "#bae6fd", "$type": "color" },
+          "dark": { "$value": "#bae6fd", "$type": "color" },
+          "surface": { "$value": "rgba(56, 189, 248, 0.14)", "$type": "color" },
+          "border": { "$value": "rgba(56, 189, 248, 0.32)", "$type": "color" }
+        },
+        "teal": {
+          "base": { "$value": "#5eead4", "$type": "color" },
+          "surface": { "$value": "rgba(20, 184, 166, 0.16)", "$type": "color" },
+          "border": { "$value": "rgba(94, 234, 212, 0.34)", "$type": "color" }
+        }
+      },
+      "chart": {
+        "grid": { "$value": "#334155", "$type": "color" },
+        "label": { "$value": "#cbd5e1", "$type": "color" },
+        "seriesPrimary": { "$value": "#60a5fa", "$type": "color" },
+        "seriesAccent": { "$value": "#fbbf24", "$type": "color" }
       }
     }
   },
@@ -210,6 +301,83 @@
       "stripeBg": "{color.neutral.slate50}",
       "hoverBg": "{color.brand.navy.50}",
       "border": "{color.semantic.borderSubtle}"
+    },
+    "dark": {
+      "card": {
+        "bg": "{color.dark.surface.base}",
+        "border": "{color.dark.border.default}",
+        "radius": "{radius.lg}",
+        "shadow": "0 1px 3px rgba(2, 6, 23, 0.45), 0 1px 2px rgba(2, 6, 23, 0.34)",
+        "padding": "{spacing.5}"
+      },
+      "kpiCard": {
+        "bg": "{color.dark.surface.base}",
+        "border": "{color.dark.border.default}",
+        "radius": "{radius.md}",
+        "padding": "{spacing.4}"
+      },
+      "formControl": {
+        "inputBg": "{color.dark.surface.recessed}",
+        "inputBorder": "{color.dark.border.default}",
+        "inputText": "{color.dark.text.primary}",
+        "placeholder": "{color.dark.text.muted}",
+        "focusBorder": "{color.dark.brand.navy.primary}"
+      },
+      "dropdown": {
+        "bg": "{color.dark.surface.elevated}",
+        "border": "{color.dark.border.default}",
+        "hoverBg": "#334155",
+        "text": "{color.dark.text.primary}"
+      },
+      "modal": {
+        "bg": "{color.dark.surface.base}",
+        "headerBg": "{color.dark.surface.elevated}",
+        "footerBg": "{color.dark.surface.elevated}",
+        "border": "{color.dark.border.default}",
+        "backdrop": "rgba(2, 6, 23, 0.78)"
+      },
+      "tableModern": {
+        "stickyHeaderBg": "{color.dark.surface.elevated}",
+        "headerBg": "{color.dark.surface.elevated}",
+        "stripeBg": "{color.dark.surface.recessed}",
+        "hoverBg": "{color.dark.surface.elevated}",
+        "border": "{color.dark.border.default}"
+      },
+      "flowchart": {
+        "viewportBg": "{color.dark.surface.canvasSecondary}",
+        "columnBg": "{color.dark.surface.recessed}",
+        "columnHeaderBg": "{color.dark.surface.elevated}",
+        "nodeBg": "{color.dark.surface.base}",
+        "nodeBorder": "{color.dark.border.default}",
+        "nodeHoverBg": "{color.dark.surface.elevated}",
+        "connectorStroke": "#64748b"
+      },
+      "aiDrawer": {
+        "bg": "{color.dark.surface.base}",
+        "bodyBg": "{color.dark.surface.canvasSecondary}",
+        "assistantBubbleBg": "{color.dark.surface.base}",
+        "assistantBubbleBorder": "{color.dark.border.default}",
+        "userBubbleBg": "#3730a3",
+        "userBubbleText": "#f8fafc",
+        "footerBg": "{color.dark.surface.base}"
+      },
+      "chart": {
+        "grid": "{color.dark.chart.grid}",
+        "label": "{color.dark.chart.label}",
+        "surface": "{color.dark.surface.base}",
+        "actualSeries": "{color.dark.chart.seriesPrimary}",
+        "targetSeries": "{color.dark.chart.seriesAccent}"
+      },
+      "pwaPrompt": {
+        "bg": "linear-gradient(135deg, #1e293b 0%, #0f172a 100%)",
+        "border": "rgba(251, 191, 36, 0.45)",
+        "text": "{color.dark.text.primary}",
+        "subtext": "{color.dark.text.secondary}",
+        "ctaBg": "#f59e0b",
+        "ctaText": "#0f172a",
+        "dismissBg": "rgba(148, 163, 184, 0.16)",
+        "dismissText": "{color.dark.text.secondary}"
+      }
     }
   }
 }

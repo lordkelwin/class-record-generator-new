@@ -14,9 +14,12 @@ Runs natively on a deterministic local graph-traversal engine — zero external 
 zero network access, and zero rate-limit dependency.
 """
 
+import os
 import re
 import logging
 from typing import List, Dict, Any, Optional, Set, Tuple
+
+import requests
 
 import curriculum_flowchart
 
@@ -1330,6 +1333,130 @@ def _split_eligibility_clauses(
     return target, failed, passed
 
 
+def _enhance_advice_with_google_ai(
+    query: str,
+    deterministic_result: Dict[str, Any],
+    program_code: str,
+    history: Optional[List[Dict[str, str]]] = None,
+    gemini_api_key: str = "",
+) -> Dict[str, Any]:
+    """
+    Reuses the existing Google AI / Gemini configuration (GEMINI_API_KEY + GEMINI_MODEL)
+    to add a concise conversational advising explanation and risk highlight on top of the
+    authoritative deterministic graph-traversal / Plan of Study result.
+
+    NEVER alters prerequisite checks, eligibility verdicts, highlight_action, or unit rules.
+    """
+    res = dict(deterministic_result)
+    api_key = (gemini_api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
+    if not api_key:
+        res["ai_model_used"] = "deterministic_fallback"
+        res["ai_enhanced"] = False
+        res["ai_fallback_notice"] = (
+            "Google AI enhancement unavailable (GEMINI_API_KEY not configured); "
+            "showing verified deterministic curriculum guidance."
+        )
+        return res
+
+    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    intent = str(res.get("intent") or "general_guidance")
+    primary_course = res.get("primary_course") or "None"
+    eligible = list(res.get("eligible_courses") or [])[:10]
+    blocked = list(res.get("blocked_courses") or [])[:10]
+    retake = list(((res.get("highlight_action") or {}).get("retake")) or [])[:8]
+    verdict = res.get("verdict") or ""
+    pos = res.get("plan_of_study") if isinstance(res.get("plan_of_study"), dict) else None
+
+    facts_lines = [
+        f"Program: {program_code}",
+        f"Student Query: {query}",
+        f"Intent: {intent}",
+        f"Primary Course: {primary_course}",
+    ]
+    if verdict:
+        facts_lines.append(f"Authoritative Eligibility Verdict: {verdict}")
+    if retake:
+        facts_lines.append(f"Retake Priority Course(s): {', '.join(retake)}")
+    if blocked:
+        facts_lines.append(f"Blocked Course(s): {', '.join(blocked)}")
+    if eligible:
+        facts_lines.append(f"Eligible Course(s): {', '.join(eligible)}")
+    if pos:
+        facts_lines.append(f"Projected Completion: {pos.get('projected_completion_term')} ({pos.get('total_program_years')} yrs)")
+        facts_lines.append(f"Within 6-Year Residency Limit: {pos.get('within_residency_limit')}")
+        if pos.get("residency_warning"):
+            facts_lines.append(f"Residency Warning: {pos.get('residency_warning')}")
+        if pos.get("bottleneck_chain"):
+            chain = " -> ".join(str(x.get("code")) for x in pos["bottleneck_chain"] if isinstance(x, dict))
+            facts_lines.append(f"Bottleneck Chain: {chain}")
+    if isinstance(res.get("standing_evaluation"), dict):
+        st_ev = res["standing_evaluation"]
+        if st_ev.get("standing"):
+            facts_lines.append(f"Standing: {st_ev.get('standing')} ({st_ev.get('year_standing_display', '')})")
+
+    recent_context = ""
+    if history:
+        snippets = []
+        for msg in history[-4:]:
+            if isinstance(msg, dict):
+                role = str(msg.get("role") or "user")
+                content = str(msg.get("content") or "").strip()[:180]
+                if content:
+                    snippets.append(f"{role}: {content}")
+        if snippets:
+            recent_context = "\nRecent Conversation:\n" + "\n".join(snippets)
+
+    prompt = (
+        "You are a USeP College of Engineering Academic Adviser. "
+        "Provide a warm, concise 2-4 sentence conversational advising summary and key risk highlight "
+        "grounded STRICTLY in the verified curriculum facts below. Do NOT contradict eligibility verdicts, "
+        "do NOT invent courses, and do NOT alter unit caps or rules.\n\n"
+        + "\n".join(facts_lines)
+        + recent_context
+    )
+
+    try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        resp = requests.post(
+            url,
+            json={
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.25, "maxOutputTokens": 260},
+            },
+            headers={"Content-Type": "application/json"},
+            timeout=6,
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(f"Gemini HTTP {resp.status_code}")
+        data = resp.json()
+        text = (
+            data.get("candidates", [{}])[0]
+            .get("content", {})
+            .get("parts", [{}])[0]
+            .get("text", "")
+            .strip()
+        )
+        if not text:
+            raise RuntimeError("Empty Gemini candidate text")
+
+        base_md = str(res.get("advice_markdown") or "")
+        res["ai_insight"] = text
+        res["advice_markdown"] = f"> 💡 **Google AI Adviser Summary ({model}):** {text}\n\n{base_md}"
+        res["ai_model_used"] = model
+        res["ai_enhanced"] = True
+        res["ai_fallback_notice"] = ""
+        return res
+    except Exception as exc:
+        logger.debug("Google AI enhancement skipped/failed (key redacted): %s", type(exc).__name__)
+        res["ai_model_used"] = "deterministic_fallback"
+        res["ai_enhanced"] = False
+        res["ai_fallback_notice"] = (
+            "Google AI service was unavailable or timed out; "
+            "showing verified deterministic curriculum guidance."
+        )
+        return res
+
+
 def _normalize_response(res: Dict[str, Any], prog: str) -> Dict[str, Any]:
     """Ensures EVERY advisor response adheres strictly to the canonical JSON payload contract."""
     if not isinstance(res, dict):
@@ -1370,6 +1497,9 @@ def _normalize_response(res: Dict[str, Any], prog: str) -> Dict[str, Any]:
     res.setdefault("downstream_chain", _empty_downstream_chain())
     res.setdefault("advisor_badges", [])
     res.setdefault("standing_evaluation", None)
+    res.setdefault("ai_model_used", "deterministic_fallback")
+    res.setdefault("ai_enhanced", False)
+    res.setdefault("ai_fallback_notice", "")
 
     res["success"] = True
     res["engine"] = "local_graph_traversal"
@@ -1380,13 +1510,16 @@ def query_curriculum_guide_agent(
     query: str,
     program_code: str = "BSEE",
     history: Optional[List[Dict[str, str]]] = None,
+    use_ai: bool = True,
+    gemini_api_key: str = "",
 ) -> Dict[str, Any]:
     """
     Resilient public entrypoint for the Curriculum Guide AI Agent.
 
     Sanitizes inputs, executes the deterministic local curriculum graph-traversal
-    engine (no external LLM required), and guarantees the complete response contract
-    for both the Curriculum Guide AI drawer and Flowchart highlight controller.
+    engine (always authoritative for prerequisites, eligibility, highlight_action,
+    and unit rules), optionally enhances narrative explanation with Google AI / Gemini,
+    and guarantees the complete response contract.
     """
     q = query if isinstance(query, str) else ("" if query is None else str(query))
     prog = program_code if isinstance(program_code, str) else ""
@@ -1410,7 +1543,21 @@ def query_curriculum_guide_agent(
             ),
         }
 
-    return _normalize_response(res, prog)
+    normalized = _normalize_response(res, prog)
+    if use_ai:
+        return _enhance_advice_with_google_ai(
+            query=q,
+            deterministic_result=normalized,
+            program_code=prog,
+            history=hist,
+            gemini_api_key=str(gemini_api_key or "").strip(),
+        )
+    normalized["ai_model_used"] = "deterministic_fallback"
+    normalized["ai_enhanced"] = False
+    normalized["ai_fallback_notice"] = (
+        "AI narrative enhancement disabled; showing verified deterministic curriculum guidance."
+    )
+    return normalized
 
 
 _PLAN_OF_STUDY_PAT = re.compile(
@@ -1532,7 +1679,7 @@ def _analyze_plan_of_study_query(
         elapsed_years=elapsed_years,
         allow_midyear=allow_midyear,
         allow_off_cycle_petition=allow_off_cycle,
-        include_ai_summary=True,
+        include_ai_summary=False,
     )
 
     hl = pos.get("highlight_action", {}) or {}

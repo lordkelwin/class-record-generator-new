@@ -19,9 +19,10 @@ import logging
 import os
 import re
 import statistics
-import urllib.request
 import json
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+import requests
 
 import academic_db
 import curriculum_flowchart
@@ -459,49 +460,212 @@ def evaluate_standing(
     }
 
 
-def _precompute_dag_metrics(graph: Dict[str, Any]) -> Tuple[Dict[str, int], Dict[str, int]]:
+def _priority_badge_for_unlocks(unlocks_count: int) -> str:
+    """Formats a human-readable prerequisite-unlock priority badge."""
+    n = int(unlocks_count or 0)
+    if n <= 0:
+        return ""
+    if n == 1:
+        return "Unlocks 1 course"
+    return f"Unlocks {n} courses"
+
+
+def _compute_dag_metrics_map(
+    graph: Dict[str, Any],
+    active_subset: Optional[Set[str]] = None,
+    full_unlocks: Optional[Dict[str, int]] = None,
+) -> Dict[str, Dict[str, int]]:
     """
-    Precomputes `(downstream_count, critical_chain_depth)` for every course in the graph.
-    `critical_chain_depth` counts sequential prerequisite steps downstream (0 if terminal).
+    Computes per-course prerequisite DAG metrics. When `active_subset` is provided,
+    `remaining_unlocks_count` and `critical_chain_depth` are computed dynamically
+    over the uncompleted courses currently in `active_subset`, while `unlocks_count`
+    and `direct_dependents_count` reflect the full prerequisite DAG.
     """
     courses_by_code = graph["courses_by_code"]
     postreq_map = graph["postreq_map"]
     dep_coreq_map = graph["dep_coreq_map"]
 
-    memo_depth: Dict[str, int] = {}
-    memo_down: Dict[str, Set[str]] = {}
+    def _compute_full_reach() -> Dict[str, int]:
+        memo_down: Dict[str, Set[str]] = {}
 
-    def dfs_depth(node: str, visiting: Set[str]) -> int:
-        if node in memo_depth:
-            return memo_depth[node]
+        def dfs_down(node: str, visiting: Set[str]) -> Set[str]:
+            if node in memo_down:
+                return memo_down[node]
+            reach: Set[str] = set()
+            for nxt in postreq_map.get(node, []) + dep_coreq_map.get(node, []):
+                if nxt not in visiting:
+                    reach.add(nxt)
+                    reach |= dfs_down(nxt, visiting | {nxt})
+            memo_down[node] = reach
+            return reach
+
+        return {code: len(dfs_down(code, {code})) for code in courses_by_code}
+
+    unlocks_full = full_unlocks if full_unlocks is not None else _compute_full_reach()
+    pool: Set[str] = set(active_subset) if active_subset is not None else set(courses_by_code.keys())
+
+    memo_rem_depth: Dict[str, int] = {}
+    memo_rem_down: Dict[str, Set[str]] = {}
+
+    def dfs_rem_depth(node: str, visiting: Set[str]) -> int:
+        if node in memo_rem_depth:
+            return memo_rem_depth[node]
         best = 0
         for nxt in postreq_map.get(node, []):
-            if nxt not in visiting:
-                best = max(best, 1 + dfs_depth(nxt, visiting | {nxt}))
+            if nxt in pool and nxt not in visiting:
+                best = max(best, 1 + dfs_rem_depth(nxt, visiting | {nxt}))
         for dco in dep_coreq_map.get(node, []):
-            if dco not in visiting:
-                best = max(best, dfs_depth(dco, visiting | {dco}))
-        memo_depth[node] = best
+            if dco in pool and dco not in visiting:
+                best = max(best, dfs_rem_depth(dco, visiting | {dco}))
+        memo_rem_depth[node] = best
         return best
 
-    def dfs_down(node: str, visiting: Set[str]) -> Set[str]:
-        if node in memo_down:
-            return memo_down[node]
+    def dfs_rem_down(node: str, visiting: Set[str]) -> Set[str]:
+        if node in memo_rem_down:
+            return memo_rem_down[node]
         reach: Set[str] = set()
         for nxt in postreq_map.get(node, []) + dep_coreq_map.get(node, []):
-            if nxt not in visiting:
+            if nxt in pool and nxt not in visiting:
                 reach.add(nxt)
-                reach |= dfs_down(nxt, visiting | {nxt})
-        memo_down[node] = reach
+                reach |= dfs_rem_down(nxt, visiting | {nxt})
+        memo_rem_down[node] = reach
         return reach
 
-    downstream_count: Dict[str, int] = {}
-    critical_chain_depth: Dict[str, int] = {}
+    metrics: Dict[str, Dict[str, int]] = {}
     for code in courses_by_code:
-        downstream_count[code] = len(dfs_down(code, {code}))
-        critical_chain_depth[code] = dfs_depth(code, {code})
+        u_full = int(unlocks_full.get(code, 0))
+        u_rem = len(dfs_rem_down(code, {code})) if code in pool else 0
+        d_dep = len(postreq_map.get(code, []))
+        c_depth = dfs_rem_depth(code, {code}) if code in pool else 0
+        metrics[code] = {
+            "unlocks_count": u_full,
+            "remaining_unlocks_count": u_rem,
+            "direct_dependents_count": d_dep,
+            "critical_chain_depth": c_depth,
+        }
+    return metrics
 
+
+def _precompute_dag_metrics(graph: Dict[str, Any]) -> Tuple[Dict[str, int], Dict[str, int]]:
+    """
+    Precomputes `(unlocks_count, critical_chain_depth)` for every course in the graph.
+    `unlocks_count` is total direct + transitive dependent courses in the full DAG.
+    `critical_chain_depth` counts sequential prerequisite steps downstream (0 if terminal).
+    """
+    full_map = _compute_dag_metrics_map(graph, active_subset=None)
+    downstream_count = {c: m["unlocks_count"] for c, m in full_map.items()}
+    critical_chain_depth = {c: m["critical_chain_depth"] for c, m in full_map.items()}
     return downstream_count, critical_chain_depth
+
+
+def _build_course_status_groups(
+    graph: Dict[str, Any],
+    initially_passed: Set[str],
+    failed_set: Set[str],
+    full_dag_metrics: Dict[str, Dict[str, int]],
+    remaining_dag_metrics: Dict[str, Dict[str, int]],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Builds segregated `completed_by_term`, `failed_by_term`, and `course_status_by_term`
+    arrays grouped by exact active curriculum Year Level & Semester.
+    """
+    completed_by_term: List[Dict[str, Any]] = []
+    failed_by_term: List[Dict[str, Any]] = []
+    course_status_by_term: List[Dict[str, Any]] = []
+
+    for t in graph.get("terms", []) or []:
+        t_key = t.get("key") or _term_key(int(t.get("year_num") or 1), t.get("semester") or "1st Semester")
+        yr_num = int(t.get("year_num") or YEAR_LABEL_TO_NUM.get(t.get("year", ""), 1))
+        sem_lbl = _normalize_semester_label(t.get("semester"))
+        t_lbl = t.get("label") or _term_label(yr_num, sem_lbl)
+
+        term_all: List[Dict[str, Any]] = []
+        term_completed: List[Dict[str, Any]] = []
+        term_failed: List[Dict[str, Any]] = []
+
+        for c in t.get("courses", []) or []:
+            code = c["code"]
+            is_failed = code in failed_set
+            is_completed = (code in initially_passed) and not is_failed
+            needs_take = not is_completed
+            status = "failed" if is_failed else ("completed" if is_completed else "remaining")
+            is_remaining = status == "remaining"
+            m_full = full_dag_metrics.get(code, {})
+            m_rem = remaining_dag_metrics.get(code, {})
+            unlocks = int(m_full.get("unlocks_count", 0))
+            rem_unlocks = int(m_rem.get("remaining_unlocks_count", 0)) if needs_take else 0
+            entry = {
+                "code": code,
+                "title": c.get("title", ""),
+                "units": round(float(c.get("units_numeric") or 0.0), 1),
+                "year_num": yr_num,
+                "semester": sem_lbl,
+                "term_key": t_key,
+                "term_label": t_lbl,
+                "status": status,
+                "is_completed": is_completed,
+                "is_failed": is_failed,
+                "is_remaining": is_remaining,
+                "unlocks_count": unlocks,
+                "remaining_unlocks_count": rem_unlocks,
+                "direct_dependents_count": int(m_full.get("direct_dependents_count", 0)),
+                "critical_chain_depth": int(m_rem.get("critical_chain_depth", 0)) if needs_take else int(m_full.get("critical_chain_depth", 0)),
+                "priority_badge": _priority_badge_for_unlocks(unlocks),
+            }
+            term_all.append(entry)
+            if is_completed:
+                term_completed.append(entry)
+            elif is_failed:
+                term_failed.append(entry)
+
+        total_count = len(term_all)
+        completed_count = len(term_completed)
+        failed_count = len(term_failed)
+        remaining_count = total_count - completed_count - failed_count
+
+        course_status_by_term.append({
+            "key": t_key,
+            "label": t_lbl,
+            "year_num": yr_num,
+            "semester": sem_lbl,
+            "courses": term_all,
+            "completed_courses": term_completed,
+            "failed_courses": term_failed,
+            "completed_count": completed_count,
+            "failed_count": failed_count,
+            "remaining_count": remaining_count,
+            "total_count": total_count,
+        })
+
+        if completed_count > 0:
+            completed_by_term.append({
+                "key": t_key,
+                "label": t_lbl,
+                "year_num": yr_num,
+                "semester": sem_lbl,
+                "courses": term_completed,
+                "completed_count": completed_count,
+                "failed_count": failed_count,
+                "remaining_count": remaining_count,
+                "total_count": total_count,
+                "total_units": round(sum(x["units"] for x in term_completed), 1),
+            })
+
+        if failed_count > 0:
+            failed_by_term.append({
+                "key": t_key,
+                "label": t_lbl,
+                "year_num": yr_num,
+                "semester": sem_lbl,
+                "courses": term_failed,
+                "completed_count": completed_count,
+                "failed_count": failed_count,
+                "remaining_count": remaining_count,
+                "total_count": total_count,
+                "total_units": round(sum(x["units"] for x in term_failed), 1),
+            })
+
+    return completed_by_term, failed_by_term, course_status_by_term
 
 
 def _collect_required_coreq_closure(
@@ -600,37 +764,88 @@ def _compute_bottleneck_chain(
     return chain_items
 
 
+def _extract_top_priority_courses(plan_payload: Dict[str, Any], limit: int = 5) -> List[Dict[str, Any]]:
+    """Returns the highest-impact scheduled prerequisite bottleneck courses."""
+    items: List[Dict[str, Any]] = []
+    for t in plan_payload.get("terms", []) or []:
+        for c in t.get("courses", []) or []:
+            unlocks = int(c.get("unlocks_count") or c.get("downstream_count") or 0)
+            if unlocks > 0:
+                items.append({
+                    "code": c.get("code", ""),
+                    "title": c.get("title", ""),
+                    "term_label": t.get("label", ""),
+                    "unlocks_count": unlocks,
+                    "remaining_unlocks_count": int(c.get("remaining_unlocks_count") or 0),
+                    "direct_dependents_count": int(c.get("direct_dependents_count") or 0),
+                    "critical_chain_depth": int(c.get("critical_chain_depth") or 0),
+                    "priority_badge": c.get("priority_badge") or _priority_badge_for_unlocks(unlocks),
+                    "is_retake": bool(c.get("is_retake")),
+                })
+    items.sort(
+        key=lambda x: (
+            -x["remaining_unlocks_count"],
+            -x["unlocks_count"],
+            -x["direct_dependents_count"],
+            -x["critical_chain_depth"],
+            x["code"],
+        )
+    )
+    return items[:limit]
+
+
 def _maybe_polish_summary_with_gemini(
     deterministic_md: str,
     plan_payload: Dict[str, Any],
-) -> str:
+    gemini_api_key: str = "",
+) -> Tuple[str, Dict[str, Any]]:
     """
-    Optionally polishes narrative framing with Gemini if GEMINI_API_KEY is present.
-    Never modifies any schedule, numbers, or rules, and silently falls back on error.
+    Optionally polishes narrative framing with Google AI / Gemini if GEMINI_API_KEY is present.
+    Never modifies any schedule, numbers, or rules, and returns AI metadata alongside text.
     """
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    api_key = (gemini_api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
     if not api_key:
-        return deterministic_md
+        return deterministic_md, {
+            "ai_model_used": "deterministic_fallback",
+            "ai_enhanced": False,
+            "ai_fallback_notice": (
+                "Google AI enhancement unavailable (GEMINI_API_KEY not configured); "
+                "using verified deterministic Plan of Study summary."
+            ),
+        }
+
+    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    top_priorities = _extract_top_priority_courses(plan_payload, limit=4)
+    priority_facts = "; ".join(
+        f"{p['code']} ({p['priority_badge']}, scheduled in {p['term_label']})"
+        for p in top_priorities
+    ) or "None"
 
     try:
-        model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
         prompt = (
-            "You are an academic adviser summarizing a verified Plan of Study. "
-            "Write a concise 2-sentence encouraging adviser note based strictly on the facts below, "
-            "without changing any numbers, course codes, or rules.\n\n"
+            "You are an academic adviser summarizing a verified USeP Plan of Study. "
+            "Write a concise 2-3 sentence advising note explaining the student's timeline, "
+            "residency risk, and why high-impact prerequisite bottleneck courses were prioritized first, "
+            "citing the exact 'Unlocks N courses' figures below. Do NOT change any numbers, course codes, or rules.\n\n"
             f"Program: {plan_payload.get('program_code')}\n"
             f"Total Years: {plan_payload.get('total_program_years')}\n"
             f"Within 6-Year Limit: {plan_payload.get('within_residency_limit')}\n"
             f"Failed Courses: {', '.join(plan_payload.get('failed_courses_canonical', [])) or 'None'}\n"
+            f"Top Prerequisite Bottlenecks Placed First: {priority_facts}\n"
         )
-        req_body = json.dumps({
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 140},
-        }).encode("utf-8")
-        req = urllib.request.Request(url, data=req_body, headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=3.5) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        resp = requests.post(
+            url,
+            json={
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.2, "maxOutputTokens": 200},
+            },
+            headers={"Content-Type": "application/json"},
+            timeout=6,
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(f"Gemini HTTP {resp.status_code}")
+        data = resp.json()
         text = (
             data.get("candidates", [{}])[0]
             .get("content", {})
@@ -639,10 +854,22 @@ def _maybe_polish_summary_with_gemini(
             .strip()
         )
         if text:
-            return f"> 💡 **Adviser Note:** {text}\n\n{deterministic_md}"
+            return f"> 💡 **Adviser Note:** {text}\n\n{deterministic_md}", {
+                "ai_model_used": model,
+                "ai_enhanced": True,
+                "ai_fallback_notice": "",
+            }
+        raise RuntimeError("Empty Gemini candidate response")
     except Exception as exc:
         logger.debug("Optional Gemini summary polish skipped: %s", exc)
-    return deterministic_md
+        return deterministic_md, {
+            "ai_model_used": "deterministic_fallback",
+            "ai_enhanced": False,
+            "ai_fallback_notice": (
+                "Google AI narrative polish was unavailable or timed out; "
+                "showing verified deterministic Plan of Study summary."
+            ),
+        }
 
 
 def _build_advice_markdown(plan: Dict[str, Any]) -> str:
@@ -677,6 +904,21 @@ def _build_advice_markdown(plan: Dict[str, Any]) -> str:
             f"(**{plan['total_program_years']:.1f} total residency year(s)** — within {plan['max_residency_years']}-year limit)"
         )
 
+    top_priorities = _extract_top_priority_courses(plan, limit=5)
+    if top_priorities:
+        lines.append("\n#### 🎯 Prerequisite-Unlock Priority Rationale")
+        lines.append(
+            "When eligible courses compete for limited semester units, the scheduler strictly prioritizes "
+            "subjects that unlock the most downstream courses first (then direct dependents, critical chain depth, "
+            "and retake/on-cycle tie-breakers) to prevent cascading delays:"
+        )
+        for p in top_priorities:
+            retake_lbl = " · *Retake*" if p["is_retake"] else ""
+            lines.append(
+                f"- **{p['code']}** (`{p['priority_badge']}`{retake_lbl}) — Scheduled in **{p['term_label']}** "
+                f"(*{p['remaining_unlocks_count']} remaining downstream, {p['direct_dependents_count']} direct dependents, depth {p['critical_chain_depth']}*)"
+            )
+
     lines.append("\n#### 📅 Semester-by-Semester Roadmap")
     if not plan["terms"]:
         lines.append("- ✅ All curriculum requirements are already completed!")
@@ -690,10 +932,18 @@ def _build_advice_markdown(plan: Dict[str, Any]) -> str:
             if t["exceeds_residency_limit"]:
                 badges.append("🔴 >6-Yr Limit")
             badge_str = " · ".join(badges)
-            c_summary = ", ".join(
-                f"**{c['code']}**" + (" *(Retake)*" if c["is_retake"] else (" *(Petition)*" if c["assumes_petition"] else ""))
-                for c in t["courses"]
-            )
+            c_parts: List[str] = []
+            for c in t["courses"]:
+                tags: List[str] = []
+                if c.get("is_retake"):
+                    tags.append("Retake")
+                if c.get("assumes_petition"):
+                    tags.append("Petition")
+                if c.get("priority_badge"):
+                    tags.append(c["priority_badge"])
+                tag_suffix = f" *({', '.join(tags)})*" if tags else ""
+                c_parts.append(f"**{c['code']}**{tag_suffix}")
+            c_summary = ", ".join(c_parts)
             lines.append(
                 f"- **{t['label']}** (`{t['total_units']:.1f} / {t['regular_cap_units']:.1f}u` · {badge_str}): {c_summary}"
             )
@@ -782,6 +1032,8 @@ def generate_plan_of_study(
     max_sim_years = 10
     prescribed_caps = compute_prescribed_unit_caps(graph, max_years=max_sim_years)
     downstream_count, critical_chain_depth = _precompute_dag_metrics(graph)
+    full_dag_metrics = _compute_dag_metrics_map(graph, active_subset=None, full_unlocks=downstream_count)
+    initial_remaining_dag_metrics = _compute_dag_metrics_map(graph, active_subset=remaining, full_unlocks=downstream_count)
     starting_standing = evaluate_standing(
         passed_codes=passed_list,
         failed_codes=failed_list,
@@ -916,20 +1168,34 @@ def generate_plan_of_study(
             and (remaining_off_cycle_units <= float(off_semester_unit_cap) + 1e-6)
         )
 
+        # Compute dynamic prerequisite-unlock priority metrics over currently remaining courses
+        term_dag_metrics = _compute_dag_metrics_map(graph, active_subset=remaining, full_unlocks=downstream_count)
+        curr_chrono = _chrono_rank(yr_num, sem_lbl)
+
+        def _is_due(code: str) -> bool:
+            c_obj = courses_by_code[code]
+            return _chrono_rank(int(c_obj.get("year_num") or 1), c_obj.get("semester") or "1st Semester") <= curr_chrono
+
+        def _priority_sort_key(code: str) -> Tuple[int, int, int, int, int, int, int, int, str]:
+            m = term_dag_metrics.get(code, {})
+            return (
+                -int(m.get("remaining_unlocks_count", 0)),
+                -int(m.get("unlocks_count", downstream_count.get(code, 0))),
+                -int(m.get("direct_dependents_count", 0)),
+                -int(m.get("critical_chain_depth", critical_chain_depth.get(code, 0))),
+                0 if code in active_failed else 1,
+                0 if _is_due(code) else 1,
+                0 if not _is_off_cycle_course(code) else 1,
+                course_term_rank.get(code, 999),
+                code,
+            )
+
         selected: List[str] = []
         overload_applied = False
         is_final_semester = False
 
         if is_final_overload:
-            selected = sorted(
-                remaining,
-                key=lambda c: (
-                    0 if c in active_failed else 1,
-                    -critical_chain_depth.get(c, 0),
-                    course_term_rank.get(c, 999),
-                    c,
-                ),
-            )
+            selected = sorted(remaining, key=_priority_sort_key)
             overload_applied = True
             is_final_semester = True
         else:
@@ -946,24 +1212,8 @@ def generate_plan_of_study(
                     and _offering_allowed(c)
                     and (not enforce_explicit_standing or _explicit_standing_met(c, allow_grad_for_final=False))
                 ]
-                # Sort by priority: failed retakes -> due/overdue courses -> on-cycle vs off-cycle -> critical chain depth -> downstream count -> prescribed rank
-                curr_chrono = _chrono_rank(yr_num, sem_lbl)
-
-                def _is_due(code: str) -> bool:
-                    c_obj = courses_by_code[code]
-                    return _chrono_rank(int(c_obj.get("year_num") or 1), c_obj.get("semester") or "1st Semester") <= curr_chrono
-
-                candidates.sort(
-                    key=lambda c: (
-                        0 if c in active_failed else 1,
-                        0 if _is_due(c) else 1,
-                        0 if not _is_off_cycle_course(c) else 1,
-                        -critical_chain_depth.get(c, 0),
-                        -downstream_count.get(c, 0),
-                        course_term_rank.get(c, 999),
-                        c,
-                    )
-                )
+                # Strictly prioritize prerequisite-unlock impact first, then retake/due/on-cycle tie-breakers
+                candidates.sort(key=_priority_sort_key)
 
                 for cand in candidates:
                     if cand in chosen_set:
@@ -1083,6 +1333,11 @@ def generate_plan_of_study(
             is_off_cyc = c_sem != sem_lbl
             assumes_pet = is_off_cyc or (is_off_sem and c_sem != "Midyear Term")
             is_ret = c_code in failed_set
+            c_metrics = term_dag_metrics.get(c_code, {})
+            u_cnt = int(c_metrics.get("unlocks_count", downstream_count.get(c_code, 0)))
+            rem_u_cnt = int(c_metrics.get("remaining_unlocks_count", 0))
+            direct_dep_cnt = int(c_metrics.get("direct_dependents_count", 0))
+            chain_depth = int(c_metrics.get("critical_chain_depth", critical_chain_depth.get(c_code, 0)))
             course_rows.append({
                 "code": c_code,
                 "title": c_obj.get("title", ""),
@@ -1100,8 +1355,12 @@ def generate_plan_of_study(
                 "is_off_cycle": is_off_cyc,
                 "assumes_petition": assumes_pet,
                 "offering_note": "Assumes petition / off-cycle offering availability" if assumes_pet else "",
-                "downstream_count": downstream_count.get(c_code, 0),
-                "critical_chain_depth": critical_chain_depth.get(c_code, 0),
+                "downstream_count": u_cnt,
+                "unlocks_count": u_cnt,
+                "remaining_unlocks_count": rem_u_cnt,
+                "direct_dependents_count": direct_dep_cnt,
+                "critical_chain_depth": chain_depth,
+                "priority_badge": _priority_badge_for_unlocks(u_cnt),
                 "tag": "Retake" if is_ret else ("Off-Cycle / Petition" if assumes_pet else ("Coreq" if req_coreq_map.get(c_code) else "On-Cycle")),
             })
 
@@ -1279,6 +1538,14 @@ def generate_plan_of_study(
         if prescribed_caps.get((yr, sem), 0.0) > 0.0
     }
 
+    completed_by_term, failed_by_term, course_status_by_term = _build_course_status_groups(
+        graph=graph,
+        initially_passed=initially_passed,
+        failed_set=failed_set,
+        full_dag_metrics=full_dag_metrics,
+        remaining_dag_metrics=initial_remaining_dag_metrics,
+    )
+
     result: Dict[str, Any] = {
         "success": True,
         "program_code": canon_prog,
@@ -1301,6 +1568,9 @@ def generate_plan_of_study(
         "starting_standing": starting_standing,
         "completed_courses_canonical": sorted(initially_passed),
         "failed_courses_canonical": failed_list,
+        "completed_by_term": completed_by_term,
+        "failed_by_term": failed_by_term,
+        "course_status_by_term": course_status_by_term,
         "total_completed_units": starting_standing["earned_units"],
         "total_remaining_units": starting_standing["remaining_units"],
         "total_program_units": starting_standing["total_program_units"],
@@ -1316,9 +1586,19 @@ def generate_plan_of_study(
     }
 
     det_md = _build_advice_markdown(result)
-    result["advice_markdown"] = (
-        _maybe_polish_summary_with_gemini(det_md, result) if include_ai_summary else det_md
-    )
+    if include_ai_summary:
+        polished_md, ai_meta = _maybe_polish_summary_with_gemini(det_md, result)
+    else:
+        polished_md = det_md
+        ai_meta = {
+            "ai_model_used": "deterministic_fallback",
+            "ai_enhanced": False,
+            "ai_fallback_notice": "AI narrative polish skipped; showing verified deterministic Plan of Study summary.",
+        }
+    result["advice_markdown"] = polished_md
+    result["ai_model_used"] = ai_meta["ai_model_used"]
+    result["ai_enhanced"] = ai_meta["ai_enhanced"]
+    result["ai_fallback_notice"] = ai_meta["ai_fallback_notice"]
     return result
 
 
@@ -1330,6 +1610,7 @@ def get_plan_of_study_options(program_code: str = "BSEE") -> Dict[str, Any]:
     graph = _load_normalized_graph(program_code)
     canon_prog = graph["program_code"]
     prescribed_caps = compute_prescribed_unit_caps(graph)
+    full_dag_metrics = _compute_dag_metrics_map(graph, active_subset=None)
     thresholds = ((graph.get("flowchart") or {}).get("stats") or {}).get("year_unit_thresholds", {}) or {}
 
     terms_out: List[Dict[str, Any]] = []
@@ -1344,6 +1625,8 @@ def get_plan_of_study_options(program_code: str = "BSEE") -> Dict[str, Any]:
         caps_by_key[t_key] = cap_val
         t_courses = []
         for c in t.get("courses", []) or []:
+            c_metrics = full_dag_metrics.get(c["code"], {})
+            u_cnt = int(c_metrics.get("unlocks_count", 0))
             row = {
                 "code": c["code"],
                 "title": c.get("title", ""),
@@ -1355,6 +1638,11 @@ def get_plan_of_study_options(program_code: str = "BSEE") -> Dict[str, Any]:
                 "term_label": t.get("label", ""),
                 "prerequisites": list(graph["prereq_map"].get(c["code"], [])),
                 "required_corequisites": list(graph["req_coreq_map"].get(c["code"], [])),
+                "unlocks_count": u_cnt,
+                "remaining_unlocks_count": int(c_metrics.get("remaining_unlocks_count", u_cnt)),
+                "direct_dependents_count": int(c_metrics.get("direct_dependents_count", 0)),
+                "critical_chain_depth": int(c_metrics.get("critical_chain_depth", 0)),
+                "priority_badge": _priority_badge_for_unlocks(u_cnt),
             }
             t_courses.append(row)
             courses_out.append(row)

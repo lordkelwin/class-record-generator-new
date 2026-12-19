@@ -5,10 +5,14 @@
    Consumes:
      GET  /api/curriculum/plan-of-study/options?program=<PROG>
      POST /api/curriculum/plan-of-study
+     POST /api/curriculum/plan-of-study/export-docx
+     POST /api/curriculum/plan-of-study/export-pdf
    Exposes:
      window.PlanOfStudyManager = {
-       init, open, refreshOptions, generatePlan,
-       togglePickMode, isPickModeActive, handleFlowchartNodeClick, printPlan
+       init, open, setMode, refreshOptions, generatePlan,
+       togglePickMode, isPickModeActive, handleFlowchartNodeClick,
+       printPlan, exportPlanDocx, exportPlanPdf,
+       toggleTermGroup, expandAllTermGroups, collapseAllTermGroups, setYearFilter
      }
    ========================================================================== */
 (function (globalScope) {
@@ -38,10 +42,15 @@
     allowMidyear: true,
     allowOffCyclePetition: true,
     courseSearchQuery: "",
-    courseListFilter: "all", // "all" | "completed" | "failed" | "unmarked"
+    courseListFilter: "all", // "all" | "completed" | "failed" | "remaining"
+    yearFilter: "all", // "all" | "1" | "2" | "3" | "4" ...
+    expandedTermGroups: {}, // { [termKey]: boolean }
     selectorExpanded: true,
+    summarySegregatedExpanded: true,
     pickModeActive: false,
     generating: false,
+    exportingDocx: false,
+    exportingPdf: false,
     generateError: "",
     lastPlan: null,
   };
@@ -117,6 +126,39 @@
     return Number.isInteger(n) ? `${n}.0` : n.toFixed(1);
   }
 
+  function ordinalYear(num) {
+    const n = Math.max(1, Number(num) || 1);
+    if (n === 1) return "1st Year";
+    if (n === 2) return "2nd Year";
+    if (n === 3) return "3rd Year";
+    return `${n}th Year`;
+  }
+
+  function formatCurriculumTermLabel(term) {
+    if (!term) return "";
+    const yrNum = Number(term.year_num || term.year_number || 1);
+    const semRaw = String(term.semester || term.sem_label || "").trim();
+    const semLower = semRaw.toLowerCase();
+    const isMidyear = semLower.includes("midyear") || semLower.includes("off-sem") || semLower.includes("summer");
+    if (isMidyear) {
+      return `${ordinalYear(yrNum)} – Midyear / Off-Semester`;
+    }
+    if (semRaw) {
+      return `${ordinalYear(yrNum)} – ${semRaw}`;
+    }
+    return String(term.label || ordinalYear(yrNum));
+  }
+
+  function getPriorityBadgeText(course) {
+    if (!course || typeof course !== "object") return "";
+    if (course.priority_badge) return String(course.priority_badge);
+    const unlocks = Number(course.unlocks_count != null ? course.unlocks_count : (course.remaining_unlocks_count || 0));
+    if (Number.isFinite(unlocks) && unlocks > 0) {
+      return unlocks === 1 ? "Unlocks 1 course" : `Unlocks ${unlocks} courses`;
+    }
+    return "";
+  }
+
   function simpleMd(md) {
     if (typeof globalScope.simpleMarkdownToHtml === "function") {
       return globalScope.simpleMarkdownToHtml(md || "");
@@ -140,12 +182,20 @@
     const style = doc.createElement("style");
     style.id = STYLE_TAG_ID;
     style.textContent = `
-      /* Drawer Wide & Mode Tabs */
+      /* Drawer Wide & Mode Tabs (Split-Workspace Harmonized) */
       .fc-ai-drawer.fc-ai-drawer--wide {
-        width: 820px;
-        max-width: calc(100vw - 32px);
-        height: min(740px, calc(100vh - 68px));
-        max-height: calc(100vh - 68px);
+        width: 100%;
+        max-width: 100%;
+        height: 100%;
+        max-height: none;
+      }
+      @media (max-width: 1023.98px) {
+        .fc-ai-drawer.fc-ai-drawer--wide.fc-ai-mobile-open {
+          width: min(560px, 100vw);
+          max-width: 100vw;
+          height: 100dvh;
+          max-height: 100dvh;
+        }
       }
       .fc-ai-mode-tabs {
         display: flex;
@@ -663,6 +713,218 @@
       .pos-chip-tag.coreq { background: #ede9fe; color: #5b21b6; }
       .pos-chip-tag.oncycle { background: #dcfce7; color: #166534; }
       .pos-chip-tag.offcycle { background: #fae8ff; color: #86198f; }
+      .pos-priority-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        font-size: 0.62rem;
+        font-weight: 800;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: #fef3c7;
+        color: #92400e;
+        border: 1px solid #fcd34d;
+        white-space: nowrap;
+      }
+
+      /* Segregated Year & Semester Accordion Groups */
+      .pos-year-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        margin-top: 8px;
+      }
+      .pos-year-pills {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        align-items: center;
+      }
+      .pos-year-pill {
+        border: 1px solid #cbd5e1;
+        background: #f8fafc;
+        color: #475569;
+        border-radius: 6px;
+        font-size: 0.68rem;
+        font-weight: 700;
+        padding: 2px 8px;
+        cursor: pointer;
+      }
+      .pos-year-pill.active {
+        background: #0f766e;
+        border-color: #0f766e;
+        color: #ffffff;
+      }
+      .pos-term-groups-wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        margin-top: 9px;
+        max-height: 360px;
+        overflow-y: auto;
+        padding-right: 2px;
+      }
+      .pos-term-group {
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        background: #f8fafc;
+        overflow: hidden;
+      }
+      .pos-term-group-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 7px 10px;
+        background: #eef2ff;
+        border-bottom: 1px solid #c7d2fe;
+        cursor: pointer;
+        user-select: none;
+      }
+      .pos-term-group.is-collapsed .pos-term-group-head {
+        border-bottom: none;
+      }
+      .pos-term-group-title {
+        font-size: 0.74rem;
+        font-weight: 800;
+        color: #1e293b;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .pos-term-group-counts {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px;
+        font-size: 0.65rem;
+        font-weight: 700;
+      }
+      .pos-count-chip {
+        padding: 1px 6px;
+        border-radius: 999px;
+        border: 1px solid transparent;
+      }
+      .pos-count-completed { background: #dcfce7; color: #166534; border-color: #86efac; }
+      .pos-count-failed { background: #fee2e2; color: #991b1b; border-color: #fca5a5; }
+      .pos-count-remaining { background: #e2e8f0; color: #334155; border-color: #cbd5e1; }
+      .pos-mark-term-btn {
+        border: 1px solid #86efac;
+        background: #ffffff;
+        color: #166534;
+        border-radius: 5px;
+        padding: 2px 7px;
+        font-size: 0.64rem;
+        font-weight: 800;
+        cursor: pointer;
+      }
+      .pos-mark-term-btn:hover {
+        background: #dcfce7;
+      }
+      .pos-term-group-body {
+        padding: 7px;
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+        gap: 6px;
+        background: #f8fafc;
+      }
+      .pos-status-badge {
+        display: inline-block;
+        font-size: 0.60rem;
+        font-weight: 800;
+        padding: 1px 5px;
+        border-radius: 4px;
+        text-transform: uppercase;
+        letter-spacing: 0.02em;
+      }
+      .pos-status-badge.is-completed { background: #dcfce7; color: #166534; }
+      .pos-status-badge.is-failed { background: #fee2e2; color: #991b1b; }
+      .pos-status-badge.is-remaining { background: #e2e8f0; color: #334155; }
+
+      /* Segregated Completed & Failed Summary in Generated Roadmap */
+      .pos-seg-summary-list {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+        gap: 8px;
+        margin-top: 8px;
+      }
+      .pos-seg-term-card {
+        border: 1px solid #e2e8f0;
+        border-radius: 7px;
+        background: #f8fafc;
+        padding: 7px 9px;
+      }
+      .pos-seg-term-head {
+        font-size: 0.72rem;
+        font-weight: 800;
+        color: #0f172a;
+        margin-bottom: 5px;
+      }
+      .pos-seg-chip-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+      }
+
+      /* Export Buttons & AI Source Indicator */
+      .pos-export-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+      }
+      .pos-btn-docx {
+        background: #eff6ff;
+        border-color: #93c5fd;
+        color: #1d4ed8;
+      }
+      .pos-btn-docx:hover:not(:disabled) {
+        background: #dbeafe;
+        border-color: #60a5fa;
+      }
+      .pos-btn-pdf {
+        background: #fef2f2;
+        border-color: #fca5a5;
+        color: #b91c1c;
+      }
+      .pos-btn-pdf:hover:not(:disabled) {
+        background: #fee2e2;
+        border-color: #f87171;
+      }
+      .pos-ai-source-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 6px;
+      }
+      .pos-ai-model-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 0.66rem;
+        font-weight: 700;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: #eef2ff;
+        color: #4338ca;
+        border: 1px solid #c7d2fe;
+      }
+      .pos-ai-fallback-notice {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 0.66rem;
+        font-weight: 600;
+        padding: 2px 8px;
+        border-radius: 6px;
+        background: #f1f5f9;
+        color: #64748b;
+        border: 1px solid #e2e8f0;
+      }
 
       .pos-advice-box {
         font-size: 0.78rem;
@@ -896,6 +1158,92 @@
         border-color: #334155;
         color: #CBD5E1;
       }
+      [data-theme="dark"] .pos-priority-badge {
+        background: rgba(245, 158, 11, 0.22);
+        color: #fcd34d;
+        border-color: rgba(251, 191, 36, 0.45);
+      }
+      [data-theme="dark"] .pos-year-pill {
+        background: #273549;
+        border-color: #334155;
+        color: #CBD5E1;
+      }
+      [data-theme="dark"] .pos-year-pill.active {
+        background: #0d9488;
+        border-color: #14b8a6;
+        color: #F8FAFC;
+      }
+      [data-theme="dark"] .pos-term-group {
+        background: #0F172A;
+        border-color: #334155;
+      }
+      [data-theme="dark"] .pos-term-group-head {
+        background: #1E293B;
+        border-bottom-color: #334155;
+      }
+      [data-theme="dark"] .pos-term-group-title,
+      [data-theme="dark"] .pos-seg-term-head {
+        color: #F8FAFC;
+      }
+      [data-theme="dark"] .pos-term-group-body {
+        background: #0F172A;
+      }
+      [data-theme="dark"] .pos-count-completed,
+      [data-theme="dark"] .pos-status-badge.is-completed {
+        background: rgba(16, 185, 129, 0.22);
+        color: #6ee7b7;
+        border-color: rgba(52, 211, 153, 0.45);
+      }
+      [data-theme="dark"] .pos-count-failed,
+      [data-theme="dark"] .pos-status-badge.is-failed {
+        background: rgba(239, 68, 68, 0.22);
+        color: #fca5a5;
+        border-color: rgba(248, 113, 113, 0.45);
+      }
+      [data-theme="dark"] .pos-count-remaining,
+      [data-theme="dark"] .pos-status-badge.is-remaining {
+        background: #273549;
+        color: #CBD5E1;
+        border-color: #475569;
+      }
+      [data-theme="dark"] .pos-mark-term-btn {
+        background: #1E293B;
+        border-color: rgba(52, 211, 153, 0.5);
+        color: #6ee7b7;
+      }
+      [data-theme="dark"] .pos-mark-term-btn:hover {
+        background: rgba(16, 185, 129, 0.22);
+      }
+      [data-theme="dark"] .pos-seg-term-card {
+        background: #0F172A;
+        border-color: #334155;
+      }
+      [data-theme="dark"] .pos-btn-docx {
+        background: rgba(37, 99, 235, 0.22);
+        border-color: rgba(96, 165, 250, 0.45);
+        color: #93c5fd;
+      }
+      [data-theme="dark"] .pos-btn-docx:hover:not(:disabled) {
+        background: rgba(37, 99, 235, 0.34);
+      }
+      [data-theme="dark"] .pos-btn-pdf {
+        background: rgba(220, 38, 38, 0.22);
+        border-color: rgba(248, 113, 113, 0.45);
+        color: #fca5a5;
+      }
+      [data-theme="dark"] .pos-btn-pdf:hover:not(:disabled) {
+        background: rgba(220, 38, 38, 0.34);
+      }
+      [data-theme="dark"] .pos-ai-model-badge {
+        background: rgba(99, 102, 241, 0.22);
+        color: #c7d2fe;
+        border-color: rgba(129, 140, 248, 0.45);
+      }
+      [data-theme="dark"] .pos-ai-fallback-notice {
+        background: #1E293B;
+        color: #94a3b8;
+        border-color: #334155;
+      }
       [data-theme="dark"] .flowchart-node.fc-node-pos-picked {
         background: rgba(220, 38, 38, 0.25) !important;
         border-color: #f87171 !important;
@@ -908,6 +1256,7 @@
     const doc = getDoc();
     if (!doc) return;
     const drawer = doc.getElementById(DRAWER_ID);
+    const workspace = doc.getElementById("fcSplitWorkspace");
     const quickPrompts = drawer ? drawer.querySelector(".fc-ai-quick-prompts") : null;
     const chatBody = doc.getElementById("curriculumAiMessages");
     const chatFooter = drawer ? drawer.querySelector(".fc-ai-drawer-footer") : null;
@@ -919,6 +1268,9 @@
     if (drawer) {
       drawer.classList.toggle("fc-ai-drawer--wide", isPos);
     }
+    if (workspace) {
+      workspace.classList.toggle("pos-mode", isPos);
+    }
     if (quickPrompts) quickPrompts.style.display = isPos ? "none" : "flex";
     if (chatBody) chatBody.style.display = isPos ? "none" : "flex";
     if (chatFooter) chatFooter.style.display = isPos ? "none" : "block";
@@ -928,6 +1280,9 @@
 
     if (!isPos && state.pickModeActive) {
       togglePickMode(false);
+    }
+    if (typeof globalScope.renderFlowchartConnectors === "function") {
+      setTimeout(() => globalScope.renderFlowchartConnectors(), 260);
     }
   }
 
@@ -987,6 +1342,14 @@
       const semLabel = t.semester || t.sem_label || "1st Semester";
       const termKey = t.key || t.term_key || `Y${yearNum}_${semLabel.replace(/\s+/g, "_")}`;
       const label = t.label || `${t.year || ("Year " + yearNum)} — ${semLabel}`;
+      const termObj = {
+        key: termKey,
+        label: label,
+        year: t.year || `Year ${yearNum}`,
+        year_num: yearNum,
+        semester: semLabel,
+      };
+      const displayLabel = formatCurriculumTermLabel(termObj);
       const courses = Array.isArray(t.courses) ? t.courses.map(c => ({
         code: String(c.code || "").trim(),
         title: String(c.title || "").trim(),
@@ -994,11 +1357,17 @@
         year_num: Number(c.year_num || yearNum),
         semester: c.semester || semLabel,
         term_key: termKey,
-        term_label: label,
+        term_label: displayLabel,
+        unlocks_count: Number(c.unlocks_count || 0),
+        remaining_unlocks_count: Number(c.remaining_unlocks_count != null ? c.remaining_unlocks_count : (c.unlocks_count || 0)),
+        direct_dependents_count: Number(c.direct_dependents_count || 0),
+        critical_chain_depth: Number(c.critical_chain_depth || 0),
+        priority_badge: c.priority_badge || "",
       })).filter(c => c.code) : [];
       return {
         key: termKey,
-        label: label,
+        label: displayLabel,
+        raw_label: label,
         year: t.year || `Year ${yearNum}`,
         year_num: yearNum,
         semester: semLabel,
@@ -1061,6 +1430,8 @@
       state.completedCourses = [];
       state.failedCourses = [];
       state.presetTermKey = "";
+      state.yearFilter = "all";
+      state.expandedTermGroups = {};
       state.lastPlan = null;
       state.generateError = "";
     }
@@ -1082,6 +1453,11 @@
       state.terms = norm.terms;
       state.allCourses = norm.allCourses;
       state.coursesByCode = norm.coursesByCode;
+      norm.terms.forEach(t => {
+        if (!(t.key in state.expandedTermGroups)) {
+          state.expandedTermGroups[t.key] = true;
+        }
+      });
     } catch (err) {
       // Fallback to loaded flowchartData if available for matching program
       if (globalScope.flowchartData && Array.isArray(globalScope.flowchartData.terms) &&
@@ -1091,6 +1467,11 @@
         state.terms = norm.terms;
         state.allCourses = norm.allCourses;
         state.coursesByCode = norm.coursesByCode;
+        norm.terms.forEach(t => {
+          if (!(t.key in state.expandedTermGroups)) {
+            state.expandedTermGroups[t.key] = true;
+          }
+        });
         state.optionsError = "";
       } else {
         state.optionsError = err.message || "Failed to load curriculum options.";
@@ -1187,6 +1568,115 @@
     state.generateError = "";
     syncPickHighlightsOnFlowchart();
     render();
+  }
+
+  function markTermAllCompleted(termKey) {
+    const term = state.terms.find(t => t.key === termKey);
+    if (!term) return;
+    const completedSet = new Set(state.completedCourses.map(normCode));
+    const termCodes = new Set();
+    (term.courses || []).forEach(c => {
+      const k = normCode(c.code);
+      termCodes.add(k);
+      if (!completedSet.has(k)) {
+        state.completedCourses.push(c.code);
+        completedSet.add(k);
+      }
+    });
+    state.failedCourses = state.failedCourses.filter(c => !termCodes.has(normCode(c)));
+    syncPickHighlightsOnFlowchart();
+    render();
+    toast(`Marked all courses in ${term.label} as Completed.`, "success");
+  }
+
+  function toggleTermGroup(termKey) {
+    if (!termKey) return;
+    const cur = termKey in state.expandedTermGroups ? Boolean(state.expandedTermGroups[termKey]) : true;
+    state.expandedTermGroups[termKey] = !cur;
+    render();
+  }
+
+  function expandAllTermGroups() {
+    state.terms.forEach(t => {
+      state.expandedTermGroups[t.key] = true;
+    });
+    render();
+  }
+
+  function collapseAllTermGroups() {
+    state.terms.forEach(t => {
+      state.expandedTermGroups[t.key] = false;
+    });
+    render();
+  }
+
+  function setYearFilter(yearVal) {
+    state.yearFilter = String(yearVal || "all");
+    render();
+  }
+
+  function toggleSummarySegregated() {
+    state.summarySegregatedExpanded = !state.summarySegregatedExpanded;
+    render();
+  }
+
+  function buildSegregatedTermBuckets(plan) {
+    const compRaw = Array.isArray(plan && plan.completed_by_term) ? plan.completed_by_term : null;
+    const failRaw = Array.isArray(plan && plan.failed_by_term) ? plan.failed_by_term : null;
+    if (compRaw || failRaw) {
+      const map = new Map();
+      const upsert = (entry, bucketName) => {
+        if (!entry) return;
+        const k = entry.key || entry.term_key || entry.label || "";
+        if (!k) return;
+        if (!map.has(k)) {
+          map.set(k, {
+            key: k,
+            label: formatCurriculumTermLabel(entry) || entry.label || k,
+            year_num: Number(entry.year_num || 99),
+            semester: entry.semester || "",
+            completed: [],
+            failed: [],
+          });
+        }
+        const rec = map.get(k);
+        const list = Array.isArray(entry.courses) ? entry.courses : [];
+        list.forEach(c => {
+          const code = typeof c === "string" ? c : (c && c.code) || "";
+          if (code) rec[bucketName].push(typeof c === "string" ? { code, title: "" } : c);
+        });
+      };
+      (compRaw || []).forEach(e => upsert(e, "completed"));
+      (failRaw || []).forEach(e => upsert(e, "failed"));
+      return Array.from(map.values())
+        .filter(b => b.completed.length || b.failed.length)
+        .sort((a, b) => a.year_num - b.year_num);
+    }
+
+    // Graceful client-side grouping fallback
+    const compSet = new Set(state.completedCourses.map(normCode));
+    const failSet = new Set(state.failedCourses.map(normCode));
+    const out = [];
+    state.terms.forEach(t => {
+      const completed = [];
+      const failed = [];
+      (t.courses || []).forEach(c => {
+        const k = normCode(c.code);
+        if (compSet.has(k)) completed.push(c);
+        else if (failSet.has(k)) failed.push(c);
+      });
+      if (completed.length || failed.length) {
+        out.push({
+          key: t.key,
+          label: t.label || formatCurriculumTermLabel(t),
+          year_num: Number(t.year_num || 1),
+          semester: t.semester || "",
+          completed,
+          failed,
+        });
+      }
+    });
+    return out;
   }
 
   function togglePickMode(force) {
@@ -1366,13 +1856,49 @@
       </div>
     ` : "";
 
+    const segregatedBuckets = buildSegregatedTermBuckets(plan);
+    const totalSegComp = segregatedBuckets.reduce((s, b) => s + b.completed.length, 0);
+    const totalSegFail = segregatedBuckets.reduce((s, b) => s + b.failed.length, 0);
+
+    const segregatedSummaryHtml = segregatedBuckets.length ? `
+      <div class="pos-card">
+        <div class="pos-selector-header" onclick="PlanOfStudyManager.toggleSummarySegregated()">
+          <div style="font-size:0.80rem; font-weight:800;">
+            📚 Completed (${totalSegComp}) &amp; Failed (${totalSegFail}) Courses — By Year &amp; Semester
+          </div>
+          <span style="font-size:0.71rem; font-weight:700; opacity:0.8;">${state.summarySegregatedExpanded ? "▾ Collapse" : "▸ Expand"}</span>
+        </div>
+        ${state.summarySegregatedExpanded ? `
+          <div class="pos-seg-summary-list">
+            ${segregatedBuckets.map(b => `
+              <div class="pos-seg-term-card">
+                <div class="pos-seg-term-head">${esc(b.label)}</div>
+                <div class="pos-seg-chip-list">
+                  ${b.completed.map(c => `<span class="pos-pill pos-pill-completed" title="${esc(c.title || c.code)}">✓ ${esc(c.code)}</span>`).join("")}
+                  ${b.failed.map(c => `<span class="pos-pill pos-pill-failed" title="${esc(c.title || c.code)}">✕ ${esc(c.code)}</span>`).join("")}
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        ` : ""}
+      </div>
+    ` : "";
+
     const summaryHtml = `
       <div class="pos-card">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
           <div style="font-size:0.82rem; font-weight:800;">🎓 Student Standing &amp; Residency Summary</div>
-          <button type="button" class="pos-btn" onclick="PlanOfStudyManager.printPlan()">
-            🖨️ Print / Export Plan of Study
-          </button>
+          <div class="pos-export-actions">
+            <button type="button" id="posBtnExportDocx" class="pos-btn pos-btn-docx" onclick="PlanOfStudyManager.exportPlanDocx()" ${state.exportingDocx ? "disabled" : ""} title="Download Plan of Study as Word document (.docx)">
+              ${state.exportingDocx ? "⏳ Exporting..." : "📄 Export Word (.docx)"}
+            </button>
+            <button type="button" id="posBtnExportPdf" class="pos-btn pos-btn-pdf" onclick="PlanOfStudyManager.exportPlanPdf()" ${state.exportingPdf ? "disabled" : ""} title="Download Plan of Study as PDF document (.pdf)">
+              ${state.exportingPdf ? "⏳ Exporting..." : "📕 Export PDF (.pdf)"}
+            </button>
+            <button type="button" class="pos-btn" onclick="PlanOfStudyManager.printPlan()">
+              🖨️ Print
+            </button>
+          </div>
         </div>
         <div class="pos-summary-grid">
           <div class="pos-kpi">
@@ -1460,11 +1986,14 @@
                     if (c.is_coreq || (Array.isArray(c.corequisite_with) && c.corequisite_with.length)) tags.push(`<span class="pos-chip-tag coreq">Coreq</span>`);
                     if (c.assumes_petition) tags.push(`<span class="pos-chip-tag offcycle" title="${esc(c.offering_note || "Assumes petition / off-cycle offering")}">Petition</span>`);
                     else if (!c.is_retake) tags.push(`<span class="pos-chip-tag oncycle">On-Cycle</span>`);
+                    const pBadge = getPriorityBadgeText(c);
+                    const priorityHtml = pBadge ? `<span class="pos-priority-badge" title="Prerequisite-unlock priority impact">🔓 ${esc(pBadge)}</span>` : "";
                     const safeJsCode = esc(code.replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
                     return `
                       <button type="button" class="pos-course-chip" onclick="PlanOfStudyManager.focusCourse('${safeJsCode}')" title="${esc(c.title || code)}${c.offering_note ? " — " + esc(c.offering_note) : ""}">
                         <span>${esc(code)}</span>
                         <span style="opacity:0.75;">(${formatUnits(u)}u)</span>
+                        ${priorityHtml}
                         ${tags.join("")}
                       </button>
                     `;
@@ -1477,14 +2006,24 @@
       </div>
     `;
 
-    const adviceHtml = adviceMd ? `
+    let aiMetaHtml = "";
+    if (plan.ai_enhanced) {
+      const m = plan.ai_model_used || "gemini-2.5-flash";
+      aiMetaHtml = `<div class="pos-ai-source-row"><span class="pos-ai-model-badge">✨ Google Gemini (${esc(m)})</span></div>`;
+    } else if (plan.ai_fallback_notice) {
+      const n = String(plan.ai_fallback_notice);
+      aiMetaHtml = `<div class="pos-ai-source-row"><span class="pos-ai-fallback-notice" title="${esc(n)}">ℹ️ ${esc(n)}</span></div>`;
+    }
+
+    const adviceHtml = (adviceMd || aiMetaHtml) ? `
       <div class="pos-card">
         <div style="font-size:0.82rem; font-weight:800; margin-bottom:6px;">💡 AI Advising Summary</div>
-        <div class="pos-advice-box">${simpleMd(adviceMd)}</div>
+        ${aiMetaHtml}
+        ${adviceMd ? `<div class="pos-advice-box">${simpleMd(adviceMd)}</div>` : ""}
       </div>
     ` : "";
 
-    return warningBannerHtml + summaryHtml + rulesHtml + roadmapHtml + adviceHtml;
+    return warningBannerHtml + summaryHtml + segregatedSummaryHtml + rulesHtml + roadmapHtml + adviceHtml;
   }
 
   function render() {
@@ -1492,25 +2031,105 @@
     if (!doc) return;
     const mount = doc.getElementById(MOUNT_ID);
     if (!mount) return;
+    const wasSearchFocused = Boolean(doc.activeElement && doc.activeElement.id === "posCourseSearchInput");
+    const prevSearchCaret = wasSearchFocused ? (doc.activeElement.selectionStart != null ? doc.activeElement.selectionStart : null) : null;
 
     const totalUnits = state.allCourses.reduce((s, c) => s + (Number(c.units) || 0), 0);
     const completedSet = new Set(state.completedCourses.map(normCode));
     const failedSet = new Set(state.failedCourses.map(normCode));
-    const q = (state.courseSearchQuery || "").trim().toLowerCase();
-
-    const filteredCourses = state.allCourses.filter(c => {
+    const remainingCountTotal = Math.max(0, state.allCourses.filter(c => {
       const k = normCode(c.code);
-      const isComp = completedSet.has(k);
-      const isFail = failedSet.has(k);
-      if (state.courseListFilter === "completed" && !isComp) return false;
-      if (state.courseListFilter === "failed" && !isFail) return false;
-      if (state.courseListFilter === "unmarked" && (isComp || isFail)) return false;
-      if (q) {
-        const hay = `${c.code} ${c.title} ${c.term_label}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
+      return !completedSet.has(k) && !failedSet.has(k);
+    }).length);
+    const q = (state.courseSearchQuery || "").trim().toLowerCase();
+    const activeFilter = state.courseListFilter === "unmarked" ? "remaining" : (state.courseListFilter || "all");
+    const activeYear = String(state.yearFilter || "all");
+
+    const availableYears = Array.from(new Set(state.terms.map(t => Number(t.year_num || 1)))).sort((a, b) => a - b);
+
+    const groupedTermsHtml = state.terms
+      .filter(t => activeYear === "all" || String(t.year_num || 1) === activeYear)
+      .map(t => {
+        const termCourses = Array.isArray(t.courses) ? t.courses : [];
+        let tComp = 0;
+        let tFail = 0;
+        let tRem = 0;
+        termCourses.forEach(c => {
+          const k = normCode(c.code);
+          if (completedSet.has(k)) tComp++;
+          else if (failedSet.has(k)) tFail++;
+          else tRem++;
+        });
+
+        const visibleCourses = termCourses.filter(c => {
+          const k = normCode(c.code);
+          const isComp = completedSet.has(k);
+          const isFail = failedSet.has(k);
+          if (activeFilter === "completed" && !isComp) return false;
+          if (activeFilter === "failed" && !isFail) return false;
+          if (activeFilter === "remaining" && (isComp || isFail)) return false;
+          if (q) {
+            const hay = `${c.code} ${c.title} ${t.label}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        if ((q || activeFilter !== "all") && visibleCourses.length === 0) {
+          return "";
+        }
+
+        const isExpanded = t.key in state.expandedTermGroups ? Boolean(state.expandedTermGroups[t.key]) : true;
+        const safeTermKey = esc(String(t.key || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
+        const groupLabel = t.label || formatCurriculumTermLabel(t);
+
+        return `
+          <div class="pos-term-group ${isExpanded ? "" : "is-collapsed"}" data-term-key="${esc(t.key)}">
+            <div class="pos-term-group-head" onclick="PlanOfStudyManager.toggleTermGroup('${safeTermKey}')">
+              <div class="pos-term-group-title">
+                <span>${isExpanded ? "▾" : "▸"}</span>
+                <span>${esc(groupLabel)}</span>
+              </div>
+              <div class="pos-term-group-counts" onclick="event.stopPropagation()">
+                <span class="pos-count-chip pos-count-completed">${tComp} Completed</span>
+                <span class="pos-count-chip pos-count-failed">${tFail} Failed</span>
+                <span class="pos-count-chip pos-count-remaining">${tRem} Remaining</span>
+                <button type="button" class="pos-mark-term-btn" onclick="PlanOfStudyManager.markTermAllCompleted('${safeTermKey}')" title="Mark all courses in ${esc(groupLabel)} as Completed">✓ Mark All</button>
+              </div>
+            </div>
+            ${isExpanded ? `
+              <div class="pos-term-group-body">
+                ${visibleCourses.length === 0 ? `<div style="grid-column:1/-1; text-align:center; padding:8px; font-size:0.72rem; opacity:0.75;">No courses in this term.</div>` : visibleCourses.map(c => {
+                  const k = normCode(c.code);
+                  const isComp = completedSet.has(k);
+                  const isFail = failedSet.has(k);
+                  const statusClass = isComp ? "is-completed" : (isFail ? "is-failed" : "is-remaining");
+                  const statusText = isComp ? "Completed" : (isFail ? "Failed" : "Remaining");
+                  const pBadge = getPriorityBadgeText(c);
+                  const safeJs = esc(c.code.replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
+                  return `
+                    <div class="pos-course-row ${isComp ? "is-completed" : (isFail ? "is-failed" : "")}">
+                      <div class="pos-course-meta">
+                        <div class="pos-course-code" style="display:flex; align-items:center; flex-wrap:wrap; gap:4px;">
+                          <span>${esc(c.code)}</span>
+                          <span style="font-weight:600; opacity:0.72; font-size:0.68rem;">(${formatUnits(c.units)}u)</span>
+                          <span class="pos-status-badge ${statusClass}">${statusText}</span>
+                        </div>
+                        <div class="pos-course-title" title="${esc(c.title)}">${esc(c.title)}</div>
+                        ${pBadge ? `<div style="margin-top:2px;"><span class="pos-priority-badge">🔓 ${esc(pBadge)}</span></div>` : ""}
+                      </div>
+                      <div class="pos-course-actions">
+                        <button type="button" class="pos-mini-btn ${isComp ? "active-pass" : ""}" onclick="PlanOfStudyManager.toggleCompletedCourse('${safeJs}')" title="Mark Completed">✓</button>
+                        <button type="button" class="pos-mini-btn ${isFail ? "active-fail" : ""}" onclick="PlanOfStudyManager.toggleFailedCourse('${safeJs}')" title="Mark Failed">✕</button>
+                      </div>
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            ` : ""}
+          </div>
+        `;
+      }).filter(Boolean).join("");
 
     mount.innerHTML = `
       <div class="pos-card">
@@ -1610,37 +2229,32 @@
 
         ${state.selectorExpanded ? `
           <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin-top:8px;">
-            <input type="text" id="posCourseSearchInput" class="pos-input" style="max-width:250px;" placeholder="🔍 Filter course code or title..." value="${esc(state.courseSearchQuery)}" oninput="PlanOfStudyManager.onFilterCoursesInput(this.value)" />
+            <input type="text" id="posCourseSearchInput" class="pos-input" style="max-width:220px;" placeholder="🔍 Search course code or title..." value="${esc(state.courseSearchQuery)}" oninput="PlanOfStudyManager.onFilterCoursesInput(this.value)" />
             <div class="pos-filter-pills">
               ${[
                 { id: "all", label: `All (${state.allCourses.length})` },
                 { id: "completed", label: `Completed (${state.completedCourses.length})` },
                 { id: "failed", label: `Failed (${state.failedCourses.length})` },
-                { id: "unmarked", label: "Unmarked" },
+                { id: "remaining", label: `Remaining (${remainingCountTotal})` },
               ].map(f => `
-                <button type="button" class="pos-filter-pill ${state.courseListFilter === f.id ? "active" : ""}" onclick="PlanOfStudyManager.setCourseListFilter('${f.id}')">${esc(f.label)}</button>
+                <button type="button" class="pos-filter-pill ${activeFilter === f.id ? "active" : ""}" onclick="PlanOfStudyManager.setCourseListFilter('${f.id}')">${esc(f.label)}</button>
               `).join("")}
             </div>
           </div>
-          <div class="pos-course-grid">
-            ${filteredCourses.length === 0 ? `<div style="grid-column:1/-1; text-align:center; padding:14px; font-size:0.75rem; opacity:0.75;">No courses match the current filter.</div>` : filteredCourses.map(c => {
-              const k = normCode(c.code);
-              const isComp = completedSet.has(k);
-              const isFail = failedSet.has(k);
-              const safeJs = esc(c.code.replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
-              return `
-                <div class="pos-course-row ${isComp ? "is-completed" : (isFail ? "is-failed" : "")}">
-                  <div class="pos-course-meta">
-                    <div class="pos-course-code">${esc(c.code)} <span style="font-weight:600; opacity:0.7;">(${formatUnits(c.units)}u)</span></div>
-                    <div class="pos-course-title" title="${esc(c.title)}">${esc(c.title)}</div>
-                  </div>
-                  <div class="pos-course-actions">
-                    <button type="button" class="pos-mini-btn ${isComp ? "active-pass" : ""}" onclick="PlanOfStudyManager.toggleCompletedCourse('${safeJs}')" title="Mark Completed">✓</button>
-                    <button type="button" class="pos-mini-btn ${isFail ? "active-fail" : ""}" onclick="PlanOfStudyManager.toggleFailedCourse('${safeJs}')" title="Mark Failed">✕</button>
-                  </div>
-                </div>
-              `;
-            }).join("")}
+          <div class="pos-year-toolbar">
+            <div class="pos-year-pills">
+              <button type="button" class="pos-year-pill ${activeYear === "all" ? "active" : ""}" onclick="PlanOfStudyManager.setYearFilter('all')">All Years</button>
+              ${availableYears.map(yr => `
+                <button type="button" class="pos-year-pill ${activeYear === String(yr) ? "active" : ""}" onclick="PlanOfStudyManager.setYearFilter('${yr}')">${esc(ordinalYear(yr))}</button>
+              `).join("")}
+            </div>
+            <div style="display:flex; gap:5px;">
+              <button type="button" class="pos-year-pill" onclick="PlanOfStudyManager.expandAllTermGroups()">Expand All</button>
+              <button type="button" class="pos-year-pill" onclick="PlanOfStudyManager.collapseAllTermGroups()">Collapse All</button>
+            </div>
+          </div>
+          <div class="pos-term-groups-wrap">
+            ${groupedTermsHtml || `<div style="text-align:center; padding:16px; font-size:0.75rem; opacity:0.75; border:1px dashed #cbd5e1; border-radius:8px;">No courses match the current search or filter.</div>`}
           </div>
         ` : ""}
       </div>
@@ -1657,13 +2271,98 @@
     `;
 
     // Restore search cursor focus if actively typing
-    if (doc.activeElement && doc.activeElement.id === "posCourseSearchInput") {
+    if (wasSearchFocused) {
       const inp = doc.getElementById("posCourseSearchInput");
       if (inp) {
         inp.focus();
-        try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch (_) {}
+        const pos = prevSearchCaret != null ? prevSearchCaret : inp.value.length;
+        try { inp.setSelectionRange(pos, pos); } catch (_) {}
       }
     }
+  }
+
+  async function _exportPlanFile(endpoint, fallbackName, label, stateFlag) {
+    if (!state.lastPlan) {
+      toast(`Generate a Plan of Study first before exporting to ${label}.`, "warning");
+      return;
+    }
+    if (state[stateFlag]) return;
+    state[stateFlag] = true;
+    render();
+    try {
+      const headers = {
+        "Content-Type": "application/json",
+      };
+      const csrf = getCsrfToken();
+      if (csrf) headers["X-CSRF-Token"] = csrf;
+      const bodyPayload = {
+        plan: state.lastPlan,
+        program: state.program,
+        program_code: state.program,
+        completed_courses: state.completedCourses.slice(),
+        failed_courses: state.failedCourses.slice(),
+        starting_year: Number(state.startingYear) || 1,
+        starting_semester: state.startingSemester || "1st Semester",
+        elapsed_years: Number(state.elapsedYears) || 0,
+        allow_midyear: Boolean(state.allowMidyear),
+        allow_off_cycle_petition: Boolean(state.allowOffCyclePetition),
+      };
+      const res = await fetch(endpoint, {
+        method: "POST",
+        credentials: "same-origin",
+        headers,
+        body: JSON.stringify(bodyPayload),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        throw new Error((errData && (errData.error || errData.message)) || `HTTP ${res.status} exporting ${label}`);
+      }
+      const blob = await res.blob();
+      let filename = fallbackName;
+      const cd = res.headers.get("Content-Disposition") || "";
+      const match = cd.match(/filename="?([^";]+)"?/i);
+      if (match && match[1]) filename = match[1].trim();
+
+      const doc = getDoc();
+      if (doc && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        const url = URL.createObjectURL(blob);
+        const a = doc.createElement("a");
+        a.href = url;
+        a.download = filename;
+        doc.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => {
+          try { URL.revokeObjectURL(url); } catch (_) {}
+        }, 1500);
+      }
+      toast(`Downloaded ${filename}`, "success");
+    } catch (err) {
+      toast(`Failed to export ${label}: ${err.message || err}`, "error");
+    } finally {
+      state[stateFlag] = false;
+      render();
+    }
+  }
+
+  async function exportPlanDocx() {
+    const safeProg = String(state.program || "BSEE").replace(/[^A-Za-z0-9_-]+/g, "_");
+    return _exportPlanFile(
+      "/api/curriculum/plan-of-study/export-docx",
+      `Plan_of_Study_${safeProg}.docx`,
+      "Word (.docx)",
+      "exportingDocx"
+    );
+  }
+
+  async function exportPlanPdf() {
+    const safeProg = String(state.program || "BSEE").replace(/[^A-Za-z0-9_-]+/g, "_");
+    return _exportPlanFile(
+      "/api/curriculum/plan-of-study/export-pdf",
+      `Plan_of_Study_${safeProg}.pdf`,
+      "PDF (.pdf)",
+      "exportingPdf"
+    );
   }
 
   function printPlan() {
@@ -1684,6 +2383,7 @@
     const rules = normalizeRuleVerification(plan);
     const roadmap = Array.isArray(plan.roadmap) ? plan.roadmap : (Array.isArray(plan.terms) ? plan.terms : []);
     const bottleneck = Array.isArray(plan.bottleneck_chain) ? plan.bottleneck_chain : [];
+    const segBuckets = buildSegregatedTermBuckets(plan);
 
     const w = globalScope.open("", "_blank", "width=980,height=780");
     if (!w) {
@@ -1728,6 +2428,22 @@
     <div class="box"><strong>Projected Completion</strong><br/>${esc(completionTerm)} (${esc(totalYears)} yr/s)</div>
   </div>
 
+  ${segBuckets.length ? `
+  <h2>Completed &amp; Failed Courses (By Year Level &amp; Semester)</h2>
+  <table>
+    <thead><tr><th>Term</th><th>Completed</th><th>Failed</th></tr></thead>
+    <tbody>
+      ${segBuckets.map(b => `
+        <tr>
+          <td><strong>${esc(b.label)}</strong></td>
+          <td>${b.completed.length ? b.completed.map(c => esc(c.code)).join(", ") : "—"}</td>
+          <td>${b.failed.length ? b.failed.map(c => esc(c.code)).join(", ") : "—"}</td>
+        </tr>
+      `).join("")}
+    </tbody>
+  </table>
+  ` : ""}
+
   <h2>5-Rule Verification Checklist</h2>
   <table>
     <thead><tr><th>Rule</th><th>Status</th><th>Detail</th></tr></thead>
@@ -1753,6 +2469,8 @@
           if (c.is_retake) tags.push("Retake");
           if (c.is_coreq) tags.push("Coreq");
           if (c.assumes_petition) tags.push("Petition");
+          const pBadge = getPriorityBadgeText(c);
+          if (pBadge) tags.push(pBadge);
           return `${esc(c.code)} (${formatUnits(c.units || 3)}u${tags.length ? " — " + esc(tags.join(", ")) : ""})`;
         }).join("<br/>");
         return `<tr>
@@ -1785,9 +2503,17 @@
     isPickModeActive,
     handleFlowchartNodeClick,
     printPlan,
+    exportPlanDocx,
+    exportPlanPdf,
     onTermPresetChange,
     toggleCompletedCourse,
     toggleFailedCourse,
+    markTermAllCompleted,
+    toggleTermGroup,
+    expandAllTermGroups,
+    collapseAllTermGroups,
+    setYearFilter,
+    toggleSummarySegregated,
     clearSelections,
     toggleSelectorPanel: () => {
       state.selectorExpanded = !state.selectorExpanded;

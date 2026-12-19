@@ -768,7 +768,7 @@
   html[data-theme="dark"] .pgo-matrix-table th,
   html[data-theme="dark"] .course-pi-table th,
   html[data-theme="dark"] .iga-cdio-table thead th {
-    background: var(--usep-surface-elevated, #273549);
+    background: var(--usep-sticky-header-bg, #273549);
     color: var(--usep-text, #f8fafc);
     border-color: var(--usep-border, #334155);
   }
@@ -803,23 +803,30 @@
   html[data-theme="dark"] .gantt-th-sticky-4,
   html[data-theme="dark"] .gantt-th-sticky-5,
   html[data-theme="dark"] .gantt-th-sticky-6 {
-    background-color: #273549 !important;
-    color: #f8fafc !important;
-    border-color: #334155 !important;
+    background-color: var(--usep-sticky-header-bg, #273549) !important;
+    color: var(--usep-text, #f8fafc) !important;
+    border-color: var(--usep-border, #334155) !important;
   }
 
   html[data-theme="dark"] #liveGradebookTable thead tr:nth-child(2) th,
   html[data-theme="dark"] #liveGradebookTable thead tr:nth-child(2) th.cr-sticky-col {
-    background-color: #1e293b !important;
-    color: #cbd5e1 !important;
-    border-color: #334155 !important;
+    background-color: var(--usep-surface, #1e293b) !important;
+    color: var(--usep-text-secondary, #cbd5e1) !important;
+    border-color: var(--usep-border, #334155) !important;
   }
 
   html[data-theme="dark"] #liveGradebookTable thead tr:nth-child(3) th,
   html[data-theme="dark"] #liveGradebookTable thead tr:nth-child(3) th.cr-sticky-col {
     background-color: #1e3a5f !important;
     color: #bae6fd !important;
-    border-color: #334155 !important;
+    border-color: var(--usep-border, #334155) !important;
+  }
+
+  html[data-theme="dark"] #liveGradebookTable thead tr:nth-child(4) th,
+  html[data-theme="dark"] #liveGradebookTable thead tr:nth-child(4) th.cr-sticky-col {
+    background-color: var(--usep-surface-subtle, #162032) !important;
+    color: var(--usep-text-secondary, #cbd5e1) !important;
+    border-color: var(--usep-border, #334155) !important;
   }
 
   html[data-theme="dark"] #liveGradebookTable tbody td,
@@ -916,9 +923,20 @@
   html[data-theme="dark"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
   html[data-theme="dark"] select,
   html[data-theme="dark"] textarea {
-    background-color: var(--usep-surface-subtle, #162032);
+    background-color: var(--usep-input-bg, #162032);
     color: var(--usep-text, #f8fafc);
-    border-color: var(--usep-border, #334155);
+    border-color: var(--usep-input-border, #334155);
+  }
+
+  html[data-theme="dark"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+  html[data-theme="dark"] select:focus,
+  html[data-theme="dark"] textarea:focus {
+    border-color: var(--usep-primary, #60a5fa);
+  }
+
+  html[data-theme="dark"] select option {
+    background-color: var(--usep-surface, #1e293b);
+    color: var(--usep-text, #f8fafc);
   }
 
   html[data-theme="dark"] input::placeholder,
@@ -978,7 +996,7 @@
 
   /* Flowchart, Dependency Map & PGO–PI–CLO SVG Alignment */
   html[data-theme="dark"] .flowchart-viewport {
-    background: #0f172a;
+    background: var(--usep-bg-secondary, #0f172a);
     border-color: var(--usep-border, #334155);
   }
 
@@ -988,7 +1006,7 @@
   }
 
   html[data-theme="dark"] .flowchart-term-header {
-    background: var(--usep-surface-elevated, #273549);
+    background: var(--usep-sticky-header-bg, #273549);
     border-bottom-color: var(--usep-border, #334155);
   }
 
@@ -1005,8 +1023,8 @@
   }
 
   html[data-theme="dark"] .flowchart-node {
-    background: var(--usep-surface, #1e293b);
-    border: 1px solid var(--usep-border, #334155);
+    background: var(--usep-node-bg, #1e293b);
+    border: 1px solid var(--usep-node-border, #334155);
     color: var(--usep-text, #f8fafc);
   }
 
@@ -1152,9 +1170,24 @@
     color: var(--usep-muted, #94a3b8);
   }
 
-  /* AI Drawer */
-  html[data-theme="dark"] .fc-ai-drawer,
-  html[data-theme="dark"] .fc-ai-drawer-body,
+  /* Split Workspace & Curriculum Guide AI Drawer */
+  html[data-theme="dark"] .fc-split-workspace,
+  html[data-theme="dark"] .fc-map-pane,
+  html[data-theme="dark"] .fc-ai-pane {
+    border-color: var(--usep-border, #334155);
+  }
+
+  html[data-theme="dark"] .fc-ai-drawer {
+    background: var(--usep-surface, #1e293b);
+    border-color: var(--usep-border, #334155);
+    color: var(--usep-text, #f8fafc);
+  }
+
+  html[data-theme="dark"] .fc-ai-drawer-body {
+    background: var(--usep-bg-secondary, #0f172a);
+    border-color: var(--usep-border, #334155);
+  }
+
   html[data-theme="dark"] .fc-ai-drawer-footer,
   html[data-theme="dark"] .fc-ai-quick-prompts {
     background: var(--usep-surface, #1e293b);
@@ -1163,9 +1196,94 @@
 
   html[data-theme="dark"] .fc-ai-msg-bubble.assistant,
   html[data-theme="dark"] .fc-ai-chip {
-    background: var(--usep-surface-subtle, #162032);
+    background: var(--usep-surface, #1e293b);
     border-color: var(--usep-border, #334155);
     color: var(--usep-text, #f8fafc);
+  }
+
+  html[data-theme="dark"] .fc-ai-chip:hover {
+    background: var(--usep-surface-elevated, #273549);
+    border-color: var(--usep-primary, #60a5fa);
+    color: #93c5fd;
+  }
+
+  html[data-theme="dark"] .fc-ai-msg-bubble.user {
+    background: #3730a3;
+    color: #f8fafc;
+  }
+
+  html[data-theme="dark"] .fc-ai-msg-bubble.loading {
+    background: var(--usep-surface, #1e293b);
+    color: var(--usep-muted, #94a3b8);
+    border: 1px solid var(--usep-border, #334155);
+  }
+
+  html[data-theme="dark"] .fc-ai-card-actions {
+    border-top-color: var(--usep-border, #334155);
+  }
+
+  html[data-theme="dark"] .fc-ai-chips-section,
+  html[data-theme="dark"] .fc-ai-course-chip {
+    background: var(--usep-surface-subtle, #162032);
+    border-color: var(--usep-border, #334155);
+    color: var(--usep-text-secondary, #cbd5e1);
+  }
+
+  html[data-theme="dark"] .fc-ai-course-chip.eligible {
+    background: var(--usep-success-bg);
+    border-color: var(--usep-success-border);
+    color: var(--usep-success-dark);
+  }
+
+  html[data-theme="dark"] .fc-ai-course-chip.blocked,
+  html[data-theme="dark"] .fc-ai-course-chip.retake {
+    background: var(--usep-danger-bg);
+    border-color: var(--usep-danger-border);
+    color: var(--usep-danger-dark);
+  }
+
+  html[data-theme="dark"] .fc-ai-course-chip.prereq {
+    background: var(--usep-info-bg);
+    border-color: var(--usep-info-border);
+    color: var(--usep-info-dark);
+  }
+
+  html[data-theme="dark"] .fc-ai-course-chip.primary,
+  html[data-theme="dark"] .fc-ai-course-chip.downstream {
+    background: var(--usep-warning-bg);
+    border-color: var(--usep-warning-border);
+    color: var(--usep-warning-dark);
+  }
+
+  html[data-theme="dark"] .fc-ai-meta-badge {
+    background: var(--usep-surface-elevated, #273549);
+    color: var(--usep-text-secondary, #cbd5e1);
+    border-color: var(--usep-border, #334155);
+  }
+
+  html[data-theme="dark"] .fc-ai-meta-badge.warning,
+  html[data-theme="dark"] .fc-ai-meta-badge.danger {
+    background: var(--usep-danger-bg);
+    color: var(--usep-danger-dark);
+    border-color: var(--usep-danger-border);
+  }
+
+  html[data-theme="dark"] .fc-ai-meta-badge.success {
+    background: var(--usep-success-bg);
+    color: var(--usep-success-dark);
+    border-color: var(--usep-success-border);
+  }
+
+  /* Grade Outcomes Charts & Badges */
+  html[data-theme="dark"] .chart-svg-wrap svg line[stroke="#e2e8f0"],
+  html[data-theme="dark"] .chart-svg-wrap svg line[stroke="#cbd5e1"] {
+    stroke: var(--usep-chart-grid, #334155) !important;
+  }
+
+  html[data-theme="dark"] .chart-legend,
+  html[data-theme="dark"] .chart-card-subtitle,
+  html[data-theme="dark"] .iga-cdio-kpi-label {
+    color: var(--usep-chart-label, #cbd5e1);
   }
 
   /* IGA & CDIO Dashboards + Step 8 Report + Coverage Panel */
@@ -1259,7 +1377,7 @@
   html[data-theme="dark"] .chart-svg-wrap svg .radar-grid polygon,
   html[data-theme="dark"] .chart-svg-wrap svg .radar-grid line,
   html[data-theme="dark"] .chart-svg-wrap svg .bar-grid line {
-    stroke: #334155 !important;
+    stroke: var(--usep-chart-grid, #334155) !important;
   }
 
   html[data-theme="dark"] .chart-svg-wrap svg .radar-actual-polygon {
@@ -1401,10 +1519,13 @@
     color: #5eead4;
   }
 
-  /* Keep electronic signature ink legible on white canvas surface */
+  /* Keep electronic signature ink legible on low-glare matte paper surface */
   html[data-theme="dark"] .sig-canvas-wrap,
-  html[data-theme="dark"] .sig-canvas-wrap canvas {
-    background: #ffffff;
+  html[data-theme="dark"] .sig-canvas-wrap canvas,
+  html[data-theme="dark"] .sp-sig-img,
+  html[data-theme="dark"] .sp-sig-canvas {
+    background: var(--usep-sig-surface, #e2e8f0);
+    border-color: var(--usep-border-strong, #475569);
   }
 
   /* ---- 5C. Login / Auth, Seal Framing & Admin Pages Dark Mode ---- */
@@ -1513,8 +1634,8 @@
   html[data-theme="dark"] [style*="background: white" i],
   html[data-theme="dark"] [style*="background-color:white" i],
   html[data-theme="dark"] [style*="background-color: white" i] {
-    background: #1e293b !important;
-    border-color: #334155 !important;
+    background: var(--usep-surface, #1e293b) !important;
+    border-color: var(--usep-border, #334155) !important;
   }
 
   html[data-theme="dark"] [style*="background:#f8fafc" i],
@@ -1907,6 +2028,24 @@
   html[data-theme="dark"] button[style*="background: #0f766e" i] {
     color: #ffffff !important;
   }
+
+  /* Mobile PWA Install Pop-Up Dark Theme */
+  html[data-theme="dark"] #usep-pwa-install-banner {
+    background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%) !important;
+    border-color: rgba(251, 191, 36, 0.45) !important;
+    color: #f8fafc !important;
+    box-shadow: 0 16px 36px rgba(2, 6, 23, 0.65) !important;
+  }
+
+  html[data-theme="dark"] #usep-pwa-install-banner .usep-pwa-sub {
+    color: #cbd5e1 !important;
+  }
+
+  html[data-theme="dark"] #usep-pwa-install-banner .usep-pwa-btn-dismiss {
+    background: rgba(148, 163, 184, 0.16) !important;
+    color: #cbd5e1 !important;
+    border-color: #334155 !important;
+  }
 }
 
 /* --------------------------------------------------------------------------
@@ -1977,6 +2116,7 @@
   #notificationDrawer,
   #usepIdleWarningModal,
   #courseSwitchLoadingBar,
+  #usep-pwa-install-banner,
   .sb-floating-fab,
   .fc-ai-floating-trigger {
     display: none !important;
