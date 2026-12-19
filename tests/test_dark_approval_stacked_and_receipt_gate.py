@@ -2,8 +2,9 @@
 Isolated, non-destructive verification suite covering:
 1. Dark mode overhaul for Approval Status, 7-stage stepper, info box, Approved & Locked
    banner, FM-USeP-MID-07 Student Acknowledgment panel, and Receipt of Scores & Paper.
-2. Stacked Curriculum Map layout (Curriculum Guide AI directly below the map) and
-   Google Gemini configuration + deterministic fallback.
+2. Side-by-side split-pane Curriculum Map layout (Curriculum Map left + Curriculum Guide AI
+   right on desktop >= 1024px, slide-over drawer on mobile < 1024px) and Google Gemini
+   configuration + deterministic fallback.
 3. Mobile-only PWA install prompt suppression on desktop & standalone mode.
 4. Segregated Plan of Study unlock-priority fields and valid DOCX/PDF byte exports.
 5. Backend 50% Receipt of Scores & Paper completion threshold unit boundary checks.
@@ -377,43 +378,69 @@ class TestDarkApprovalStackedAndReceiptGate(unittest.TestCase):
             )
 
     # ------------------------------------------------------------------
-    # 2. Stacked Curriculum Map Layout (AI Directly Below) & Gemini Config
+    # 2. Side-by-Side Split Curriculum Map Layout & Gemini Config
     # ------------------------------------------------------------------
-    def test_02_stacked_curriculum_map_ai_below_and_gemini_config(self):
+    def test_02_side_by_side_curriculum_map_ai_and_gemini_config(self):
+        """
+        Verifies desktop side-by-side split-pane layout (Curriculum Map left,
+        Curriculum Guide AI right), mobile slide-over drawer (< 1024px), semantic
+        approval/MID-07 hooks, inline <script> node --check, and Gemini config +
+        deterministic fallback.
+        """
         node_bin = shutil.which("node")
         self.assertIsNotNone(node_bin, "Node.js is required for JS syntax checks.")
 
         idx_html = INDEX_HTML.read_text(encoding="utf-8")
-        # #fcSplitWorkspace carries fc-stacked-workspace class
-        self.assertRegex(
-            idx_html,
-            r'id="fcSplitWorkspace"[^>]*class="[^"]*\bfc-stacked-workspace\b[^"]*"|'
-            r'class="[^"]*\bfc-stacked-workspace\b[^"]*"[^>]*id="fcSplitWorkspace"',
-            "Expected #fcSplitWorkspace to have class 'fc-stacked-workspace'.",
+        # #fcSplitWorkspace must NOT carry fc-stacked-workspace class
+        split_tag_m = re.search(r'<[^>]*id="fcSplitWorkspace"[^>]*>', idx_html)
+        self.assertIsNotNone(split_tag_m, 'Missing id="fcSplitWorkspace" in templates/index.html.')
+        self.assertNotIn(
+            "fc-stacked-workspace",
+            split_tag_m.group(0),
+            "Expected #fcSplitWorkspace NOT to have class 'fc-stacked-workspace' in side-by-side layout.",
         )
-        # .fc-split-workspace uses flex-direction: column
-        self.assertRegex(
-            idx_html,
-            r"\.fc-split-workspace(?:[^{])*\{[^}]*flex-direction\s*:\s*column",
-            "Expected .fc-split-workspace to declare flex-direction: column.",
+
+        # Desktop .fc-split-workspace uses horizontal flex row
+        split_rule_m = re.search(r"\.fc-split-workspace\s*\{([^}]*)\}", idx_html)
+        self.assertIsNotNone(split_rule_m, "Missing .fc-split-workspace CSS rule in templates/index.html.")
+        split_rule_body = split_rule_m.group(1)
+        self.assertRegex(split_rule_body, r"display\s*:\s*flex", "Expected .fc-split-workspace to declare display: flex.")
+        self.assertNotRegex(
+            split_rule_body,
+            r"flex-direction\s*:\s*column",
+            "Expected desktop .fc-split-workspace to use horizontal flex row, not flex-direction: column.",
         )
-        # #fcMapPane precedes #fcAiPane in DOM
+
+        # #fcMapPane precedes #fcAiPane in DOM & side pane widths (430px / 540px pos-mode)
         map_pos = idx_html.find('id="fcMapPane"')
         ai_pos = idx_html.find('id="fcAiPane"')
         self.assertNotEqual(map_pos, -1, 'Missing id="fcMapPane" in templates/index.html.')
         self.assertNotEqual(ai_pos, -1, 'Missing id="fcAiPane" in templates/index.html.')
         self.assertLess(map_pos, ai_pos, "Expected #fcMapPane to precede #fcAiPane in DOM.")
-
-        # #curriculumAiDrawer is full-width position: static
         self.assertRegex(
             idx_html,
-            r"#curriculumAiDrawer\s*\{[^}]*position\s*:\s*static",
-            "Expected #curriculumAiDrawer to use position: static in stacked layout.",
+            r"\.fc-ai-pane\s*\{[^}]*flex\s*:\s*0\s+0\s+430px",
+            "Expected .fc-ai-pane to declare flex: 0 0 430px on desktop.",
         )
         self.assertRegex(
             idx_html,
-            r"#curriculumAiDrawer\s*\{[^}]*width\s*:\s*100%",
-            "Expected #curriculumAiDrawer to span width: 100% in stacked layout.",
+            r"\.fc-split-workspace\.pos-mode\s+\.fc-ai-pane\s*\{[^}]*flex\s*:\s*0\s+0\s+540px",
+            "Expected .fc-split-workspace.pos-mode .fc-ai-pane to declare flex: 0 0 540px on desktop.",
+        )
+
+        # Mobile @media (max-width: 1023.98px) slide-over drawer + #fcAiMobileBackdrop
+        self.assertIn('id="fcAiMobileBackdrop"', idx_html, 'Missing id="fcAiMobileBackdrop" in templates/index.html.')
+        mobile_css = "\n".join(_extract_media_blocks(idx_html, "@media (max-width: 1023.98px)"))
+        self.assertTrue(mobile_css.strip(), "Missing @media (max-width: 1023.98px) block in templates/index.html.")
+        self.assertIn(
+            ".fc-ai-mobile-open",
+            mobile_css,
+            "Expected .fc-ai-mobile-open slide-over drawer rule inside @media (max-width: 1023.98px).",
+        )
+        self.assertIn(
+            ".fc-ai-mobile-backdrop.active",
+            mobile_css,
+            "Expected .fc-ai-mobile-backdrop.active rule inside @media (max-width: 1023.98px).",
         )
 
         # Semantic hooks added for dark approval stepper, lock banner & MID-07
@@ -432,7 +459,7 @@ class TestDarkApprovalStackedAndReceiptGate(unittest.TestCase):
         for i, script_body in enumerate(inline_scripts):
             cleaned_js = re.sub(r"\{\{.*?\}\}", "null", script_body, flags=re.DOTALL)
             cleaned_js = re.sub(r"\{%.*?%\}", "", cleaned_js, flags=re.DOTALL)
-            tmp_js = self.tmp_path / f"index_inline_stacked_{i}.js"
+            tmp_js = self.tmp_path / f"index_inline_split_{i}.js"
             tmp_js.write_text(cleaned_js, encoding="utf-8")
             chk = subprocess.run(
                 [node_bin, "--check", str(tmp_js)],

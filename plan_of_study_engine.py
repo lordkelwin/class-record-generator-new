@@ -44,6 +44,10 @@ SEMESTER_ORDER = {
     "Midyear Term": 2,
 }
 
+UNASSIGNED_TERM_KEY = "UNASSIGNED"
+UNASSIGNED_TERM_LABEL = "Unassigned / Other"
+UNASSIGNED_YEAR_NUM = 99
+
 SEMESTER_CODE_SUFFIX = {
     "1st Semester": "S1",
     "2nd Semester": "S2",
@@ -118,6 +122,156 @@ def _term_label(year_num: int, sem_label: str) -> str:
 
 def _chrono_rank(year_num: int, sem_label: str) -> Tuple[int, int]:
     return (int(year_num), SEMESTER_ORDER.get(sem_label, 0))
+
+
+def _strict_year_num(val: Any) -> Optional[int]:
+    """Returns integer year 1..10 if valid, else None."""
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        n = int(val)
+        if float(val) == float(n) and 1 <= n <= 10:
+            return n
+        return None
+    s = str(val).strip()
+    if not s:
+        return None
+    if s in YEAR_LABEL_TO_NUM:
+        return YEAR_LABEL_TO_NUM[s]
+    m = re.match(r"^(?:year\s*)?(\d+)(?:st|nd|rd|th)?(?:\s*year)?$", s, re.I)
+    if m:
+        n = int(m.group(1))
+        if 1 <= n <= 10:
+            return n
+    return None
+
+
+def _strict_semester_label(sem: Optional[str]) -> Optional[str]:
+    """Returns canonical semester label when recognized, else None."""
+    if sem is None:
+        return None
+    s = str(sem).strip().lower()
+    if not s or s in ("other", "unassigned", "unassigned / other", "none", "n/a", "unknown"):
+        return None
+    if "mid" in s or "sum" in s or "off" in s or re.search(r"\b3(?:rd)?\b", s):
+        return "Midyear Term"
+    if ("2" in s or "second" in s) and "1st" not in s and "first" not in s:
+        return "2nd Semester"
+    if "1" in s or "first" in s:
+        return "1st Semester"
+    return None
+
+
+def _term_sort_key(year_num: Any, semester: Optional[str], key: str = "") -> Tuple[int, int, str]:
+    """
+    Chronological sort key `(int_year, sem_ord, str(key))`.
+    `UNASSIGNED_YEAR_NUM` (99) always sorts last; `"Other"` / unrecognized semesters sort as `99`.
+    """
+    k_str = str(key or "")
+    if k_str == UNASSIGNED_TERM_KEY:
+        return (UNASSIGNED_YEAR_NUM, 99, k_str)
+    yr_int = _strict_year_num(year_num)
+    if yr_int is None:
+        return (UNASSIGNED_YEAR_NUM, 99, k_str)
+    strict_sem = _strict_semester_label(semester)
+    sem_ord = SEMESTER_ORDER.get(_normalize_semester_label(strict_sem), 99) if strict_sem else 99
+    return (yr_int, sem_ord, k_str)
+
+
+def _safe_float_units(course: Dict[str, Any]) -> float:
+    raw = course.get("units_numeric")
+    if raw is None:
+        raw = course.get("units")
+    if raw is None:
+        raw = course.get("credit_units")
+    if raw is None:
+        return 0.0
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return round(float(raw), 1)
+    m = re.search(r"(\d+(?:\.\d+)?)", str(raw))
+    return round(float(m.group(1)), 1) if m else 0.0
+
+
+def group_courses_by_term(courses: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Dynamically groups any list of course dicts by prescribed `(year_level / year_num, semester)`.
+    Orders strictly chronologically (`1st Year — 1st Semester`, `1st Year — 2nd Semester`,
+    `1st Year — Midyear Term`, `2nd Year — 1st Semester`, ...) and routes any course lacking
+    valid year/semester metadata into `"Unassigned / Other"` instead of dropping it.
+    """
+    buckets: Dict[str, Dict[str, Any]] = {}
+
+    for raw_c in (courses or []):
+        if isinstance(raw_c, str):
+            code = raw_c.strip()
+            if not code:
+                continue
+            c: Dict[str, Any] = {"code": code}
+        elif isinstance(raw_c, dict):
+            c = raw_c
+        else:
+            continue
+
+        yr_raw = c.get("year_num")
+        if yr_raw is None:
+            yr_raw = c.get("year_number")
+        if yr_raw is None:
+            yr_raw = c.get("year_level")
+        if yr_raw is None:
+            yr_raw = c.get("year")
+        yr_valid = _strict_year_num(yr_raw)
+        sem_valid = _strict_semester_label(c.get("semester") or c.get("sem_label"))
+
+        if yr_valid is None or sem_valid is None or str(c.get("term_key") or "") == UNASSIGNED_TERM_KEY:
+            b_key = UNASSIGNED_TERM_KEY
+            b_label = UNASSIGNED_TERM_LABEL
+            b_yr = UNASSIGNED_YEAR_NUM
+            b_sem = "Other"
+        else:
+            b_key = _term_key(yr_valid, sem_valid)
+            b_label = f"{_year_ordinal(yr_valid)} \u2014 {sem_valid}"
+            b_yr = yr_valid
+            b_sem = sem_valid
+
+        if b_key not in buckets:
+            buckets[b_key] = {
+                "key": b_key,
+                "label": b_label,
+                "year_num": b_yr,
+                "semester": b_sem,
+                "courses": [],
+                "total_count": 0,
+                "completed_count": 0,
+                "failed_count": 0,
+                "remaining_count": 0,
+                "total_units": 0.0,
+            }
+
+        bucket = buckets[b_key]
+        status_raw = str(c.get("status") or "").strip().lower()
+        is_failed = bool(c.get("is_failed")) or status_raw == "failed"
+        is_completed = (bool(c.get("is_completed")) or status_raw in ("completed", "passed")) and not is_failed
+        units = _safe_float_units(c)
+
+        item = dict(c)
+        item.setdefault("year_num", b_yr)
+        item.setdefault("semester", b_sem)
+        item.setdefault("term_key", b_key)
+        item.setdefault("term_label", b_label)
+
+        bucket["courses"].append(item)
+        bucket["total_count"] += 1
+        bucket["total_units"] = round(bucket["total_units"] + units, 1)
+        if is_failed:
+            bucket["failed_count"] += 1
+        elif is_completed:
+            bucket["completed_count"] += 1
+        else:
+            bucket["remaining_count"] += 1
+
+    ordered = list(buckets.values())
+    ordered.sort(key=lambda b: _term_sort_key(b["year_num"], b["semester"], b["key"]))
+    return ordered
 
 
 def _load_normalized_graph(program_code: str = "BSEE") -> Dict[str, Any]:
@@ -567,16 +721,79 @@ def _build_course_status_groups(
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """
     Builds segregated `completed_by_term`, `failed_by_term`, and `course_status_by_term`
-    arrays grouped by exact active curriculum Year Level & Semester.
+    arrays grouped strictly chronologically by Year Level & Semester, routing any course
+    lacking valid term metadata into `"Unassigned / Other"` so zero courses are dropped.
     """
     completed_by_term: List[Dict[str, Any]] = []
     failed_by_term: List[Dict[str, Any]] = []
     course_status_by_term: List[Dict[str, Any]] = []
+    seen_codes: Set[str] = set()
+    unassigned_all: List[Dict[str, Any]] = []
+    unassigned_completed: List[Dict[str, Any]] = []
+    unassigned_failed: List[Dict[str, Any]] = []
 
-    for t in graph.get("terms", []) or []:
-        t_key = t.get("key") or _term_key(int(t.get("year_num") or 1), t.get("semester") or "1st Semester")
-        yr_num = int(t.get("year_num") or YEAR_LABEL_TO_NUM.get(t.get("year", ""), 1))
-        sem_lbl = _normalize_semester_label(t.get("semester"))
+    def _make_entry(code: str, c_obj: Dict[str, Any], yr_num: int, sem_lbl: str, t_key: str, t_lbl: str) -> Dict[str, Any]:
+        is_failed = code in failed_set
+        is_completed = (code in initially_passed) and not is_failed
+        needs_take = not is_completed
+        status = "failed" if is_failed else ("completed" if is_completed else "remaining")
+        is_remaining = status == "remaining"
+        m_full = full_dag_metrics.get(code, {})
+        m_rem = remaining_dag_metrics.get(code, {})
+        unlocks = int(m_full.get("unlocks_count", 0))
+        rem_unlocks = int(m_rem.get("remaining_unlocks_count", 0)) if needs_take else 0
+        return {
+            "code": code,
+            "title": c_obj.get("title", ""),
+            "units": _safe_float_units(c_obj),
+            "year_num": yr_num,
+            "semester": sem_lbl,
+            "term_key": t_key,
+            "term_label": t_lbl,
+            "status": status,
+            "is_completed": is_completed,
+            "is_failed": is_failed,
+            "is_remaining": is_remaining,
+            "unlocks_count": unlocks,
+            "remaining_unlocks_count": rem_unlocks,
+            "direct_dependents_count": int(m_full.get("direct_dependents_count", 0)),
+            "critical_chain_depth": int(m_rem.get("critical_chain_depth", 0)) if needs_take else int(m_full.get("critical_chain_depth", 0)),
+            "priority_badge": _priority_badge_for_unlocks(unlocks),
+        }
+
+    raw_terms = list(graph.get("terms", []) or [])
+    raw_terms.sort(
+        key=lambda t: _term_sort_key(
+            t.get("year_num") if t.get("year_num") is not None else t.get("year"),
+            t.get("semester"),
+            str(t.get("key") or ""),
+        )
+    )
+
+    for t in raw_terms:
+        yr_raw = t.get("year_num") if t.get("year_num") is not None else t.get("year")
+        yr_valid = _strict_year_num(yr_raw)
+        sem_valid = _strict_semester_label(t.get("semester"))
+        raw_t_key = str(t.get("key") or "")
+
+        if yr_valid is None or sem_valid is None or raw_t_key == UNASSIGNED_TERM_KEY:
+            for c in t.get("courses", []) or []:
+                code = str(c.get("code") or "").strip() if isinstance(c, dict) else str(c).strip()
+                if not code or code in seen_codes:
+                    continue
+                c_obj = c if isinstance(c, dict) else (graph.get("courses_by_code", {}) or {}).get(code, {})
+                entry = _make_entry(code, c_obj, UNASSIGNED_YEAR_NUM, "Other", UNASSIGNED_TERM_KEY, UNASSIGNED_TERM_LABEL)
+                seen_codes.add(code)
+                unassigned_all.append(entry)
+                if entry["is_completed"]:
+                    unassigned_completed.append(entry)
+                elif entry["is_failed"]:
+                    unassigned_failed.append(entry)
+            continue
+
+        yr_num = yr_valid
+        sem_lbl = _normalize_semester_label(sem_valid)
+        t_key = raw_t_key or _term_key(yr_num, sem_lbl)
         t_lbl = t.get("label") or _term_label(yr_num, sem_lbl)
 
         term_all: List[Dict[str, Any]] = []
@@ -584,38 +801,15 @@ def _build_course_status_groups(
         term_failed: List[Dict[str, Any]] = []
 
         for c in t.get("courses", []) or []:
-            code = c["code"]
-            is_failed = code in failed_set
-            is_completed = (code in initially_passed) and not is_failed
-            needs_take = not is_completed
-            status = "failed" if is_failed else ("completed" if is_completed else "remaining")
-            is_remaining = status == "remaining"
-            m_full = full_dag_metrics.get(code, {})
-            m_rem = remaining_dag_metrics.get(code, {})
-            unlocks = int(m_full.get("unlocks_count", 0))
-            rem_unlocks = int(m_rem.get("remaining_unlocks_count", 0)) if needs_take else 0
-            entry = {
-                "code": code,
-                "title": c.get("title", ""),
-                "units": round(float(c.get("units_numeric") or 0.0), 1),
-                "year_num": yr_num,
-                "semester": sem_lbl,
-                "term_key": t_key,
-                "term_label": t_lbl,
-                "status": status,
-                "is_completed": is_completed,
-                "is_failed": is_failed,
-                "is_remaining": is_remaining,
-                "unlocks_count": unlocks,
-                "remaining_unlocks_count": rem_unlocks,
-                "direct_dependents_count": int(m_full.get("direct_dependents_count", 0)),
-                "critical_chain_depth": int(m_rem.get("critical_chain_depth", 0)) if needs_take else int(m_full.get("critical_chain_depth", 0)),
-                "priority_badge": _priority_badge_for_unlocks(unlocks),
-            }
+            code = str(c.get("code") or "").strip()
+            if not code:
+                continue
+            entry = _make_entry(code, c, yr_num, sem_lbl, t_key, t_lbl)
+            seen_codes.add(code)
             term_all.append(entry)
-            if is_completed:
+            if entry["is_completed"]:
                 term_completed.append(entry)
-            elif is_failed:
+            elif entry["is_failed"]:
                 term_failed.append(entry)
 
         total_count = len(term_all)
@@ -664,6 +858,70 @@ def _build_course_status_groups(
                 "total_count": total_count,
                 "total_units": round(sum(x["units"] for x in term_failed), 1),
             })
+
+    # Route any remaining courses in courses_by_code, initially_passed, or failed_set not in seen_codes
+    courses_by_code = graph.get("courses_by_code", {}) or {}
+    orphan_codes = sorted(
+        (set(courses_by_code.keys()) | set(initially_passed) | set(failed_set)) - seen_codes
+    )
+    for code in orphan_codes:
+        c_obj = courses_by_code.get(code, {"code": code})
+        entry = _make_entry(code, c_obj, UNASSIGNED_YEAR_NUM, "Other", UNASSIGNED_TERM_KEY, UNASSIGNED_TERM_LABEL)
+        seen_codes.add(code)
+        unassigned_all.append(entry)
+        if entry["is_completed"]:
+            unassigned_completed.append(entry)
+        elif entry["is_failed"]:
+            unassigned_failed.append(entry)
+
+    if unassigned_all:
+        u_total = len(unassigned_all)
+        u_comp = len(unassigned_completed)
+        u_fail = len(unassigned_failed)
+        u_rem = u_total - u_comp - u_fail
+        course_status_by_term.append({
+            "key": UNASSIGNED_TERM_KEY,
+            "label": UNASSIGNED_TERM_LABEL,
+            "year_num": UNASSIGNED_YEAR_NUM,
+            "semester": "Other",
+            "courses": unassigned_all,
+            "completed_courses": unassigned_completed,
+            "failed_courses": unassigned_failed,
+            "completed_count": u_comp,
+            "failed_count": u_fail,
+            "remaining_count": u_rem,
+            "total_count": u_total,
+        })
+        if u_comp > 0:
+            completed_by_term.append({
+                "key": UNASSIGNED_TERM_KEY,
+                "label": UNASSIGNED_TERM_LABEL,
+                "year_num": UNASSIGNED_YEAR_NUM,
+                "semester": "Other",
+                "courses": unassigned_completed,
+                "completed_count": u_comp,
+                "failed_count": u_fail,
+                "remaining_count": u_rem,
+                "total_count": u_total,
+                "total_units": round(sum(x["units"] for x in unassigned_completed), 1),
+            })
+        if u_fail > 0:
+            failed_by_term.append({
+                "key": UNASSIGNED_TERM_KEY,
+                "label": UNASSIGNED_TERM_LABEL,
+                "year_num": UNASSIGNED_YEAR_NUM,
+                "semester": "Other",
+                "courses": unassigned_failed,
+                "completed_count": u_comp,
+                "failed_count": u_fail,
+                "remaining_count": u_rem,
+                "total_count": u_total,
+                "total_units": round(sum(x["units"] for x in unassigned_failed), 1),
+            })
+
+    course_status_by_term.sort(key=lambda b: _term_sort_key(b["year_num"], b["semester"], b["key"]))
+    completed_by_term.sort(key=lambda b: _term_sort_key(b["year_num"], b["semester"], b["key"]))
+    failed_by_term.sort(key=lambda b: _term_sort_key(b["year_num"], b["semester"], b["key"]))
 
     return completed_by_term, failed_by_term, course_status_by_term
 
@@ -1616,34 +1874,71 @@ def get_plan_of_study_options(program_code: str = "BSEE") -> Dict[str, Any]:
     terms_out: List[Dict[str, Any]] = []
     courses_out: List[Dict[str, Any]] = []
     caps_by_key: Dict[str, float] = {}
+    seen_codes: Set[str] = set()
+    unassigned_courses: List[Dict[str, Any]] = []
 
-    for t in graph.get("terms", []) or []:
-        t_key = t["key"]
-        yr_num = int(t.get("year_num") or 1)
-        sem_lbl = _normalize_semester_label(t.get("semester"))
+    def _build_option_course_row(c_obj: Dict[str, Any], yr_num: int, sem_lbl: str, t_key: str, t_lbl: str) -> Dict[str, Any]:
+        c_code = str(c_obj.get("code") or "").strip()
+        c_metrics = full_dag_metrics.get(c_code, {})
+        u_cnt = int(c_metrics.get("unlocks_count", 0))
+        return {
+            "code": c_code,
+            "title": c_obj.get("title", ""),
+            "units": _safe_float_units(c_obj),
+            "year_level": c_obj.get("year_level", ""),
+            "year_num": yr_num,
+            "semester": sem_lbl,
+            "term_key": t_key,
+            "term_label": t_lbl,
+            "prerequisites": list(graph["prereq_map"].get(c_code, [])),
+            "required_corequisites": list(graph["req_coreq_map"].get(c_code, [])),
+            "unlocks_count": u_cnt,
+            "remaining_unlocks_count": int(c_metrics.get("remaining_unlocks_count", u_cnt)),
+            "direct_dependents_count": int(c_metrics.get("direct_dependents_count", 0)),
+            "critical_chain_depth": int(c_metrics.get("critical_chain_depth", 0)),
+            "priority_badge": _priority_badge_for_unlocks(u_cnt),
+        }
+
+    raw_terms = list(graph.get("terms", []) or [])
+    raw_terms.sort(
+        key=lambda t: _term_sort_key(
+            t.get("year_num") if t.get("year_num") is not None else t.get("year"),
+            t.get("semester"),
+            str(t.get("key") or ""),
+        )
+    )
+
+    for t in raw_terms:
+        yr_raw = t.get("year_num") if t.get("year_num") is not None else t.get("year")
+        yr_valid = _strict_year_num(yr_raw)
+        sem_valid = _strict_semester_label(t.get("semester"))
+        raw_t_key = str(t.get("key") or "")
+
+        if yr_valid is None or sem_valid is None or raw_t_key == UNASSIGNED_TERM_KEY:
+            for c in t.get("courses", []) or []:
+                c_code = str(c.get("code") or "").strip() if isinstance(c, dict) else str(c).strip()
+                if not c_code or c_code in seen_codes:
+                    continue
+                c_obj = c if isinstance(c, dict) else (graph.get("courses_by_code", {}) or {}).get(c_code, {"code": c_code})
+                row = _build_option_course_row(c_obj, UNASSIGNED_YEAR_NUM, "Other", UNASSIGNED_TERM_KEY, UNASSIGNED_TERM_LABEL)
+                seen_codes.add(c_code)
+                unassigned_courses.append(row)
+                courses_out.append(row)
+            continue
+
+        yr_num = yr_valid
+        sem_lbl = _normalize_semester_label(sem_valid)
+        t_key = raw_t_key or _term_key(yr_num, sem_lbl)
+        t_lbl = t.get("label", _term_label(yr_num, sem_lbl))
         cap_val = round(float(prescribed_caps.get((yr_num, sem_lbl), t.get("total_units") or 0.0)), 1)
         caps_by_key[t_key] = cap_val
         t_courses = []
         for c in t.get("courses", []) or []:
-            c_metrics = full_dag_metrics.get(c["code"], {})
-            u_cnt = int(c_metrics.get("unlocks_count", 0))
-            row = {
-                "code": c["code"],
-                "title": c.get("title", ""),
-                "units": round(float(c.get("units_numeric") or 0.0), 1),
-                "year_level": c.get("year_level", ""),
-                "year_num": yr_num,
-                "semester": sem_lbl,
-                "term_key": t_key,
-                "term_label": t.get("label", ""),
-                "prerequisites": list(graph["prereq_map"].get(c["code"], [])),
-                "required_corequisites": list(graph["req_coreq_map"].get(c["code"], [])),
-                "unlocks_count": u_cnt,
-                "remaining_unlocks_count": int(c_metrics.get("remaining_unlocks_count", u_cnt)),
-                "direct_dependents_count": int(c_metrics.get("direct_dependents_count", 0)),
-                "critical_chain_depth": int(c_metrics.get("critical_chain_depth", 0)),
-                "priority_badge": _priority_badge_for_unlocks(u_cnt),
-            }
+            c_code = str(c.get("code") or "").strip()
+            if not c_code:
+                continue
+            row = _build_option_course_row(c, yr_num, sem_lbl, t_key, t_lbl)
+            seen_codes.add(c_code)
             t_courses.append(row)
             courses_out.append(row)
         terms_out.append({
@@ -1651,12 +1946,35 @@ def get_plan_of_study_options(program_code: str = "BSEE") -> Dict[str, Any]:
             "year": t.get("year", YEAR_NUM_TO_LABEL.get(yr_num, "")),
             "year_num": yr_num,
             "semester": sem_lbl,
-            "label": t.get("label", _term_label(yr_num, sem_lbl)),
+            "label": t_lbl,
             "course_count": len(t_courses),
             "total_units": round(sum(x["units"] for x in t_courses), 1),
             "prescribed_cap": cap_val,
             "courses": t_courses,
         })
+
+    # Route any course in courses_by_code not present in a valid term into Unassigned / Other
+    courses_by_code = graph.get("courses_by_code", {}) or {}
+    for c_code in sorted(set(courses_by_code.keys()) - seen_codes):
+        row = _build_option_course_row(courses_by_code[c_code], UNASSIGNED_YEAR_NUM, "Other", UNASSIGNED_TERM_KEY, UNASSIGNED_TERM_LABEL)
+        seen_codes.add(c_code)
+        unassigned_courses.append(row)
+        courses_out.append(row)
+
+    if unassigned_courses:
+        terms_out.append({
+            "key": UNASSIGNED_TERM_KEY,
+            "year": UNASSIGNED_TERM_LABEL,
+            "year_num": UNASSIGNED_YEAR_NUM,
+            "semester": "Other",
+            "label": UNASSIGNED_TERM_LABEL,
+            "course_count": len(unassigned_courses),
+            "total_units": round(sum(x["units"] for x in unassigned_courses), 1),
+            "prescribed_cap": 0.0,
+            "courses": unassigned_courses,
+        })
+
+    terms_out.sort(key=lambda t: _term_sort_key(t.get("year_num"), t.get("semester"), str(t.get("key") or "")))
 
     programs_list = [{"code": p.get("code"), "name": p.get("name")} for p in academic_db.get_all_programs()]
 

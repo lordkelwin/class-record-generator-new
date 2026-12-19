@@ -11,6 +11,8 @@ Strictly isolated: USE_FIREBASE=false, tempfile.TemporaryDirectory(), ZERO touch
 to live data/ or Firestore.
 """
 
+import copy
+import io
 import json
 import os
 import re
@@ -32,6 +34,7 @@ import config
 import curriculum_advisor
 import curriculum_flowchart
 import plan_of_study_engine
+import plan_of_study_exporter
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -486,6 +489,323 @@ class TestPosPriorityExportAndUx(unittest.TestCase):
         opts_by_code = {c["code"]: c for c in opts_courses}
         self.assertGreater(opts_by_code["EE 211"]["unlocks_count"], 20)
         self.assertRegex(opts_by_code["EE 211"]["priority_badge"], r"^Unlocks \d+ courses?$")
+
+        # ------------------------------------------------------------------
+        # 2b. Constants, chronological group_courses_by_term & Unassigned fallback
+        # ------------------------------------------------------------------
+        self.assertEqual(plan_of_study_engine.UNASSIGNED_TERM_KEY, "UNASSIGNED")
+        self.assertEqual(plan_of_study_engine.UNASSIGNED_TERM_LABEL, "Unassigned / Other")
+        self.assertTrue(callable(plan_of_study_engine.group_courses_by_term))
+
+        shuffled_courses = [
+            {"code": "EE 211", "title": "Circuits 1", "units_numeric": 3.0, "year_num": 2, "semester": "1st Semester"},
+            {"code": "LEG 999", "title": "Legacy Elective", "units_numeric": 3.0},
+            {"code": "PE 131", "title": "Midyear PE", "units_numeric": 2.0, "year_num": 1, "semester": "Midyear Term"},
+            {"code": "Math 121", "title": "Calculus 2", "units_numeric": 3.0, "year_num": 1, "semester": "2nd Semester"},
+            {"code": "CUST 888", "title": "Custom Course", "units_numeric": 3.0, "year_num": 0, "semester": ""},
+            {"code": "Math 111", "title": "Calculus 1", "units_numeric": 3.0, "year_num": 1, "semester": "1st Semester"},
+        ]
+        grouped = plan_of_study_engine.group_courses_by_term(shuffled_courses)
+        self.assertEqual(
+            [(g["year_num"], g["semester"]) for g in grouped],
+            [
+                (1, "1st Semester"),
+                (1, "2nd Semester"),
+                (1, "Midyear Term"),
+                (2, "1st Semester"),
+                (99, "Other"),
+            ],
+            "group_courses_by_term must sort strictly chronologically with Unassigned / Other last.",
+        )
+        self.assertEqual(grouped[-1]["key"], "UNASSIGNED")
+        self.assertEqual(grouped[-1]["label"], "Unassigned / Other")
+        self.assertEqual(
+            {c["code"] for c in grouped[-1]["courses"]},
+            {"LEG 999", "CUST 888"},
+            "Missing/invalid-term courses must route to Unassigned / Other instead of being dropped.",
+        )
+        self.assertEqual(
+            sum(len(g["courses"]) for g in grouped),
+            len(shuffled_courses),
+            "group_courses_by_term must never drop courses.",
+        )
+
+        # ------------------------------------------------------------------
+        # 2c. _build_course_status_groups chronological sort & Unassigned fallback
+        # ------------------------------------------------------------------
+        synthetic_graph = {
+            "terms": [
+                {
+                    "key": "Y2S1",
+                    "year": "Second Year",
+                    "year_num": 2,
+                    "semester": "1st Semester",
+                    "label": "Year 2 · 1st Semester",
+                    "courses": [{"code": "EE 211", "title": "Circuits 1", "units_numeric": 3.0}],
+                },
+                {
+                    "key": "Y1Mid",
+                    "year": "First Year",
+                    "year_num": 1,
+                    "semester": "Midyear Term",
+                    "label": "Year 1 · Midyear Term",
+                    "courses": [{"code": "PE 131", "title": "Midyear PE", "units_numeric": 2.0}],
+                },
+                {
+                    "key": "Y1S2",
+                    "year": "First Year",
+                    "year_num": 1,
+                    "semester": "2nd Semester",
+                    "label": "Year 1 · 2nd Semester",
+                    "courses": [{"code": "BES 103", "title": "Engineering Drawing", "units_numeric": 1.0}],
+                },
+                {
+                    "key": "Y1S1",
+                    "year": "First Year",
+                    "year_num": 1,
+                    "semester": "1st Semester",
+                    "label": "Year 1 · 1st Semester",
+                    "courses": [{"code": "Math 111", "title": "Calculus 1", "units_numeric": 3.0}],
+                },
+            ],
+            "courses_by_code": {
+                "Math 111": {"code": "Math 111", "title": "Calculus 1", "units_numeric": 3.0, "year_num": 1, "semester": "1st Semester"},
+                "BES 103": {"code": "BES 103", "title": "Engineering Drawing", "units_numeric": 1.0, "year_num": 1, "semester": "2nd Semester"},
+                "PE 131": {"code": "PE 131", "title": "Midyear PE", "units_numeric": 2.0, "year_num": 1, "semester": "Midyear Term"},
+                "EE 211": {"code": "EE 211", "title": "Circuits 1", "units_numeric": 3.0, "year_num": 2, "semester": "1st Semester"},
+                "LEG 101": {"code": "LEG 101", "title": "Legacy Passed", "units_numeric": 3.0},
+                "LEG 102": {"code": "LEG 102", "title": "Legacy Failed", "units_numeric": 3.0},
+            },
+        }
+        s_comp, s_fail, s_status = plan_of_study_engine._build_course_status_groups(
+            synthetic_graph,
+            initially_passed={"Math 111", "BES 103", "PE 131", "EE 211", "LEG 101"},
+            failed_set={"LEG 102"},
+            full_dag_metrics={},
+            remaining_dag_metrics={},
+        )
+        expected_key_order = ["Y1S1", "Y1S2", "Y1Mid", "Y2S1", "UNASSIGNED"]
+        self.assertEqual([g["key"] for g in s_status], expected_key_order)
+        self.assertEqual([g["key"] for g in s_comp], expected_key_order)
+        self.assertEqual([g["key"] for g in s_fail], ["UNASSIGNED"])
+        self.assertEqual(s_status[-1]["label"], "Unassigned / Other")
+        self.assertEqual(s_comp[-1]["label"], "Unassigned / Other")
+        self.assertEqual(s_fail[0]["label"], "Unassigned / Other")
+        self.assertEqual({c["code"] for c in s_comp[-1]["courses"]}, {"LEG 101"})
+        self.assertEqual({c["code"] for c in s_fail[0]["courses"]}, {"LEG 102"})
+        self.assertEqual(sum(g["total_count"] for g in s_status), len(synthetic_graph["courses_by_code"]))
+
+        # ------------------------------------------------------------------
+        # 2d. DOCX & PDF exporters preserve Unassigned / Other & chrono order
+        # ------------------------------------------------------------------
+        export_plan = copy.deepcopy(plan)
+        export_plan["completed_by_term"] = [
+            {
+                "key": "UNASSIGNED",
+                "label": "Unassigned / Other",
+                "year_num": 99,
+                "semester": "Other",
+                "courses": [{"code": "LEG 101", "title": "Legacy Passed", "units": 3.0, "priority_badge": ""}],
+                "completed_count": 1,
+                "failed_count": 0,
+                "remaining_count": 0,
+                "total_count": 1,
+                "total_units": 3.0,
+            },
+            {
+                "key": "Y2S1",
+                "label": "Year 2 · 1st Semester",
+                "year_num": 2,
+                "semester": "1st Semester",
+                "courses": [{"code": "SEG 211", "title": "Y2S1 Marker Course", "units": 3.0, "priority_badge": ""}],
+                "completed_count": 1,
+                "failed_count": 0,
+                "remaining_count": 0,
+                "total_count": 1,
+                "total_units": 3.0,
+            },
+            {
+                "key": "Y1Mid",
+                "label": "Year 1 · Midyear Term",
+                "year_num": 1,
+                "semester": "Midyear Term",
+                "courses": [{"code": "SEG 131", "title": "Y1Mid Marker Course", "units": 2.0, "priority_badge": ""}],
+                "completed_count": 1,
+                "failed_count": 0,
+                "remaining_count": 0,
+                "total_count": 1,
+                "total_units": 2.0,
+            },
+            {
+                "key": "Y1S2",
+                "label": "Year 1 · 2nd Semester",
+                "year_num": 1,
+                "semester": "2nd Semester",
+                "courses": [{"code": "SEG 121", "title": "Y1S2 Marker Course", "units": 1.0, "priority_badge": ""}],
+                "completed_count": 1,
+                "failed_count": 0,
+                "remaining_count": 0,
+                "total_count": 1,
+                "total_units": 1.0,
+            },
+            {
+                "key": "Y1S1",
+                "label": "Year 1 · 1st Semester",
+                "year_num": 1,
+                "semester": "1st Semester",
+                "courses": [{"code": "SEG 111", "title": "Y1S1 Marker Course", "units": 3.0, "priority_badge": ""}],
+                "completed_count": 1,
+                "failed_count": 0,
+                "remaining_count": 0,
+                "total_count": 1,
+                "total_units": 3.0,
+            },
+        ]
+        export_plan["failed_by_term"] = [
+            {
+                "key": "UNASSIGNED",
+                "label": "Unassigned / Other",
+                "year_num": 99,
+                "semester": "Other",
+                "courses": [{"code": "LEG 102", "title": "Legacy Failed", "units": 3.0, "priority_badge": ""}],
+                "completed_count": 0,
+                "failed_count": 1,
+                "remaining_count": 0,
+                "total_count": 1,
+                "total_units": 3.0,
+            },
+        ]
+        docx_bytes = plan_of_study_exporter.generate_plan_of_study_docx(export_plan)
+        pdf_bytes = plan_of_study_exporter.generate_plan_of_study_pdf(export_plan)
+        self.assertTrue(docx_bytes.startswith(b"PK\x03\x04"))
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+
+        docx_mem = docx.Document(io.BytesIO(docx_bytes))
+        docx_parts = [p.text for p in docx_mem.paragraphs if p.text]
+        for tbl in docx_mem.tables:
+            for row in tbl.rows:
+                for cell in row.cells:
+                    if cell.text:
+                        docx_parts.append(cell.text)
+        docx_exp_text = "\n".join(docx_parts)
+
+        pdf_reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
+        pdf_exp_text = "\n".join((pg.extract_text() or "") for pg in pdf_reader.pages)
+
+        for fmt_label, exp_text in (("DOCX", docx_exp_text), ("PDF", pdf_exp_text)):
+            self.assertIn("unassigned / other", exp_text.lower(), f"{fmt_label} must preserve 'Unassigned / Other'.")
+            self.assertIn("LEG 101", exp_text, f"{fmt_label} missing completed unassigned course LEG 101.")
+            self.assertIn("LEG 102", exp_text, f"{fmt_label} missing failed unassigned course LEG 102.")
+            ordered_codes = ["SEG 111", "SEG 121", "SEG 131", "SEG 211", "LEG 101"]
+            positions = [exp_text.find(code) for code in ordered_codes]
+            self.assertTrue(all(p != -1 for p in positions), f"{fmt_label} missing expected course codes: {list(zip(ordered_codes, positions))}")
+            self.assertEqual(
+                positions,
+                sorted(positions),
+                f"{fmt_label} completed courses are not ordered chronologically: {list(zip(ordered_codes, positions))}",
+            )
+
+        # ------------------------------------------------------------------
+        # 2e. Node.js unit check: normalizeOptionsPayload & buildSegregatedTermBuckets
+        # ------------------------------------------------------------------
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(node_bin, "Node.js is required for PlanOfStudyManager segregation checks.")
+        node_seg_script = r"""
+const assert = require('assert');
+const mgr = require(process.argv[1]);
+
+assert.strictEqual(mgr.UNASSIGNED_TERM_LABEL, 'Unassigned / Other');
+for (const fnName of [
+  'semesterOrder',
+  'normalizeOptionsPayload',
+  'buildSegregatedTermBuckets',
+  'clearTermSelections',
+  'exportPlanDocx',
+  'exportPlanPdf',
+  'setMode',
+  'toggleTermGroup',
+  'expandAllTermGroups',
+  'collapseAllTermGroups',
+  'setYearFilter',
+  'markTermAllCompleted',
+  'toggleSummarySegregated',
+]) {
+  assert.strictEqual(typeof mgr[fnName], 'function', 'Missing function export: ' + fnName);
+}
+
+// Chronological semesterOrder invariant
+assert.ok(mgr.semesterOrder('1st Semester') < mgr.semesterOrder('2nd Semester'));
+assert.ok(mgr.semesterOrder('2nd Semester') < mgr.semesterOrder('Midyear Term'));
+assert.ok(mgr.semesterOrder('Midyear Term') < mgr.semesterOrder('Other'));
+
+// normalizeOptionsPayload chronological sort + loose/missing-term routing (zero drops)
+const norm = mgr.normalizeOptionsPayload({
+  program_code: 'BSEE',
+  terms: [
+    { key: 'Y2S1', year_num: 2, semester: '1st Semester', label: 'Year 2 · 1st Semester', courses: [{ code: 'EE 211', title: 'Circuits 1', units_numeric: 3 }] },
+    { key: 'Y1Mid', year_num: 1, semester: 'Midyear Term', label: 'Year 1 · Midyear Term', courses: [{ code: 'PE 131', title: 'Midyear PE', units_numeric: 2 }] },
+    { key: 'Y1S2', year_num: 1, semester: '2nd Semester', label: 'Year 1 · 2nd Semester', courses: [{ code: 'Math 121', title: 'Calc 2', units_numeric: 3 }] },
+    { key: 'Y1S1', year_num: 1, semester: '1st Semester', label: 'Year 1 · 1st Semester', courses: [{ code: 'Math 111', title: 'Calc 1', units_numeric: 3 }] },
+  ],
+  courses: [
+    { code: 'LEG 901', title: 'Legacy Missing Term', units_numeric: 3 },
+    { code: 'LEG 902', title: 'Invalid Zero Term', units_numeric: 2, year_num: 0, semester: '' },
+  ],
+}, 'BSEE');
+
+assert.deepStrictEqual(
+  norm.terms.map(t => t.key),
+  ['Y1S1', 'Y1S2', 'Y1Mid', 'Y2S1', 'UNASSIGNED'],
+  'normalizeOptionsPayload must sort chronologically with UNASSIGNED last'
+);
+const unassignedTerm = norm.terms[norm.terms.length - 1];
+assert.strictEqual(unassignedTerm.label, 'Unassigned / Other');
+assert.strictEqual(unassignedTerm.year_num, 99);
+assert.deepStrictEqual(
+  unassignedTerm.courses.map(c => c.code).sort(),
+  ['LEG 901', 'LEG 902'],
+  'Loose/missing-term courses must route to Unassigned / Other'
+);
+assert.strictEqual(norm.allCourses.length, 6, 'Zero courses may be dropped by normalizeOptionsPayload');
+
+// buildSegregatedTermBuckets chronological sort + Unassigned preservation
+const buckets = mgr.buildSegregatedTermBuckets({
+  completed_by_term: [
+    { key: 'Y2S1', year_num: 2, semester: '1st Semester', label: 'Year 2 · 1st Semester', courses: [{ code: 'EE 211', title: 'Circuits 1' }] },
+    { key: 'Y1Mid', year_num: 1, semester: 'Midyear Term', label: 'Year 1 · Midyear Term', courses: [{ code: 'PE 131', title: 'Midyear PE' }] },
+    { key: 'Y1S2', year_num: 1, semester: '2nd Semester', label: 'Year 1 · 2nd Semester', courses: [{ code: 'Math 121', title: 'Calc 2' }] },
+    { key: 'Y1S1', year_num: 1, semester: '1st Semester', label: 'Year 1 · 1st Semester', courses: [{ code: 'Math 111', title: 'Calc 1' }] },
+    { key: 'UNASSIGNED', year_num: 99, semester: 'Other', label: 'Unassigned / Other', courses: [{ code: 'LEG 901', title: 'Legacy Missing Term' }] },
+  ],
+  failed_by_term: [
+    { key: 'UNASSIGNED', year_num: 99, semester: 'Other', label: 'Unassigned / Other', courses: [{ code: 'LEG 902', title: 'Invalid Zero Term' }] },
+  ],
+});
+assert.deepStrictEqual(
+  buckets.map(b => b.key),
+  ['Y1S1', 'Y1S2', 'Y1Mid', 'Y2S1', 'UNASSIGNED'],
+  'buildSegregatedTermBuckets must sort by (year_num, semesterOrder, key)'
+);
+const unassignedBucket = buckets[buckets.length - 1];
+assert.strictEqual(unassignedBucket.label, 'Unassigned / Other');
+assert.deepStrictEqual(unassignedBucket.completed.map(c => c.code), ['LEG 901']);
+assert.deepStrictEqual(unassignedBucket.failed.map(c => c.code), ['LEG 902']);
+
+console.log('POS_SEGREGATION_NODE_CHECKS_PASSED');
+"""
+        seg_proc = subprocess.run(
+            [node_bin, "-e", node_seg_script, str(POS_MANAGER_JS)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+        self.assertEqual(
+            seg_proc.returncode,
+            0,
+            f"POS segregation Node unit check failed:\nSTDOUT: {seg_proc.stdout}\nSTDERR: {seg_proc.stderr}",
+        )
+        self.assertIn("POS_SEGREGATION_NODE_CHECKS_PASSED", seg_proc.stdout)
 
     # ------------------------------------------------------------------
     # 3. DOCX & PDF Export Endpoints Produce Valid Documents
@@ -1078,23 +1398,65 @@ console.log('PWA_MOBILE_ONLY_CHECKS_PASSED');
             f"Found raw white inline style leaks in student_dashboard.html: {raw_white_leaks}",
         )
 
-        # 6e. templates/index.html stacked below-map layout + inline <script> node --check
+        # 6e. templates/index.html side-by-side split-pane layout + mobile drawer + inline <script> node --check
         idx_html = INDEX_HTML.read_text(encoding="utf-8")
-        for marker in (".fc-split-workspace", "fc-stacked-workspace", "fc-map-pane", "fc-ai-pane"):
-            self.assertIn(marker, idx_html, f"Missing '{marker}' stacked workspace contract in index.html.")
+        for marker in (".fc-split-workspace", "fc-map-pane", "fc-ai-pane", "fcAiMobileBackdrop", "fc-ai-mobile-open"):
+            self.assertIn(marker, idx_html, f"Missing '{marker}' side-by-side split workspace contract in index.html.")
+
+        split_tag_m = re.search(r'<[^>]*id="fcSplitWorkspace"[^>]*>', idx_html)
+        self.assertIsNotNone(split_tag_m, 'Missing id="fcSplitWorkspace" in templates/index.html.')
+        self.assertNotIn(
+            "fc-stacked-workspace",
+            split_tag_m.group(0),
+            "#fcSplitWorkspace must NOT carry class 'fc-stacked-workspace' in side-by-side split layout.",
+        )
+
+        # Desktop .fc-split-workspace uses horizontal flex row (not column)
+        split_rule_m = re.search(r"\.fc-split-workspace\s*\{([^}]*)\}", idx_html)
+        self.assertIsNotNone(split_rule_m, "Missing .fc-split-workspace CSS rule in templates/index.html.")
+        split_rule_body = split_rule_m.group(1)
+        self.assertRegex(split_rule_body, r"display\s*:\s*flex", "Expected .fc-split-workspace to use display: flex.")
+        self.assertNotRegex(
+            split_rule_body,
+            r"flex-direction\s*:\s*column",
+            "Expected desktop .fc-split-workspace to be a horizontal row, not flex-direction: column.",
+        )
+
+        # Side-pane desktop widths (430px standard, 540px pos-mode)
         self.assertRegex(
             idx_html,
-            r"\.fc-split-workspace(?:[^{])*\{[^}]*flex-direction\s*:\s*column",
-            "Expected .fc-split-workspace to use flex-direction: column (stacked below-map layout).",
+            r"\.fc-ai-pane\s*\{[^}]*flex\s*:\s*0\s+0\s+430px",
+            "Expected .fc-ai-pane to declare flex: 0 0 430px on desktop.",
         )
+        self.assertRegex(
+            idx_html,
+            r"\.fc-split-workspace\.pos-mode\s+\.fc-ai-pane\s*\{[^}]*flex\s*:\s*0\s+0\s+540px",
+            "Expected .fc-split-workspace.pos-mode .fc-ai-pane to declare flex: 0 0 540px on desktop.",
+        )
+
+        # Mobile @media (max-width: 1023.98px) slide-over drawer + backdrop
+        mobile_blocks = _extract_media_blocks(idx_html, "@media (max-width: 1023.98px)")
+        mobile_css = "\n".join(mobile_blocks)
+        self.assertTrue(mobile_css.strip(), "Missing @media (max-width: 1023.98px) responsive block in index.html.")
+        self.assertIn(
+            ".fc-ai-mobile-open",
+            mobile_css,
+            "Expected .fc-ai-mobile-open slide-over drawer rule inside @media (max-width: 1023.98px).",
+        )
+        self.assertIn(
+            ".fc-ai-mobile-backdrop.active",
+            mobile_css,
+            "Expected .fc-ai-mobile-backdrop.active rule inside @media (max-width: 1023.98px).",
+        )
+
         map_pane_pos = idx_html.find('id="fcMapPane"')
         ai_pane_pos = idx_html.find('id="fcAiPane"')
-        self.assertNotEqual(map_pane_pos, -1, "Missing id=\"fcMapPane\" in templates/index.html.")
-        self.assertNotEqual(ai_pane_pos, -1, "Missing id=\"fcAiPane\" in templates/index.html.")
+        self.assertNotEqual(map_pane_pos, -1, 'Missing id="fcMapPane" in templates/index.html.')
+        self.assertNotEqual(ai_pane_pos, -1, 'Missing id="fcAiPane" in templates/index.html.')
         self.assertLess(
             map_pane_pos,
             ai_pane_pos,
-            "Expected #fcMapPane to precede #fcAiPane in DOM (AI panel stacked below map).",
+            "Expected #fcMapPane to precede #fcAiPane in DOM (map left, AI panel right on desktop).",
         )
 
         inline_scripts = _extract_inline_scripts(idx_html)
@@ -1136,12 +1498,23 @@ console.log('PWA_MOBILE_ONLY_CHECKS_PASSED');
             "failed_by_term",
             "priority_badge",
             "unlocks_count",
+            "semesterOrder",
+            "normalizeOptionsPayload",
+            "buildSegregatedTermBuckets",
+            "clearTermSelections",
+            "UNASSIGNED_TERM_LABEL",
+            "Unassigned / Other",
+            "pos-year-section",
+            "Completed",
+            "Failed",
             "exportPlanDocx",
             "exportPlanPdf",
             "toggleTermGroup",
             "expandAllTermGroups",
             "collapseAllTermGroups",
             "setYearFilter",
+            "markTermAllCompleted",
+            "toggleSummarySegregated",
             "setMode",
             "export-docx",
             "export-pdf",
@@ -1151,6 +1524,12 @@ console.log('PWA_MOBILE_ONLY_CHECKS_PASSED');
                 pos_js,
                 f"Missing '{contract}' in static/plan_of_study_manager.js.",
             )
+        # Search/filter must hide empty semester groups (and year sections)
+        self.assertRegex(
+            pos_js,
+            r"visibleCourses\.length\s*===\s*0|!\s*visibleCourses\.length",
+            "Expected static/plan_of_study_manager.js to hide empty term groups during search/filter.",
+        )
 
 
 if __name__ == "__main__":

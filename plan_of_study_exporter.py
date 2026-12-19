@@ -190,42 +190,143 @@ def _format_course_tags(course: Dict[str, Any], term: Dict[str, Any], off_cap: f
     return " | ".join(tags)
 
 
+_UNASSIGNED_TERM_KEY = "UNASSIGNED"
+_UNASSIGNED_TERM_LABEL = "Unassigned / Other"
+_UNASSIGNED_YEAR_NUM = 99
+
+
+def _exporter_semester_order(sem: Any) -> int:
+    s = str(sem or "").strip().lower()
+    if not s or s in ("other", "unassigned", "unassigned / other", "none", "n/a", "unknown"):
+        return 99
+    if "mid" in s or "sum" in s or "off" in s or re.search(r"\b3(?:rd)?\b", s):
+        return 2
+    if ("2" in s or "second" in s) and "1st" not in s and "first" not in s:
+        return 1
+    if "1" in s or "first" in s:
+        return 0
+    return 99
+
+
+def _exporter_year_num(val: Any) -> int:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        n = int(val)
+        if float(val) == float(n) and 1 <= n <= 10:
+            return n
+        return _UNASSIGNED_YEAR_NUM
+    s = str(val or "").strip()
+    if not s:
+        return _UNASSIGNED_YEAR_NUM
+    m = re.match(r"^(?:year\s*)?(\d+)(?:st|nd|rd|th)?(?:\s*year)?$", s, re.I)
+    if m:
+        n = int(m.group(1))
+        if 1 <= n <= 10:
+            return n
+    return _UNASSIGNED_YEAR_NUM
+
+
+def _exporter_group_sort_key(group: Dict[str, Any]) -> Tuple[int, int, str]:
+    key = str(group.get("key") or group.get("term_key") or "")
+    label = str(group.get("label") or "")
+    if key == _UNASSIGNED_TERM_KEY or label.strip().lower() == _UNASSIGNED_TERM_LABEL.lower():
+        return (_UNASSIGNED_YEAR_NUM, 99, key or _UNASSIGNED_TERM_KEY)
+    yr_raw = group.get("year_num")
+    if yr_raw is None:
+        yr_raw = group.get("year")
+    yr_num = _exporter_year_num(yr_raw)
+    if yr_num == _UNASSIGNED_YEAR_NUM:
+        return (_UNASSIGNED_YEAR_NUM, 99, key)
+    sem_ord = _exporter_semester_order(group.get("semester") or label)
+    return (yr_num, sem_ord, key)
+
+
+def _normalize_and_sort_seg_groups(
+    raw_groups: Optional[List[Dict[str, Any]]],
+    canonical_codes: Optional[List[Any]],
+) -> List[Dict[str, Any]]:
+    buckets: List[Dict[str, Any]] = []
+    seen_codes = set()
+    unassigned_courses: List[Dict[str, Any]] = []
+
+    for g in (raw_groups or []):
+        if not isinstance(g, dict):
+            continue
+        g_key = str(g.get("key") or g.get("term_key") or "")
+        g_label = str(g.get("label") or g_key or _UNASSIGNED_TERM_LABEL)
+        yr_raw = g.get("year_num")
+        if yr_raw is None:
+            yr_raw = g.get("year")
+        yr_num = _exporter_year_num(yr_raw)
+        sem_raw = g.get("semester") or ""
+        sem_ord = _exporter_semester_order(sem_raw or g_label)
+        is_unassigned = (
+            g_key == _UNASSIGNED_TERM_KEY
+            or g_label.strip().lower() == _UNASSIGNED_TERM_LABEL.lower()
+            or yr_num == _UNASSIGNED_YEAR_NUM
+            or sem_ord == 99
+        )
+        courses_norm: List[Dict[str, Any]] = []
+        for c in (g.get("courses") or []):
+            if isinstance(c, dict):
+                code = str(c.get("code") or "").strip()
+                if code:
+                    seen_codes.add(code.upper())
+                    courses_norm.append(c)
+            elif c is not None and str(c).strip():
+                code = str(c).strip()
+                seen_codes.add(code.upper())
+                courses_norm.append({"code": code, "title": "", "units": 0.0, "priority_badge": ""})
+        if not courses_norm:
+            continue
+        if is_unassigned:
+            unassigned_courses.extend(courses_norm)
+        else:
+            copy_g = dict(g)
+            copy_g["key"] = g_key
+            copy_g["label"] = g_label
+            copy_g["year_num"] = yr_num
+            copy_g["semester"] = str(sem_raw or g.get("semester") or "")
+            copy_g["courses"] = courses_norm
+            if copy_g.get("total_units") is None:
+                copy_g["total_units"] = round(sum(float(x.get("units") or 0.0) for x in courses_norm), 1)
+            buckets.append(copy_g)
+
+    # Preserve any canonical code not already represented in a bucket under "Unassigned / Other"
+    for c in (canonical_codes or []):
+        code = str(c.get("code") if isinstance(c, dict) else c or "").strip()
+        if code and code.upper() not in seen_codes:
+            seen_codes.add(code.upper())
+            unassigned_courses.append(
+                c if isinstance(c, dict) else {"code": code, "title": "", "units": 0.0, "priority_badge": ""}
+            )
+
+    if unassigned_courses:
+        buckets.append({
+            "key": _UNASSIGNED_TERM_KEY,
+            "label": _UNASSIGNED_TERM_LABEL,
+            "year_num": _UNASSIGNED_YEAR_NUM,
+            "semester": "Other",
+            "courses": unassigned_courses,
+            "total_units": round(sum(float(x.get("units") or 0.0) for x in unassigned_courses), 1),
+        })
+
+    buckets.sort(key=_exporter_group_sort_key)
+    return buckets
+
+
 def _extract_segregated_groups(plan: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """
-    Returns `(completed_by_term, failed_by_term)` from the plan payload, falling back
-    gracefully when minimal plan dicts only carry canonical course code lists.
+    Returns `(completed_by_term, failed_by_term)` sorted strictly chronologically by
+    `(year_num, semester_order, key)` with `"Unassigned / Other"` always last.
+    Ensures zero canonical course codes are dropped even for legacy/minimal plan dicts.
     """
     completed = plan.get("completed_by_term")
     failed = plan.get("failed_by_term")
-    if isinstance(completed, list) and isinstance(failed, list):
-        return completed, failed
+    comp_codes = plan.get("completed_courses_canonical") or []
+    fail_codes = plan.get("failed_courses_canonical") or []
 
-    comp_out: List[Dict[str, Any]] = []
-    if not isinstance(completed, list):
-        codes = plan.get("completed_courses_canonical") or []
-        if codes:
-            comp_out.append({
-                "key": "COMPLETED",
-                "label": "Completed Courses",
-                "courses": [{"code": str(c), "title": "", "units": 0.0, "priority_badge": ""} for c in codes],
-                "completed_count": len(codes),
-            })
-    else:
-        comp_out = completed
-
-    fail_out: List[Dict[str, Any]] = []
-    if not isinstance(failed, list):
-        codes = plan.get("failed_courses_canonical") or []
-        if codes:
-            fail_out.append({
-                "key": "FAILED",
-                "label": "Failed / Retake Courses",
-                "courses": [{"code": str(c), "title": "", "units": 0.0, "priority_badge": ""} for c in codes],
-                "failed_count": len(codes),
-            })
-    else:
-        fail_out = failed
-
+    comp_out = _normalize_and_sort_seg_groups(completed if isinstance(completed, list) else [], comp_codes)
+    fail_out = _normalize_and_sort_seg_groups(failed if isinstance(failed, list) else [], fail_codes)
     return comp_out, fail_out
 
 

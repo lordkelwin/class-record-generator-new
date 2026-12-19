@@ -21,6 +21,9 @@
   const STYLE_TAG_ID = "planOfStudyManagerStyles";
   const DRAWER_ID = "curriculumAiDrawer";
   const MOUNT_ID = "curriculumPosMount";
+  const UNASSIGNED_TERM_KEY = "UNASSIGNED";
+  const UNASSIGNED_TERM_LABEL = "Unassigned / Other";
+  const UNASSIGNED_YEAR_NUM = 99;
 
   const state = {
     initialized: false,
@@ -126,27 +129,95 @@
     return Number.isInteger(n) ? `${n}.0` : n.toFixed(1);
   }
 
+  function parseValidYearNum(val) {
+    if (val === null || val === undefined || typeof val === "boolean") return null;
+    if (typeof val === "number") {
+      return Number.isInteger(val) && val >= 1 && val <= 10 ? val : null;
+    }
+    const s = String(val).trim();
+    if (!s) return null;
+    const map = {
+      "first year": 1,
+      "second year": 2,
+      "third year": 3,
+      "fourth year": 4,
+      "fifth year": 5,
+    };
+    const low = s.toLowerCase();
+    if (low in map) return map[low];
+    const m = s.match(/^(?:year\s*)?(\d+)(?:st|nd|rd|th)?(?:\s*year)?$/i);
+    if (!m) return null;
+    const n = Number(m[1]);
+    return Number.isInteger(n) && n >= 1 && n <= 10 ? n : null;
+  }
+
+  function semesterOrder(sem) {
+    const s = String(sem == null ? "" : sem).trim().toLowerCase();
+    if (!s || s === "other" || s === "unassigned" || s === "unassigned / other" || s === "none" || s === "n/a" || s === "unknown") {
+      return 99;
+    }
+    if (s.includes("midyear") || s.includes("mid") || s.includes("summer") || s.includes("off-sem") || s.includes("off sem") || /\b3(?:rd)?\b/.test(s)) {
+      return 2;
+    }
+    if ((s.includes("2nd") || s.includes("second") || /\b2\b/.test(s)) && !s.includes("1st") && !s.includes("first")) {
+      return 1;
+    }
+    if (s.includes("1st") || s.includes("first") || /\b1\b/.test(s)) {
+      return 0;
+    }
+    return 99;
+  }
+
+  function isValidTermMeta(yearNum, sem) {
+    const yr = parseValidYearNum(yearNum);
+    if (yr === null) return false;
+    const ord = semesterOrder(sem);
+    return ord === 0 || ord === 1 || ord === 2;
+  }
+
+  function canonicalSemesterLabel(sem) {
+    const ord = semesterOrder(sem);
+    if (ord === 0) return "1st Semester";
+    if (ord === 1) return "2nd Semester";
+    if (ord === 2) return "Midyear Term";
+    return "Other";
+  }
+
+  function termSortCompare(a, b) {
+    const aUn = !a || a.key === UNASSIGNED_TERM_KEY || !isValidTermMeta(a.year_num, a.semester);
+    const bUn = !b || b.key === UNASSIGNED_TERM_KEY || !isValidTermMeta(b.year_num, b.semester);
+    const aYr = aUn ? UNASSIGNED_YEAR_NUM : parseValidYearNum(a.year_num);
+    const bYr = bUn ? UNASSIGNED_YEAR_NUM : parseValidYearNum(b.year_num);
+    if (aYr !== bYr) return aYr - bYr;
+    const aOrd = aUn ? 99 : semesterOrder(a.semester);
+    const bOrd = bUn ? 99 : semesterOrder(b.semester);
+    if (aOrd !== bOrd) return aOrd - bOrd;
+    return String((a && a.key) || "").localeCompare(String((b && b.key) || ""));
+  }
+
   function ordinalYear(num) {
-    const n = Math.max(1, Number(num) || 1);
-    if (n === 1) return "1st Year";
-    if (n === 2) return "2nd Year";
-    if (n === 3) return "3rd Year";
-    return `${n}th Year`;
+    const yr = parseValidYearNum(num);
+    if (yr === null) return UNASSIGNED_TERM_LABEL;
+    if (yr === 1) return "1st Year";
+    if (yr === 2) return "2nd Year";
+    if (yr === 3) return "3rd Year";
+    return `${yr}th Year`;
   }
 
   function formatCurriculumTermLabel(term) {
-    if (!term) return "";
-    const yrNum = Number(term.year_num || term.year_number || 1);
+    if (!term) return UNASSIGNED_TERM_LABEL;
+    const rawKey = String(term.key || term.term_key || "");
+    const yrRaw = term.year_num != null ? term.year_num : (term.year_number != null ? term.year_number : term.year);
     const semRaw = String(term.semester || term.sem_label || "").trim();
-    const semLower = semRaw.toLowerCase();
-    const isMidyear = semLower.includes("midyear") || semLower.includes("off-sem") || semLower.includes("summer");
-    if (isMidyear) {
-      return `${ordinalYear(yrNum)} – Midyear / Off-Semester`;
+    if (rawKey === UNASSIGNED_TERM_KEY || !isValidTermMeta(yrRaw, semRaw)) {
+      return UNASSIGNED_TERM_LABEL;
     }
-    if (semRaw) {
-      return `${ordinalYear(yrNum)} – ${semRaw}`;
+    const yrNum = parseValidYearNum(yrRaw);
+    const semOrd = semesterOrder(semRaw);
+    if (semOrd === 2) {
+      return `${ordinalYear(yrNum)} — Midyear / Off-Semester`;
     }
-    return String(term.label || ordinalYear(yrNum));
+    return `${ordinalYear(yrNum)} — ${canonicalSemesterLabel(semRaw)}`;
   }
 
   function getPriorityBadgeText(course) {
@@ -182,13 +253,22 @@
     const style = doc.createElement("style");
     style.id = STYLE_TAG_ID;
     style.textContent = `
-      /* Drawer Wide & Mode Tabs (Stacked Full-Width Harmonized) */
+      /* Drawer Wide & Mode Tabs (Side-by-Side Split Pane & Mobile Drawer) */
       .fc-ai-drawer.fc-ai-drawer--wide {
         width: 100%;
         max-width: 100%;
-        height: auto;
-        min-height: 420px;
+        height: 100%;
+        min-height: 0;
         max-height: none;
+      }
+      .fc-split-workspace.pos-mode .fc-ai-pane .fc-ai-drawer.fc-ai-drawer--wide {
+        width: 100%;
+        height: 100%;
+        max-height: none;
+      }
+      .fc-ai-drawer.fc-ai-drawer--wide.fc-ai-mobile-open,
+      .fc-ai-mobile-open .fc-ai-drawer.fc-ai-drawer--wide {
+        width: min(560px, 100vw);
       }
       .fc-ai-mode-tabs {
         display: flex;
@@ -596,19 +676,12 @@
         margin-bottom: 2px;
       }
 
-      /* Term Roadmap Cards */
+      /* Term Roadmap Cards (Single-Column Stack for Split Pane Ergonomics) */
       .pos-roadmap-list {
-        display: grid;
-        grid-template-columns: 1fr;
+        display: flex;
+        flex-direction: column;
         gap: 10px;
         margin-top: 8px;
-      }
-      @media (min-width: 1024px) {
-        .pos-roadmap-list {
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-          gap: 12px;
-          align-items: start;
-        }
       }
       .pos-term-card {
         border: 1px solid #cbd5e1;
@@ -760,38 +833,137 @@
         color: #ffffff;
       }
       .pos-term-groups-wrap {
-        display: grid;
-        grid-template-columns: 1fr;
-        gap: 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
         margin-top: 9px;
-        max-height: 420px;
+        max-height: 460px;
         overflow-y: auto;
         padding-right: 2px;
-        align-items: start;
       }
-      @media (min-width: 1024px) {
-        .pos-term-groups-wrap {
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-          gap: 10px;
-        }
-      }
-      .pos-term-group {
+      .pos-year-section {
         border: 1px solid #cbd5e1;
-        border-radius: 8px;
-        background: #f8fafc;
+        border-radius: 9px;
+        background: #f1f5f9;
         overflow: hidden;
       }
-      .pos-term-group-head {
+      .pos-year-section-head {
         display: flex;
         align-items: center;
         justify-content: space-between;
         flex-wrap: wrap;
         gap: 6px;
+        padding: 7px 11px;
+        background: #e2e8f0;
+        border-bottom: 1px solid #cbd5e1;
+        color: #0f172a;
+      }
+      .pos-year-section-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 0.77rem;
+        font-weight: 900;
+        letter-spacing: 0.01em;
+        color: #0f172a;
+      }
+      .pos-year-section-meta {
+        font-size: 0.66rem;
+        font-weight: 700;
+        color: #334155;
+      }
+      .pos-year-section-terms {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        padding: 7px;
+      }
+      .pos-unassigned-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        font-size: 0.60rem;
+        font-weight: 800;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: #fef3c7;
+        color: #92400e;
+        border: 1px solid #fcd34d;
+        text-transform: uppercase;
+        letter-spacing: 0.02em;
+      }
+      .pos-seg-selected-wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin-top: 8px;
+        padding: 8px;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        background: #f8fafc;
+        max-height: 200px;
+        overflow-y: auto;
+      }
+      .pos-seg-selected-group {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding-bottom: 6px;
+        border-bottom: 1px dashed #cbd5e1;
+      }
+      .pos-seg-selected-group:last-child {
+        padding-bottom: 0;
+        border-bottom: none;
+      }
+      .pos-seg-selected-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 4px;
+        font-size: 0.69rem;
+        font-weight: 800;
+        color: #1e293b;
+      }
+      .pos-seg-selected-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+      }
+      .pos-term-group {
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        background: #ffffff;
+        overflow: hidden;
+      }
+      .pos-term-group-head {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 5px;
         padding: 7px 10px;
         background: #eef2ff;
         border-bottom: 1px solid #c7d2fe;
         cursor: pointer;
         user-select: none;
+      }
+      .pos-term-group-head-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .pos-term-group-summary {
+        font-size: 0.67rem;
+        font-weight: 700;
+        color: #334155;
+      }
+      .pos-term-group-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px;
       }
       .pos-term-group.is-collapsed .pos-term-group-head {
         border-bottom: none;
@@ -808,6 +980,7 @@
         display: flex;
         flex-wrap: wrap;
         align-items: center;
+        justify-content: space-between;
         gap: 4px;
         font-size: 0.65rem;
         font-weight: 700;
@@ -833,11 +1006,26 @@
       .pos-mark-term-btn:hover {
         background: #dcfce7;
       }
+      .pos-clear-term-btn {
+        border: 1px solid #cbd5e1;
+        background: #ffffff;
+        color: #475569;
+        border-radius: 5px;
+        padding: 2px 7px;
+        font-size: 0.64rem;
+        font-weight: 800;
+        cursor: pointer;
+      }
+      .pos-clear-term-btn:hover {
+        background: #fee2e2;
+        border-color: #fca5a5;
+        color: #991b1b;
+      }
       .pos-term-group-body {
         padding: 7px;
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
-        gap: 6px;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
         background: #f8fafc;
       }
       .pos-status-badge {
@@ -1182,8 +1370,51 @@
         border-color: #14b8a6;
         color: #F8FAFC;
       }
-      [data-theme="dark"] .pos-term-group {
+      [data-theme="dark"] .pos-year-section {
         background: #0F172A;
+        border-color: #334155;
+      }
+      [data-theme="dark"] .pos-year-section-head {
+        background: #273549;
+        border-bottom-color: #334155;
+        color: #F8FAFC;
+      }
+      [data-theme="dark"] .pos-year-section-title {
+        color: #F8FAFC;
+      }
+      [data-theme="dark"] .pos-year-section-meta {
+        color: #CBD5E1;
+      }
+      [data-theme="dark"] .pos-unassigned-badge {
+        background: rgba(245, 158, 11, 0.24);
+        color: #fcd34d;
+        border-color: rgba(251, 191, 36, 0.45);
+      }
+      [data-theme="dark"] .pos-seg-selected-wrap {
+        background: #0F172A;
+        border-color: #334155;
+      }
+      [data-theme="dark"] .pos-seg-selected-group {
+        border-bottom-color: #334155;
+      }
+      [data-theme="dark"] .pos-seg-selected-head {
+        color: #F8FAFC;
+      }
+      [data-theme="dark"] .pos-term-group-summary {
+        color: #CBD5E1;
+      }
+      [data-theme="dark"] .pos-clear-term-btn {
+        background: #1E293B;
+        border-color: #475569;
+        color: #CBD5E1;
+      }
+      [data-theme="dark"] .pos-clear-term-btn:hover {
+        background: rgba(239, 68, 68, 0.24);
+        border-color: rgba(248, 113, 113, 0.5);
+        color: #fca5a5;
+      }
+      [data-theme="dark"] .pos-term-group {
+        background: #1E293B;
         border-color: #334155;
       }
       [data-theme="dark"] .pos-term-group-head {
@@ -1337,86 +1568,114 @@
 
   function normalizeOptionsPayload(raw, prog) {
     const data = raw && typeof raw === "object" ? raw : {};
-    let terms = [];
+    let rawTerms = [];
     if (Array.isArray(data.terms) && data.terms.length) {
-      terms = data.terms;
+      rawTerms = data.terms;
     } else if (Array.isArray(data.courses_by_term) && data.courses_by_term.length) {
-      terms = data.courses_by_term;
+      rawTerms = data.courses_by_term;
     } else if (globalScope.flowchartData && Array.isArray(globalScope.flowchartData.terms)) {
-      terms = globalScope.flowchartData.terms;
+      rawTerms = globalScope.flowchartData.terms;
     }
 
-    const normalizedTerms = terms.map((t, idx) => {
-      const yearNum = Number(t.year_num || t.year_number || (idx < 2 ? 1 : Math.floor(idx / 2) + 1));
-      const semLabel = t.semester || t.sem_label || "1st Semester";
-      const termKey = t.key || t.term_key || `Y${yearNum}_${semLabel.replace(/\s+/g, "_")}`;
-      const label = t.label || `${t.year || ("Year " + yearNum)} — ${semLabel}`;
-      const termObj = {
-        key: termKey,
-        label: label,
-        year: t.year || `Year ${yearNum}`,
-        year_num: yearNum,
-        semester: semLabel,
-      };
-      const displayLabel = formatCurriculumTermLabel(termObj);
-      const courses = Array.isArray(t.courses) ? t.courses.map(c => ({
-        code: String(c.code || "").trim(),
+    const termMap = new Map();
+    const byCode = {};
+    const allCourses = [];
+
+    function ensureTermBucket(key, yearNum, semLabel, yearLabel, rawLabel) {
+      if (!termMap.has(key)) {
+        const isUnassigned = key === UNASSIGNED_TERM_KEY || !isValidTermMeta(yearNum, semLabel);
+        const normYr = isUnassigned ? UNASSIGNED_YEAR_NUM : parseValidYearNum(yearNum);
+        const normSem = isUnassigned ? "Other" : canonicalSemesterLabel(semLabel);
+        const displayLabel = isUnassigned
+          ? UNASSIGNED_TERM_LABEL
+          : formatCurriculumTermLabel({ key, year_num: normYr, semester: normSem });
+        termMap.set(key, {
+          key: isUnassigned ? UNASSIGNED_TERM_KEY : key,
+          label: displayLabel,
+          raw_label: isUnassigned ? UNASSIGNED_TERM_LABEL : (rawLabel || displayLabel),
+          year: isUnassigned ? UNASSIGNED_TERM_LABEL : (yearLabel || ordinalYear(normYr)),
+          year_num: normYr,
+          semester: normSem,
+          is_unassigned: isUnassigned,
+          total_units: 0,
+          courses: [],
+        });
+      }
+      return termMap.get(key);
+    }
+
+    function registerCourse(c, fallbackTerm) {
+      const code = String((c && c.code) || "").trim();
+      if (!code) return;
+      const k = normCode(code);
+      if (byCode[k]) return;
+
+      const cYrRaw = c.year_num != null ? c.year_num : (c.year_number != null ? c.year_number : c.year_level);
+      const cSemRaw = c.semester || c.sem_label || "";
+      const hasCourseMeta = isValidTermMeta(cYrRaw, cSemRaw);
+      const hasTermMeta = fallbackTerm && fallbackTerm.key !== UNASSIGNED_TERM_KEY && isValidTermMeta(fallbackTerm.year_num, fallbackTerm.semester);
+
+      let targetBucket;
+      if (hasTermMeta) {
+        targetBucket = fallbackTerm;
+      } else if (hasCourseMeta) {
+        const normYr = parseValidYearNum(cYrRaw);
+        const normSem = canonicalSemesterLabel(cSemRaw);
+        const tKey = c.term_key || `Y${normYr}${normSem === "1st Semester" ? "S1" : (normSem === "2nd Semester" ? "S2" : "Mid")}`;
+        targetBucket = ensureTermBucket(tKey, normYr, normSem, ordinalYear(normYr), c.term_label || "");
+      } else {
+        targetBucket = ensureTermBucket(UNASSIGNED_TERM_KEY, UNASSIGNED_YEAR_NUM, "Other", UNASSIGNED_TERM_LABEL, UNASSIGNED_TERM_LABEL);
+      }
+
+      const item = {
+        code: code,
         title: String(c.title || "").trim(),
         units: parseUnits(c.units_numeric != null ? c.units_numeric : (c.units != null ? c.units : c.credit_units)),
-        year_num: Number(c.year_num || yearNum),
-        semester: c.semester || semLabel,
-        term_key: termKey,
-        term_label: displayLabel,
+        year_num: targetBucket.year_num,
+        semester: targetBucket.semester,
+        term_key: targetBucket.key,
+        term_label: targetBucket.label,
         unlocks_count: Number(c.unlocks_count || 0),
         remaining_unlocks_count: Number(c.remaining_unlocks_count != null ? c.remaining_unlocks_count : (c.unlocks_count || 0)),
         direct_dependents_count: Number(c.direct_dependents_count || 0),
         critical_chain_depth: Number(c.critical_chain_depth || 0),
         priority_badge: c.priority_badge || "",
-      })).filter(c => c.code) : [];
-      return {
-        key: termKey,
-        label: displayLabel,
-        raw_label: label,
-        year: t.year || `Year ${yearNum}`,
-        year_num: yearNum,
-        semester: semLabel,
-        total_units: Number(t.total_units != null ? t.total_units : courses.reduce((s, c) => s + c.units, 0)),
-        courses: courses,
       };
-    });
-
-    const allCourses = [];
-    const byCode = {};
-    normalizedTerms.forEach(t => {
-      t.courses.forEach(c => {
-        const k = normCode(c.code);
-        if (!byCode[k]) {
-          byCode[k] = c;
-          allCourses.push(c);
-        }
-      });
-    });
-
-    // Include any loose courses returned outside terms
-    if (Array.isArray(data.courses)) {
-      data.courses.forEach(c => {
-        const code = String(c.code || "").trim();
-        const k = normCode(code);
-        if (code && !byCode[k]) {
-          const item = {
-            code: code,
-            title: String(c.title || "").trim(),
-            units: parseUnits(c.units_numeric != null ? c.units_numeric : (c.units != null ? c.units : c.credit_units)),
-            year_num: Number(c.year_num || 1),
-            semester: c.semester || "1st Semester",
-            term_key: c.term_key || "",
-            term_label: c.term_label || "",
-          };
-          byCode[k] = item;
-          allCourses.push(item);
-        }
-      });
+      byCode[k] = item;
+      allCourses.push(item);
+      targetBucket.courses.push(item);
+      targetBucket.total_units = Math.round((targetBucket.total_units + item.units) * 10) / 10;
     }
+
+    rawTerms.forEach(t => {
+      if (!t || typeof t !== "object") return;
+      const yrRaw = t.year_num != null ? t.year_num : (t.year_number != null ? t.year_number : t.year);
+      const semRaw = t.semester || t.sem_label || "";
+      const rawKey = String(t.key || t.term_key || "");
+      const valid = rawKey !== UNASSIGNED_TERM_KEY && isValidTermMeta(yrRaw, semRaw);
+
+      let bucket;
+      if (valid) {
+        const normYr = parseValidYearNum(yrRaw);
+        const normSem = canonicalSemesterLabel(semRaw);
+        const tKey = rawKey || `Y${normYr}${normSem === "1st Semester" ? "S1" : (normSem === "2nd Semester" ? "S2" : "Mid")}`;
+        bucket = ensureTermBucket(tKey, normYr, normSem, t.year || ordinalYear(normYr), t.label || "");
+      } else {
+        bucket = ensureTermBucket(UNASSIGNED_TERM_KEY, UNASSIGNED_YEAR_NUM, "Other", UNASSIGNED_TERM_LABEL, UNASSIGNED_TERM_LABEL);
+      }
+
+      const courses = Array.isArray(t.courses) ? t.courses : [];
+      courses.forEach(c => registerCourse(c, bucket));
+    });
+
+    // Route any loose courses outside terms into their valid term or Unassigned / Other
+    if (Array.isArray(data.courses)) {
+      data.courses.forEach(c => registerCourse(c, null));
+    }
+
+    const normalizedTerms = Array.from(termMap.values())
+      .filter(t => t.courses.length > 0)
+      .sort(termSortCompare);
 
     return {
       raw: data,
@@ -1598,6 +1857,18 @@
     toast(`Marked all courses in ${term.label} as Completed.`, "success");
   }
 
+  function clearTermSelections(termKey) {
+    const term = state.terms.find(t => t.key === termKey);
+    if (!term) return;
+    const termCodes = new Set((term.courses || []).map(c => normCode(c.code)));
+    if (!termCodes.size) return;
+    state.completedCourses = state.completedCourses.filter(c => !termCodes.has(normCode(c)));
+    state.failedCourses = state.failedCourses.filter(c => !termCodes.has(normCode(c)));
+    syncPickHighlightsOnFlowchart();
+    render();
+    toast(`Cleared selections for ${term.label}.`, "info");
+  }
+
   function toggleTermGroup(termKey) {
     if (!termKey) return;
     const cur = termKey in state.expandedTermGroups ? Boolean(state.expandedTermGroups[termKey]) : true;
@@ -1632,60 +1903,135 @@
   function buildSegregatedTermBuckets(plan) {
     const compRaw = Array.isArray(plan && plan.completed_by_term) ? plan.completed_by_term : null;
     const failRaw = Array.isArray(plan && plan.failed_by_term) ? plan.failed_by_term : null;
+    const map = new Map();
+    const seenCodes = new Set();
+
+    function ensureBucket(key, yearNum, semester, label) {
+      const valid = key !== UNASSIGNED_TERM_KEY && isValidTermMeta(yearNum, semester);
+      const bKey = valid ? key : UNASSIGNED_TERM_KEY;
+      if (!map.has(bKey)) {
+        const bYr = valid ? parseValidYearNum(yearNum) : UNASSIGNED_YEAR_NUM;
+        const bSem = valid ? canonicalSemesterLabel(semester) : "Other";
+        const bLbl = valid
+          ? (formatCurriculumTermLabel({ key: bKey, year_num: bYr, semester: bSem }) || label || bKey)
+          : UNASSIGNED_TERM_LABEL;
+        map.set(bKey, {
+          key: bKey,
+          label: bLbl,
+          year_num: bYr,
+          semester: bSem,
+          is_unassigned: !valid,
+          completed: [],
+          failed: [],
+        });
+      }
+      return map.get(bKey);
+    }
+
     if (compRaw || failRaw) {
-      const map = new Map();
       const upsert = (entry, bucketName) => {
-        if (!entry) return;
-        const k = entry.key || entry.term_key || entry.label || "";
-        if (!k) return;
-        if (!map.has(k)) {
-          map.set(k, {
-            key: k,
-            label: formatCurriculumTermLabel(entry) || entry.label || k,
-            year_num: Number(entry.year_num || 99),
-            semester: entry.semester || "",
-            completed: [],
-            failed: [],
-          });
-        }
-        const rec = map.get(k);
+        if (!entry || typeof entry !== "object") return;
+        const rawKey = String(entry.key || entry.term_key || entry.label || "");
+        const yrRaw = entry.year_num != null ? entry.year_num : (entry.year_number != null ? entry.year_number : entry.year);
+        const semRaw = entry.semester || entry.sem_label || "";
+        const rec = ensureBucket(rawKey || UNASSIGNED_TERM_KEY, yrRaw, semRaw, entry.label || "");
         const list = Array.isArray(entry.courses) ? entry.courses : [];
         list.forEach(c => {
-          const code = typeof c === "string" ? c : (c && c.code) || "";
-          if (code) rec[bucketName].push(typeof c === "string" ? { code, title: "" } : c);
+          const code = typeof c === "string" ? c.trim() : String((c && c.code) || "").trim();
+          if (!code) return;
+          const k = normCode(code);
+          if (seenCodes.has(`${bucketName}:${k}`)) return;
+          seenCodes.add(`${bucketName}:${k}`);
+          seenCodes.add(`any:${k}`);
+          rec[bucketName].push(typeof c === "string" ? { code, title: "" } : c);
         });
       };
       (compRaw || []).forEach(e => upsert(e, "completed"));
       (failRaw || []).forEach(e => upsert(e, "failed"));
+
+      // Route any canonical codes not present in buckets into Unassigned / Other
+      const canonComp = Array.isArray(plan && plan.completed_courses_canonical) ? plan.completed_courses_canonical : [];
+      const canonFail = Array.isArray(plan && plan.failed_courses_canonical) ? plan.failed_courses_canonical : [];
+      canonComp.forEach(codeRaw => {
+        const code = String(codeRaw || "").trim();
+        const k = normCode(code);
+        if (code && !seenCodes.has(`any:${k}`)) {
+          seenCodes.add(`completed:${k}`);
+          seenCodes.add(`any:${k}`);
+          ensureBucket(UNASSIGNED_TERM_KEY, UNASSIGNED_YEAR_NUM, "Other", UNASSIGNED_TERM_LABEL).completed.push(
+            state.coursesByCode[k] || { code, title: "" }
+          );
+        }
+      });
+      canonFail.forEach(codeRaw => {
+        const code = String(codeRaw || "").trim();
+        const k = normCode(code);
+        if (code && !seenCodes.has(`any:${k}`)) {
+          seenCodes.add(`failed:${k}`);
+          seenCodes.add(`any:${k}`);
+          ensureBucket(UNASSIGNED_TERM_KEY, UNASSIGNED_YEAR_NUM, "Other", UNASSIGNED_TERM_LABEL).failed.push(
+            state.coursesByCode[k] || { code, title: "" }
+          );
+        }
+      });
+
       return Array.from(map.values())
         .filter(b => b.completed.length || b.failed.length)
-        .sort((a, b) => a.year_num - b.year_num);
+        .sort(termSortCompare);
     }
 
-    // Graceful client-side grouping fallback
-    const compSet = new Set(state.completedCourses.map(normCode));
-    const failSet = new Set(state.failedCourses.map(normCode));
-    const out = [];
+    // Client-side grouping from active selections (for Segregated Selected Summary & fallback)
+    const compList = Array.isArray(plan && plan.completed_courses_canonical) ? plan.completed_courses_canonical : state.completedCourses;
+    const failList = Array.isArray(plan && plan.failed_courses_canonical) ? plan.failed_courses_canonical : state.failedCourses;
+    const compSet = new Set(compList.map(normCode));
+    const failSet = new Set(failList.map(normCode));
+    const matchedCodes = new Set();
+
     state.terms.forEach(t => {
       const completed = [];
       const failed = [];
       (t.courses || []).forEach(c => {
         const k = normCode(c.code);
-        if (compSet.has(k)) completed.push(c);
-        else if (failSet.has(k)) failed.push(c);
+        if (failSet.has(k)) {
+          failed.push(c);
+          matchedCodes.add(k);
+        } else if (compSet.has(k)) {
+          completed.push(c);
+          matchedCodes.add(k);
+        }
       });
       if (completed.length || failed.length) {
-        out.push({
-          key: t.key,
-          label: t.label || formatCurriculumTermLabel(t),
-          year_num: Number(t.year_num || 1),
-          semester: t.semester || "",
-          completed,
-          failed,
-        });
+        const rec = ensureBucket(t.key, t.year_num, t.semester, t.label);
+        completed.forEach(c => rec.completed.push(c));
+        failed.forEach(c => rec.failed.push(c));
       }
     });
-    return out;
+
+    // Preserve any selected course codes missing from state.terms inside Unassigned / Other
+    failList.forEach(codeRaw => {
+      const code = String(codeRaw || "").trim();
+      const k = normCode(code);
+      if (code && !matchedCodes.has(k)) {
+        matchedCodes.add(k);
+        ensureBucket(UNASSIGNED_TERM_KEY, UNASSIGNED_YEAR_NUM, "Other", UNASSIGNED_TERM_LABEL).failed.push(
+          state.coursesByCode[k] || { code, title: "" }
+        );
+      }
+    });
+    compList.forEach(codeRaw => {
+      const code = String(codeRaw || "").trim();
+      const k = normCode(code);
+      if (code && !matchedCodes.has(k)) {
+        matchedCodes.add(k);
+        ensureBucket(UNASSIGNED_TERM_KEY, UNASSIGNED_YEAR_NUM, "Other", UNASSIGNED_TERM_LABEL).completed.push(
+          state.coursesByCode[k] || { code, title: "" }
+        );
+      }
+    });
+
+    return Array.from(map.values())
+      .filter(b => b.completed.length || b.failed.length)
+      .sort(termSortCompare);
   }
 
   function togglePickMode(force) {
@@ -2054,91 +2400,182 @@
     const activeFilter = state.courseListFilter === "unmarked" ? "remaining" : (state.courseListFilter || "all");
     const activeYear = String(state.yearFilter || "all");
 
-    const availableYears = Array.from(new Set(state.terms.map(t => Number(t.year_num || 1)))).sort((a, b) => a - b);
+    const orderedTerms = state.terms.slice().sort(termSortCompare);
+    const availableYears = Array.from(new Set(orderedTerms.map(t => (
+      (t.key === UNASSIGNED_TERM_KEY || !isValidTermMeta(t.year_num, t.semester))
+        ? UNASSIGNED_YEAR_NUM
+        : parseValidYearNum(t.year_num)
+    )))).sort((a, b) => a - b);
 
-    const groupedTermsHtml = state.terms
-      .filter(t => activeYear === "all" || String(t.year_num || 1) === activeYear)
-      .map(t => {
-        const termCourses = Array.isArray(t.courses) ? t.courses : [];
-        let tComp = 0;
-        let tFail = 0;
-        let tRem = 0;
-        termCourses.forEach(c => {
-          const k = normCode(c.code);
-          if (completedSet.has(k)) tComp++;
-          else if (failedSet.has(k)) tFail++;
-          else tRem++;
-        });
+    // Group visible terms into Year Level -> Semester sections
+    const yearSectionMap = new Map();
+    orderedTerms.forEach(t => {
+      const isUnassigned = t.key === UNASSIGNED_TERM_KEY || !isValidTermMeta(t.year_num, t.semester);
+      const yrKey = isUnassigned ? UNASSIGNED_YEAR_NUM : parseValidYearNum(t.year_num);
+      if (activeYear !== "all" && String(yrKey) !== activeYear) return;
 
-        const visibleCourses = termCourses.filter(c => {
-          const k = normCode(c.code);
-          const isComp = completedSet.has(k);
-          const isFail = failedSet.has(k);
-          if (activeFilter === "completed" && !isComp) return false;
-          if (activeFilter === "failed" && !isFail) return false;
-          if (activeFilter === "remaining" && (isComp || isFail)) return false;
-          if (q) {
-            const hay = `${c.code} ${c.title} ${t.label}`.toLowerCase();
-            if (!hay.includes(q)) return false;
-          }
-          return true;
-        });
+      const termCourses = Array.isArray(t.courses) ? t.courses : [];
+      let tComp = 0;
+      let tFail = 0;
+      let tRem = 0;
+      termCourses.forEach(c => {
+        const k = normCode(c.code);
+        if (completedSet.has(k)) tComp++;
+        else if (failedSet.has(k)) tFail++;
+        else tRem++;
+      });
 
-        if ((q || activeFilter !== "all") && visibleCourses.length === 0) {
-          return "";
+      const visibleCourses = termCourses.filter(c => {
+        const k = normCode(c.code);
+        const isComp = completedSet.has(k);
+        const isFail = failedSet.has(k);
+        if (activeFilter === "completed" && !isComp) return false;
+        if (activeFilter === "failed" && !isFail) return false;
+        if (activeFilter === "remaining" && (isComp || isFail)) return false;
+        if (q) {
+          const hay = `${c.code} ${c.title} ${t.label} ${isUnassigned ? UNASSIGNED_TERM_LABEL : ordinalYear(yrKey)}`.toLowerCase();
+          if (!hay.includes(q)) return false;
         }
+        return true;
+      });
 
-        const isExpanded = t.key in state.expandedTermGroups ? Boolean(state.expandedTermGroups[t.key]) : true;
-        const safeTermKey = esc(String(t.key || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
-        const groupLabel = t.label || formatCurriculumTermLabel(t);
+      // Automatically hide empty semester groups when searching or filtering
+      if ((q || activeFilter !== "all") && visibleCourses.length === 0) {
+        return;
+      }
+
+      if (!yearSectionMap.has(yrKey)) {
+        yearSectionMap.set(yrKey, {
+          year_num: yrKey,
+          label: isUnassigned ? UNASSIGNED_TERM_LABEL : ordinalYear(yrKey),
+          is_unassigned: isUnassigned,
+          total_courses: 0,
+          completed_count: 0,
+          failed_count: 0,
+          remaining_count: 0,
+          terms: [],
+        });
+      }
+      const sec = yearSectionMap.get(yrKey);
+      sec.total_courses += termCourses.length;
+      sec.completed_count += tComp;
+      sec.failed_count += tFail;
+      sec.remaining_count += tRem;
+      sec.terms.push({ term: t, isUnassigned, termCourses, visibleCourses, tComp, tFail, tRem });
+    });
+
+    const groupedTermsHtml = Array.from(yearSectionMap.values())
+      .filter(sec => sec.terms.length > 0)
+      .sort((a, b) => a.year_num - b.year_num)
+      .map(sec => {
+        const termsHtml = sec.terms.map(({ term: t, isUnassigned, termCourses, visibleCourses, tComp, tFail, tRem }) => {
+          const isExpanded = t.key in state.expandedTermGroups ? Boolean(state.expandedTermGroups[t.key]) : true;
+          const safeTermKey = esc(String(t.key || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
+          const groupLabel = isUnassigned ? UNASSIGNED_TERM_LABEL : (t.label || formatCurriculumTermLabel(t));
+          const hasSelectedInTerm = tComp > 0 || tFail > 0;
+          return `
+            <div class="pos-term-group ${isExpanded ? "" : "is-collapsed"}" data-term-key="${esc(t.key)}">
+              <div class="pos-term-group-head" onclick="PlanOfStudyManager.toggleTermGroup('${safeTermKey}')">
+                <div class="pos-term-group-head-top">
+                  <div class="pos-term-group-title">
+                    <span>${isExpanded ? "▾" : "▸"}</span>
+                    <span>${esc(groupLabel)}</span>
+                    ${isUnassigned ? `<span class="pos-unassigned-badge">Fallback</span>` : ""}
+                  </div>
+                  <div class="pos-term-group-actions" onclick="event.stopPropagation()">
+                    <button type="button" class="pos-mark-term-btn" onclick="PlanOfStudyManager.markTermAllCompleted('${safeTermKey}')" title="Mark all courses in ${esc(groupLabel)} as Completed">✓ Mark All</button>
+                    <button type="button" class="pos-clear-term-btn" onclick="PlanOfStudyManager.clearTermSelections('${safeTermKey}')" ${hasSelectedInTerm ? "" : "disabled"} title="Clear completed/failed marks in ${esc(groupLabel)}">↺ Clear Term</button>
+                  </div>
+                </div>
+                <div class="pos-term-group-counts" onclick="event.stopPropagation()">
+                  <span class="pos-term-group-summary">${termCourses.length} course${termCourses.length === 1 ? "" : "s"} &bull; ${tComp} Completed &bull; ${tFail} Failed</span>
+                  <div style="display:flex; flex-wrap:wrap; gap:4px;">
+                    <span class="pos-count-chip pos-count-completed">${tComp} Completed</span>
+                    <span class="pos-count-chip pos-count-failed">${tFail} Failed</span>
+                    <span class="pos-count-chip pos-count-remaining">${tRem} Remaining</span>
+                  </div>
+                </div>
+              </div>
+              ${isExpanded ? `
+                <div class="pos-term-group-body">
+                  ${visibleCourses.length === 0 ? `<div style="text-align:center; padding:8px; font-size:0.72rem; opacity:0.75;">No courses in this term.</div>` : visibleCourses.map(c => {
+                    const k = normCode(c.code);
+                    const isComp = completedSet.has(k);
+                    const isFail = failedSet.has(k);
+                    const statusClass = isComp ? "is-completed" : (isFail ? "is-failed" : "is-remaining");
+                    const statusText = isComp ? "Completed" : (isFail ? "Failed" : "Remaining");
+                    const pBadge = getPriorityBadgeText(c);
+                    const safeJs = esc(c.code.replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
+                    return `
+                      <div class="pos-course-row ${isComp ? "is-completed" : (isFail ? "is-failed" : "")}">
+                        <div class="pos-course-meta">
+                          <div class="pos-course-code" style="display:flex; align-items:center; flex-wrap:wrap; gap:4px;">
+                            <span>${esc(c.code)}</span>
+                            <span style="font-weight:600; opacity:0.72; font-size:0.68rem;">(${formatUnits(c.units)}u)</span>
+                            <span class="pos-status-badge ${statusClass}">${statusText}</span>
+                          </div>
+                          <div class="pos-course-title" title="${esc(c.title)}">${esc(c.title)}</div>
+                          ${pBadge ? `<div style="margin-top:2px;"><span class="pos-priority-badge">🔓 ${esc(pBadge)}</span></div>` : ""}
+                        </div>
+                        <div class="pos-course-actions">
+                          <button type="button" class="pos-mini-btn ${isComp ? "active-pass" : ""}" onclick="PlanOfStudyManager.toggleCompletedCourse('${safeJs}')" title="Mark Completed">✓</button>
+                          <button type="button" class="pos-mini-btn ${isFail ? "active-fail" : ""}" onclick="PlanOfStudyManager.toggleFailedCourse('${safeJs}')" title="Mark Failed">✕</button>
+                        </div>
+                      </div>
+                    `;
+                  }).join("")}
+                </div>
+              ` : ""}
+            </div>
+          `;
+        }).join("");
 
         return `
-          <div class="pos-term-group ${isExpanded ? "" : "is-collapsed"}" data-term-key="${esc(t.key)}">
-            <div class="pos-term-group-head" onclick="PlanOfStudyManager.toggleTermGroup('${safeTermKey}')">
-              <div class="pos-term-group-title">
-                <span>${isExpanded ? "▾" : "▸"}</span>
-                <span>${esc(groupLabel)}</span>
+          <section class="pos-year-section" data-year-section="${esc(sec.year_num)}">
+            <div class="pos-year-section-head">
+              <div class="pos-year-section-title">
+                <span>${esc(sec.label)}</span>
+                ${sec.is_unassigned ? `<span class="pos-unassigned-badge">Unassigned</span>` : ""}
               </div>
-              <div class="pos-term-group-counts" onclick="event.stopPropagation()">
-                <span class="pos-count-chip pos-count-completed">${tComp} Completed</span>
-                <span class="pos-count-chip pos-count-failed">${tFail} Failed</span>
-                <span class="pos-count-chip pos-count-remaining">${tRem} Remaining</span>
-                <button type="button" class="pos-mark-term-btn" onclick="PlanOfStudyManager.markTermAllCompleted('${safeTermKey}')" title="Mark all courses in ${esc(groupLabel)} as Completed">✓ Mark All</button>
+              <div class="pos-year-section-meta">
+                ${sec.terms.length} term${sec.terms.length === 1 ? "" : "s"} &bull; ${sec.total_courses} course${sec.total_courses === 1 ? "" : "s"} &bull; ${sec.completed_count} Completed &bull; ${sec.failed_count} Failed
               </div>
             </div>
-            ${isExpanded ? `
-              <div class="pos-term-group-body">
-                ${visibleCourses.length === 0 ? `<div style="grid-column:1/-1; text-align:center; padding:8px; font-size:0.72rem; opacity:0.75;">No courses in this term.</div>` : visibleCourses.map(c => {
-                  const k = normCode(c.code);
-                  const isComp = completedSet.has(k);
-                  const isFail = failedSet.has(k);
-                  const statusClass = isComp ? "is-completed" : (isFail ? "is-failed" : "is-remaining");
-                  const statusText = isComp ? "Completed" : (isFail ? "Failed" : "Remaining");
-                  const pBadge = getPriorityBadgeText(c);
-                  const safeJs = esc(c.code.replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
-                  return `
-                    <div class="pos-course-row ${isComp ? "is-completed" : (isFail ? "is-failed" : "")}">
-                      <div class="pos-course-meta">
-                        <div class="pos-course-code" style="display:flex; align-items:center; flex-wrap:wrap; gap:4px;">
-                          <span>${esc(c.code)}</span>
-                          <span style="font-weight:600; opacity:0.72; font-size:0.68rem;">(${formatUnits(c.units)}u)</span>
-                          <span class="pos-status-badge ${statusClass}">${statusText}</span>
-                        </div>
-                        <div class="pos-course-title" title="${esc(c.title)}">${esc(c.title)}</div>
-                        ${pBadge ? `<div style="margin-top:2px;"><span class="pos-priority-badge">🔓 ${esc(pBadge)}</span></div>` : ""}
-                      </div>
-                      <div class="pos-course-actions">
-                        <button type="button" class="pos-mini-btn ${isComp ? "active-pass" : ""}" onclick="PlanOfStudyManager.toggleCompletedCourse('${safeJs}')" title="Mark Completed">✓</button>
-                        <button type="button" class="pos-mini-btn ${isFail ? "active-fail" : ""}" onclick="PlanOfStudyManager.toggleFailedCourse('${safeJs}')" title="Mark Failed">✕</button>
-                      </div>
-                    </div>
-                  `;
-                }).join("")}
-              </div>
-            ` : ""}
-          </div>
+            <div class="pos-year-section-terms">
+              ${termsHtml}
+            </div>
+          </section>
         `;
-      }).filter(Boolean).join("");
+      }).join("");
+
+    // Compact Segregated Selected Summary (grouped chronologically by Year Level & Semester)
+    const selectedSegBuckets = (state.completedCourses.length || state.failedCourses.length)
+      ? buildSegregatedTermBuckets(null)
+      : [];
+    const segregatedSelectedSummaryHtml = selectedSegBuckets.length ? `
+      <div class="pos-seg-selected-wrap" aria-label="Selected courses segregated by term">
+        ${selectedSegBuckets.map(b => `
+          <div class="pos-seg-selected-group" data-selected-term-key="${esc(b.key)}">
+            <div class="pos-seg-selected-head">
+              <span>${esc(b.label)} ${b.is_unassigned ? `<span class="pos-unassigned-badge">Other</span>` : ""}</span>
+              <span style="font-size:0.64rem; opacity:0.8;">${b.completed.length} Completed &bull; ${b.failed.length} Failed</span>
+            </div>
+            <div class="pos-seg-selected-chips">
+              ${b.failed.map(c => {
+                const code = String(c.code || "");
+                const safeJs = esc(code.replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
+                return `<span class="pos-pill pos-pill-failed" title="${esc(c.title || code)}">✕ ${esc(code)} <button type="button" class="pos-pill-x" onclick="PlanOfStudyManager.toggleFailedCourse('${safeJs}')" title="Remove ${esc(code)}">&times;</button></span>`;
+              }).join("")}
+              ${b.completed.map(c => {
+                const code = String(c.code || "");
+                const safeJs = esc(code.replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
+                return `<span class="pos-pill pos-pill-completed" title="${esc(c.title || code)}">✓ ${esc(code)} <button type="button" class="pos-pill-x" onclick="PlanOfStudyManager.toggleCompletedCourse('${safeJs}')" title="Remove ${esc(code)}">&times;</button></span>`;
+              }).join("")}
+            </div>
+          </div>
+        `).join("")}
+      </div>
+    ` : "";
 
     mount.innerHTML = `
       <div class="pos-card">
@@ -2212,29 +2649,7 @@
           <span style="font-size:0.72rem; font-weight:700; opacity:0.8;">${state.selectorExpanded ? "▾ Collapse" : "▸ Expand Picker"}</span>
         </div>
 
-        ${(state.completedCourses.length || state.failedCourses.length) ? `
-          <div class="pos-selected-strips">
-            ${state.failedCourses.length ? `
-              <div class="pos-strip">
-                <strong style="color:#dc2626;">Failed:</strong>
-                ${state.failedCourses.map(code => {
-                  const safeJs = esc(code.replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
-                  return `<span class="pos-pill pos-pill-failed">${esc(code)} <button type="button" class="pos-pill-x" onclick="PlanOfStudyManager.toggleFailedCourse('${safeJs}')" title="Remove">&times;</button></span>`;
-                }).join("")}
-              </div>
-            ` : ""}
-            ${state.completedCourses.length ? `
-              <div class="pos-strip">
-                <strong style="color:#16a34a;">Completed:</strong>
-                ${state.completedCourses.slice(0, 12).map(code => {
-                  const safeJs = esc(code.replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
-                  return `<span class="pos-pill pos-pill-completed">${esc(code)} <button type="button" class="pos-pill-x" onclick="PlanOfStudyManager.toggleCompletedCourse('${safeJs}')" title="Remove">&times;</button></span>`;
-                }).join("")}
-                ${state.completedCourses.length > 12 ? `<span style="font-size:0.70rem; opacity:0.8;">+${state.completedCourses.length - 12} more</span>` : ""}
-              </div>
-            ` : ""}
-          </div>
-        ` : ""}
+        ${segregatedSelectedSummaryHtml}
 
         ${state.selectorExpanded ? `
           <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin-top:8px;">
@@ -2254,7 +2669,7 @@
             <div class="pos-year-pills">
               <button type="button" class="pos-year-pill ${activeYear === "all" ? "active" : ""}" onclick="PlanOfStudyManager.setYearFilter('all')">All Years</button>
               ${availableYears.map(yr => `
-                <button type="button" class="pos-year-pill ${activeYear === String(yr) ? "active" : ""}" onclick="PlanOfStudyManager.setYearFilter('${yr}')">${esc(ordinalYear(yr))}</button>
+                <button type="button" class="pos-year-pill ${activeYear === String(yr) ? "active" : ""}" onclick="PlanOfStudyManager.setYearFilter('${yr}')">${esc(yr === UNASSIGNED_YEAR_NUM ? "Other" : ordinalYear(yr))}</button>
               `).join("")}
             </div>
             <div style="display:flex; gap:5px;">
@@ -2518,12 +2933,20 @@
     toggleCompletedCourse,
     toggleFailedCourse,
     markTermAllCompleted,
+    clearTermSelections,
     toggleTermGroup,
     expandAllTermGroups,
     collapseAllTermGroups,
     setYearFilter,
     toggleSummarySegregated,
     clearSelections,
+    semesterOrder,
+    isValidTermMeta,
+    normalizeOptionsPayload,
+    buildSegregatedTermBuckets,
+    UNASSIGNED_TERM_KEY,
+    UNASSIGNED_TERM_LABEL,
+    UNASSIGNED_YEAR_NUM,
     toggleSelectorPanel: () => {
       state.selectorExpanded = !state.selectorExpanded;
       render();

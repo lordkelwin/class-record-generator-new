@@ -1523,46 +1523,48 @@
       color: #ffffff;
     }
 
-    /* Stacked Workspace: Curriculum Map (Top) + Curriculum Guide AI (Below) */
-    .fc-split-workspace,
-    .fc-stacked-workspace {
+    /* Side-by-Side Split Workspace: Curriculum Map (Left) + Curriculum Guide AI (Right) */
+    .fc-split-workspace {
       display: flex;
-      flex-direction: column;
+      flex-direction: row;
       align-items: stretch;
-      gap: 16px;
-      height: auto;
-      min-height: 0;
-      max-height: none;
+      gap: 14px;
+      height: calc(100vh - 235px);
+      min-height: 620px;
+      max-height: 920px;
       position: relative;
       width: 100%;
     }
     .fc-map-pane {
-      flex: none;
-      width: 100%;
+      flex: 1 1 auto;
       min-width: 0;
       display: flex;
       flex-direction: column;
-      height: auto;
+      height: 100%;
     }
     .fc-ai-pane {
-      flex: none;
-      width: 100%;
-      max-width: 100%;
+      flex: 0 0 430px;
+      width: 430px;
       min-width: 0;
-      height: auto;
+      height: 100%;
       display: flex;
       flex-direction: column;
-      transition: opacity 0.2s ease;
+      transition: flex-basis 0.24s ease, width 0.24s ease, opacity 0.2s ease;
     }
     .fc-split-workspace.pos-mode .fc-ai-pane {
-      flex: none;
-      width: 100%;
+      flex: 0 0 540px;
+      width: 540px;
     }
     .fc-split-workspace.ai-collapsed .fc-ai-pane {
-      display: none;
+      flex: 0 0 0px;
+      width: 0;
+      opacity: 0;
+      overflow: hidden;
+      pointer-events: none;
+      margin-left: -14px;
     }
     .fc-ai-mobile-backdrop {
-      display: none !important;
+      display: none;
     }
 
     /* Syllabus Approval Stepper, MID-07 & Receipt Completion Semantic Hooks (Light Mode Defaults) */
@@ -1877,11 +1879,10 @@
       border: 1px solid var(--usep-border, #cbd5e1);
       border-radius: 12px;
       overflow: auto;
-      flex: none;
+      flex: 1 1 auto;
       width: 100%;
-      min-height: 420px;
-      max-height: none;
-      height: clamp(460px, 60vh, 720px);
+      min-height: 0;
+      height: 100%;
       position: relative;
       box-shadow: inset 0 2px 6px rgba(0,0,0,0.04);
     }
@@ -2514,6 +2515,16 @@
       border-color: #fb923c;
       color: #9a3412;
     }
+    .fc-ai-chip-term {
+      font-size: 0.62rem;
+      font-weight: 700;
+      padding: 1px 4px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.08);
+      color: inherit;
+      opacity: 0.85;
+      white-space: nowrap;
+    }
     .fc-ai-clear-btn {
       background: #fee2e2;
       color: #991b1b;
@@ -2564,8 +2575,7 @@
       position: static;
       width: 100%;
       max-width: 100%;
-      height: auto;
-      min-height: 420px;
+      height: 100%;
       max-height: none;
       background: var(--usep-surface, #ffffff);
       border: 1px solid var(--usep-border, #cbd5e1);
@@ -2576,30 +2586,69 @@
       flex-direction: column;
       overflow: hidden;
     }
-    .fc-ai-pane .fc-ai-drawer.fc-ai-drawer--wide {
-      width: 100%;
-      max-width: 100%;
-      height: auto;
-      min-height: 420px;
-      max-height: none;
-    }
-    .fc-split-workspace.ai-collapsed .fc-ai-pane .fc-ai-drawer {
-      visibility: visible;
+    @media (min-width: 1024px) {
+      .fc-ai-pane .fc-ai-drawer.fc-ai-drawer--wide {
+        width: 100%;
+        max-width: 100%;
+        height: 100%;
+        max-height: none;
+      }
+      .fc-split-workspace.ai-collapsed .fc-ai-pane .fc-ai-drawer {
+        visibility: hidden;
+      }
     }
     @media (max-width: 1023.98px) {
+      .fc-split-workspace {
+        display: block;
+        height: auto;
+        min-height: 0;
+        max-height: none;
+      }
+      .fc-map-pane {
+        height: auto;
+      }
       .flowchart-viewport {
-        min-height: 380px;
-        height: clamp(380px, 55vh, 560px);
+        min-height: 460px;
+        max-height: 75vh;
+        height: auto;
+      }
+      .fc-ai-pane {
+        position: static;
+        width: auto;
+        height: auto;
+        flex: none;
+        opacity: 1 !important;
+        margin-left: 0 !important;
+        pointer-events: auto !important;
+      }
+      .fc-ai-mobile-backdrop.active {
+        display: block;
+        position: fixed;
+        inset: 0;
+        background: rgba(15, 23, 42, 0.52);
+        z-index: 1190;
       }
       .fc-ai-pane .fc-ai-drawer,
       #curriculumAiDrawer {
-        position: static;
-        width: 100%;
-        max-width: 100%;
-        height: auto;
-        min-height: 380px;
-        max-height: none;
-        border-radius: 12px;
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        width: min(440px, 100vw);
+        max-width: 100vw;
+        height: 100dvh;
+        max-height: 100dvh;
+        border-radius: 0;
+        z-index: 1200;
+        display: none;
+      }
+      .fc-ai-pane .fc-ai-drawer.fc-ai-mobile-open,
+      #curriculumAiDrawer.fc-ai-mobile-open {
+        display: flex;
+        animation: fcSlideInRight 0.22s ease;
+      }
+      .fc-ai-pane .fc-ai-drawer.fc-ai-drawer--wide.fc-ai-mobile-open {
+        width: min(560px, 100vw);
       }
     }
     @keyframes fcSlideInRight {
@@ -2794,10 +2843,9 @@
       color: #4f46e5;
     }
     .fc-ai-drawer-body {
-      flex: 1;
+      flex: 1 1 auto;
+      min-height: 0;
       overflow-y: auto;
-      min-height: 280px;
-      max-height: 540px;
       padding: 14px;
       background: #f8fafc;
       display: flex;
@@ -6011,8 +6059,8 @@
       <!-- Curriculum-Wide CDIO Coverage Panel (Collapsible) -->
       <div id="fcCdioCoveragePanel" class="fc-cdio-coverage-panel" style="display:none;"></div>
 
-      <!-- Stacked Workspace: Curriculum Map (Top) + Curriculum Guide AI (Below) -->
-      <div class="fc-split-workspace fc-stacked-workspace" id="fcSplitWorkspace">
+      <!-- Side-by-Side Split Workspace: Curriculum Map (Left) + Curriculum Guide AI (Right) -->
+      <div class="fc-split-workspace" id="fcSplitWorkspace">
         <div class="fc-map-pane" id="fcMapPane">
       <div class="flowchart-viewport" id="flowchartViewport" onclick="onFlowchartCanvasClick(event)">
         <div class="flowchart-canvas" id="flowchartCanvas">
@@ -6052,7 +6100,7 @@
         <!-- Mobile Slide-Over Backdrop -->
         <div id="fcAiMobileBackdrop" class="fc-ai-mobile-backdrop" onclick="toggleCurriculumAiDrawer(false)"></div>
 
-        <!-- Bottom Pane: Stacked Curriculum Guide AI Agent (Directly Below Map) -->
+        <!-- Right Pane: Side-by-Side Curriculum Guide AI Agent -->
         <aside class="fc-ai-pane" id="fcAiPane" aria-label="Curriculum Guide AI Panel">
           <div class="fc-ai-drawer" id="curriculumAiDrawer">
             <div class="fc-ai-drawer-header">
@@ -27131,7 +27179,7 @@ function setFlowchartZoom(zoomLevel) {
 
 /* ==================== CURRICULUM GUIDE AI AGENT ==================== */
 let curriculumAiConversation = [];
-let curriculumAiIsOpen = true;
+let curriculumAiIsOpen = (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true);
 let advisorActiveHighlights = null;
 let flowchartAiHighlightActive = false;
 let _fcAiResizeTimer = null;
@@ -27149,15 +27197,26 @@ function syncCurriculumAiPaneLayout(focusInput, scrollIntoView) {
   const toggleBtn = document.getElementById('btnFlowchartToggleAi');
   if (!drawer) return;
 
-  // Stacked vertical layout works identically on desktop and mobile (no fixed mobile slide-over)
+  const isDesktop = isCurriculumDesktopSplit();
   drawer.style.display = '';
-  drawer.classList.remove('fc-ai-mobile-open');
   drawer.setAttribute('aria-hidden', curriculumAiIsOpen ? 'false' : 'true');
-  if (workspace) {
-    workspace.classList.add('fc-stacked-workspace');
-    workspace.classList.toggle('ai-collapsed', !curriculumAiIsOpen);
+
+  if (isDesktop) {
+    drawer.classList.remove('fc-ai-mobile-open');
+    if (backdrop) backdrop.classList.remove('active');
+    if (workspace) {
+      workspace.classList.remove('fc-stacked-workspace');
+      workspace.classList.toggle('ai-collapsed', !curriculumAiIsOpen);
+    }
+  } else {
+    if (workspace) {
+      workspace.classList.remove('fc-stacked-workspace');
+      workspace.classList.remove('ai-collapsed');
+    }
+    drawer.classList.toggle('fc-ai-mobile-open', curriculumAiIsOpen);
+    if (backdrop) backdrop.classList.toggle('active', curriculumAiIsOpen);
   }
-  if (backdrop) backdrop.classList.remove('active');
+
   if (trigger) {
     trigger.classList.toggle('fc-trigger-visible', !curriculumAiIsOpen);
     trigger.style.display = '';
@@ -27178,7 +27237,7 @@ function syncCurriculumAiPaneLayout(focusInput, scrollIntoView) {
     if (curriculumAiConversation.length === 0) {
       initCurriculumAiWelcome();
     }
-    if (scrollIntoView && aiPane && typeof aiPane.scrollIntoView === 'function') {
+    if (!isDesktop && scrollIntoView && aiPane && typeof aiPane.scrollIntoView === 'function') {
       setTimeout(() => {
         try {
           aiPane.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -27204,7 +27263,7 @@ function toggleCurriculumAiDrawer(forceOpen, scrollIntoView) {
     curriculumAiIsOpen = !curriculumAiIsOpen;
   }
 
-  const shouldScroll = typeof scrollIntoView === 'boolean' ? scrollIntoView : curriculumAiIsOpen;
+  const shouldScroll = typeof scrollIntoView === 'boolean' ? scrollIntoView : false;
   syncCurriculumAiPaneLayout(curriculumAiIsOpen, shouldScroll);
 
   if (typeof renderFlowchartConnectors === 'function') {
@@ -27511,6 +27570,55 @@ function removeAiLoadingBubble(loadingId) {
   if (el) el.remove();
 }
 
+function _lookupCoursePrescribedTerm(codeUpper) {
+  let yearVal = '';
+  let semVal = '';
+  if (typeof flowchartData !== 'undefined' && flowchartData && Array.isArray(flowchartData.terms)) {
+    for (const term of flowchartData.terms) {
+      if (!term || !Array.isArray(term.courses)) continue;
+      for (const c of term.courses) {
+        if (!c || !c.code) continue;
+        const cNorm = String(c.code).replace(/\s+/g, ' ').trim().toUpperCase();
+        if (cNorm === codeUpper) {
+          yearVal = c.year_level || term.year || '';
+          semVal = c.semester || term.semester || '';
+          break;
+        }
+      }
+      if (yearVal || semVal) break;
+    }
+  }
+  if (!yearVal && !semVal && typeof flowchartData !== 'undefined' && flowchartData && flowchartData.courses_by_code) {
+    const byCode = flowchartData.courses_by_code[codeUpper];
+    if (byCode) {
+      yearVal = byCode.year_level || byCode.year || '';
+      semVal = byCode.semester || '';
+    }
+  }
+  if (!yearVal && !semVal && typeof flowchartCoursesMap !== 'undefined' && flowchartCoursesMap && flowchartCoursesMap[codeUpper]) {
+    const fc = flowchartCoursesMap[codeUpper];
+    yearVal = fc.year_level || fc.year || '';
+    semVal = fc.semester || '';
+  }
+  const yStr = String(yearVal || '').trim();
+  const sStr = String(semVal || '').trim();
+  if (!yStr && !sStr) return null;
+
+  const yMatch = yStr.match(/(\d+)/);
+  const yShort = yMatch ? `Y${yMatch[1]}` : yStr.replace(/\s*Year\s*/i, '').trim();
+  let sShort = '';
+  if (/mid|sum/i.test(sStr)) {
+    sShort = /mid/i.test(sStr) ? 'Mid' : 'Sum';
+  } else {
+    const sMatch = sStr.match(/(\d+)/);
+    sShort = sMatch ? `S${sMatch[1]}` : sStr.replace(/\s*Semester\s*/i, '').trim();
+  }
+  const sFull = sStr.replace(/\bSemester\b/i, 'Sem').trim();
+  const fullLabel = [yStr, sFull].filter(Boolean).join(' • ');
+  const shortLabel = [yShort, sShort].filter(Boolean).join(' ');
+  return { fullLabel, shortLabel };
+}
+
 function _buildAiChipGroupHtml(label, codes, chipClass, icon, badgeMetaMap) {
   if (!Array.isArray(codes) || !codes.length) return '';
   const shown = codes.slice(0, 18);
@@ -27521,15 +27629,24 @@ function _buildAiChipGroupHtml(label, codes, chipClass, icon, badgeMetaMap) {
     const upper = clean.toUpperCase();
     const bMeta = metaMap[upper];
     const fcMeta = flowchartCoursesMap[upper];
+    const termInfo = _lookupCoursePrescribedTerm(upper);
     const titleParts = [clean];
     const courseTitle = (bMeta && bMeta.title) || (fcMeta && fcMeta.title) || '';
     if (courseTitle) titleParts.push(courseTitle);
-    if (bMeta && bMeta.term) titleParts.push(`[${bMeta.term}]`);
+    const termTooltip = (termInfo && termInfo.fullLabel) || (bMeta && bMeta.term) || '';
+    if (termTooltip) titleParts.push(`[${termTooltip}]`);
+    if (bMeta && bMeta.term && termInfo && termInfo.fullLabel && bMeta.term !== termInfo.fullLabel) {
+      titleParts.push(`[${bMeta.term}]`);
+    }
     if (bMeta && bMeta.reason) titleParts.push(`— ${bMeta.reason}`);
+    const termBadgeLabel = (termInfo && termInfo.shortLabel) || '';
+    const termBadgeHtml = termBadgeLabel
+      ? ` <span class="fc-ai-chip-term">${escapeHtml(termBadgeLabel)}</span>`
+      : '';
     const tierSuffix = (bMeta && bMeta.tier && Number(bMeta.tier) > 1) ? ` <span style="opacity:0.75; font-size:0.63rem;">T${bMeta.tier}</span>` : '';
     const safeCode = escapeHtml(clean);
     const jsCode = escapeHtml(clean.replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
-    return `<button type="button" class="fc-ai-course-chip ${chipClass}" onclick="focusAdvisorCourseChip('${jsCode}')" ondblclick="openCourseDetailsModal('${jsCode}')" title="${escapeHtml(titleParts.join(' '))} (Click to locate on flowchart · Double-click for details)">${icon} ${safeCode}${tierSuffix}</button>`;
+    return `<button type="button" class="fc-ai-course-chip ${chipClass}" onclick="focusAdvisorCourseChip('${jsCode}')" ondblclick="openCourseDetailsModal('${jsCode}')" title="${escapeHtml(titleParts.join(' '))} (Click to locate on flowchart · Double-click for details)">${icon} ${safeCode}${termBadgeHtml}${tierSuffix}</button>`;
   }).join('');
   const moreHtml = extra > 0 ? `<span class="fc-ai-meta-badge">+${extra} more</span>` : '';
   return `

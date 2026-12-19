@@ -1170,25 +1170,15 @@
     color: var(--usep-muted, #94a3b8);
   }
 
-  /* Split Workspace, Stacked Workspace & Curriculum Guide AI Drawer */
+  /* Split Workspace & Curriculum Guide AI Drawer */
   html[data-theme="dark"] .fc-split-workspace,
-  html[data-theme="dark"] .fc-stacked-workspace,
   html[data-theme="dark"] .fc-map-pane,
   html[data-theme="dark"] .fc-ai-pane {
     border-color: var(--usep-border, #334155);
   }
 
-  html[data-theme="dark"] .fc-stacked-workspace {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-    background: transparent;
-  }
-
-  html[data-theme="dark"] .fc-stacked-workspace .fc-map-pane,
-  html[data-theme="dark"] .fc-stacked-workspace .fc-ai-pane {
-    width: 100%;
-    flex: none;
+  html[data-theme="dark"] .fc-ai-mobile-backdrop.active {
+    background: rgba(2, 6, 23, 0.72);
   }
 
   html[data-theme="dark"] .fc-ai-panel-toggle-btn:not(.active) {
@@ -1285,6 +1275,11 @@
     background: var(--usep-warning-bg);
     border-color: var(--usep-warning-border);
     color: var(--usep-warning-dark);
+  }
+
+  html[data-theme="dark"] .fc-ai-chip-term {
+    background: rgba(248, 250, 252, 0.14);
+    color: inherit;
   }
 
   html[data-theme="dark"] .fc-ai-meta-badge {
