@@ -7,6 +7,7 @@ import clo_report_workflow
 import clo_narrative_engine
 import cqi_archive
 import oversight_report_generator
+import semestral_program_report
 
 from syllabus_evaluation_form import (
 
@@ -169,7 +170,11 @@ def faculty_tools_required(fn):
 
 @app.before_request
 def _block_student_grade_outcomes_dashboard():
-    if request.path == "/api/dashboard/grade-outcomes" or request.path.startswith("/api/cqi/archives"):
+    if (
+        request.path == "/api/dashboard/grade-outcomes"
+        or request.path.startswith("/api/cqi/archives")
+        or request.path.startswith("/api/reports/semestral-program")
+    ):
         user = current_user()
         if user and str(user.get("role") or "").strip().lower() == "student":
             if not auth.is_session_idle_expired():
@@ -2526,6 +2531,12 @@ def api_get_evaluation_form(course_id):
 
         "workflow_status": wf.get("status"),
 
+        "author_signature_snapshot": syllabus_workflow.resolve_author_signature_snapshot(doc),
+
+        "evaluation_validation": syllabus_workflow.validate_evaluation_form_completion(doc),
+
+        "inspection_payload": syllabus_workflow.build_inspection_payload(doc),
+
     })
 
 
@@ -2565,6 +2576,8 @@ def api_save_evaluation_form(course_id):
             "message": "Syllabus review checklist saved successfully.",
 
             "checklist": wf.get("checklist"),
+
+            "evaluation_validation": syllabus_workflow.validate_evaluation_form_completion(doc),
 
         })
 
@@ -2901,6 +2914,14 @@ def api_sign_workflow_step(course_id):
             "workflow": syllabus_workflow.public_view(doc),
 
         })
+
+    except syllabus_workflow.WorkflowValidationError as ve:
+
+        return jsonify({
+            "error": str(ve),
+            "code": "evaluation_form_incomplete",
+            "details": getattr(ve, "details", {}),
+        }), 422
 
     except syllabus_workflow.WorkflowConflictError as ce:
 
@@ -5172,6 +5193,25 @@ def api_session_keepalive():
     }), 200
 
 
+def _revoke_existing_session_record() -> None:
+    """Best-effort revocation of any prior (account_key, session_id) currently inside Flask session."""
+    sess_id = session.get("session_id")
+    if not sess_id:
+        return
+    try:
+        import session_tracker
+        if session.get("role") == "student" or session.get("student_id"):
+            uid = session.get("student_id") or session.get("username")
+            ak = f"student:{uid}" if uid else ""
+        else:
+            uid = session.get("username")
+            ak = session_tracker.make_account_key("faculty", uid) if uid else ""
+        if ak:
+            session_tracker.revoke_session(ak, sess_id)
+    except Exception:
+        pass
+
+
 @app.route("/student/login", methods=["GET", "POST"], endpoint="student_login")
 def student_login():
     reason = (request.args.get("reason") or "").strip()
@@ -5179,12 +5219,13 @@ def student_login():
     is_signed_out_elsewhere = (reason == "signed_out_elsewhere")
     is_signed_out = bool(request.args.get("signed_out"))
     if request.method == "GET" and (is_signed_out or is_idle_timeout or is_signed_out_elsewhere):
+        _revoke_existing_session_record()
         session.clear()
         auth.get_csrf_token()
         session.modified = True
 
     user = current_user()
-    if user and user.get("role") == "student" and not (request.method == "GET" and (is_signed_out or is_idle_timeout or is_signed_out_elsewhere)):
+    if request.method == "GET" and user and user.get("role") == "student" and not (is_signed_out or is_idle_timeout or is_signed_out_elsewhere):
         return redirect(url_for("student_dashboard"))
 
     if request.method == "GET":
@@ -5211,6 +5252,7 @@ def student_login():
         else:
             ok, st, err_msg = student_store.verify_student_login(student_id, secret)
             if ok and st:
+                _revoke_existing_session_record()
                 if hasattr(auth, "establish_student_session"):
                     auth.establish_student_session(st, auth_provider="password")
                 else:
@@ -5358,6 +5400,7 @@ def student_google_login():
     if not profile.get("email"):
         profile["email"] = email
 
+    _revoke_existing_session_record()
     if hasattr(auth, "establish_student_session"):
         auth.establish_student_session(profile, auth_provider="google")
     else:
@@ -5395,16 +5438,9 @@ def student_google_login():
 @app.route("/student/logout", methods=["GET", "POST"], endpoint="student_logout")
 def student_logout():
     reason = (request.args.get("reason") or request.form.get("reason") or "").strip()
-    sid = session.get("student_id") or session.get("username")
-    sess_id = session.get("session_id")
-    if sid and sess_id:
-        try:
-            import session_tracker
-            session_tracker.remove_session(f"student:{sid}", sess_id)
-        except Exception:
-            pass
+    _revoke_existing_session_record()
     session.clear()
-    session.modified = True
+    session.modified = False
     target = url_for("student_login", reason=reason) if reason else url_for("student_login", signed_out=1)
     resp = make_response(redirect(target))
     auth.expire_session_cookies(resp)
@@ -6032,6 +6068,7 @@ def _normalize_clo_report_state(
     remarks_by_clo = copy.deepcopy(out.get("remarks_by_clo")) if isinstance(out.get("remarks_by_clo"), dict) else {}
     actions_by_clo = copy.deepcopy(out.get("actions_needed_by_clo")) if isinstance(out.get("actions_needed_by_clo"), dict) else {}
     action_taken_by_clo = copy.deepcopy(out.get("action_taken_by_clo")) if isinstance(out.get("action_taken_by_clo"), dict) else {}
+    action_plans_by_clo = copy.deepcopy(out.get("action_plans_by_clo")) if isinstance(out.get("action_plans_by_clo"), dict) else {}
     target_overrides = copy.deepcopy(out.get("target_overrides")) if isinstance(out.get("target_overrides"), dict) else {}
     auto_by_clo = copy.deepcopy(out.get("auto_generated_by_clo")) if isinstance(out.get("auto_generated_by_clo"), dict) else {}
 
@@ -6046,6 +6083,8 @@ def _normalize_clo_report_state(
                 actions_by_clo[cid] = str(entry.get("actions_needed") or "")
             if cid not in action_taken_by_clo and entry.get("action_taken") is not None:
                 action_taken_by_clo[cid] = str(entry.get("action_taken") or "")
+            if cid not in action_plans_by_clo and isinstance(entry.get("action_plan"), dict):
+                action_plans_by_clo[cid] = copy.deepcopy(entry["action_plan"])
 
     for co_id in (co_ids or []):
         if not co_id:
@@ -6053,10 +6092,13 @@ def _normalize_clo_report_state(
         remarks_by_clo.setdefault(co_id, "")
         actions_by_clo.setdefault(co_id, "")
         action_taken_by_clo.setdefault(co_id, "")
+        if not isinstance(action_plans_by_clo.get(co_id), dict):
+            action_plans_by_clo.setdefault(co_id, {})
 
     out["remarks_by_clo"] = remarks_by_clo
     out["actions_needed_by_clo"] = actions_by_clo
     out["action_taken_by_clo"] = action_taken_by_clo
+    out["action_plans_by_clo"] = action_plans_by_clo
     out["general_remarks"] = str(out.get("general_remarks") or "")
     out["target_overrides"] = target_overrides
     out["auto_generated_by_clo"] = auto_by_clo
@@ -6259,6 +6301,8 @@ def _build_synced_clo_report_payload(
         )
         clo_rep_out["remarks_by_clo"] = gen_res["remarks_by_clo"]
         clo_rep_out["actions_needed_by_clo"] = gen_res["actions_needed_by_clo"]
+        if isinstance(gen_res.get("action_plans_by_clo"), dict):
+            clo_rep_out["action_plans_by_clo"] = copy.deepcopy(gen_res["action_plans_by_clo"])
         gen_action_taken = gen_res.get("action_taken_by_clo")
         if isinstance(gen_action_taken, dict):
             clo_rep_out["action_taken_by_clo"] = copy.deepcopy(gen_action_taken)
@@ -6466,6 +6510,7 @@ def api_save_course_clo_report(course_id):
         "remarks_by_clo",
         "actions_needed_by_clo",
         "action_taken_by_clo",
+        "action_plans_by_clo",
         "general_remarks",
         "target_overrides",
         "last_synced_at",
@@ -6478,6 +6523,30 @@ def api_save_course_clo_report(course_id):
 
     existing_bp = doc.get("blueprint") if isinstance(doc.get("blueprint"), dict) else {}
     existing_clo_rep = existing_bp.get("clo_report") if isinstance(existing_bp.get("clo_report"), dict) else {}
+    existing_ap = existing_clo_rep.get("action_plans_by_clo") if isinstance(existing_clo_rep.get("action_plans_by_clo"), dict) else {}
+    if isinstance(clo_patch.get("action_plans_by_clo"), dict):
+        _ap_fields = (
+            "observed_result_evidence",
+            "concrete_actions",
+            "target_metric",
+            "responsible_person",
+            "timeline",
+            "required_resources",
+            "verification_method",
+        )
+        merged_ap = copy.deepcopy(existing_ap)
+        for co_k, plan_val in clo_patch["action_plans_by_clo"].items():
+            if not isinstance(plan_val, dict):
+                continue
+            prev_entry = merged_ap.get(co_k) if isinstance(merged_ap.get(co_k), dict) else {}
+            clean_entry = dict(prev_entry)
+            for fk in _ap_fields:
+                if fk in plan_val:
+                    clean_entry[fk] = "" if plan_val[fk] is None else str(plan_val[fk])
+                else:
+                    clean_entry.setdefault(fk, "")
+            merged_ap[co_k] = clean_entry
+        clo_patch["action_plans_by_clo"] = merged_ap
     existing_at = existing_clo_rep.get("action_taken_by_clo") if isinstance(existing_clo_rep.get("action_taken_by_clo"), dict) else {}
     if isinstance(clo_patch.get("action_taken_by_clo"), dict):
         incoming_at = clo_patch["action_taken_by_clo"]
@@ -6733,6 +6802,101 @@ def api_download_oversight_report():
             "Cache-Control": "no-cache, no-store, must-revalidate",
         }
     )
+
+
+# =========================================================================
+# SEMESTRAL REPORT PER PROGRAM (READ-ONLY CONSOLIDATION & WHITE-PAPER EXPORTS)
+# =========================================================================
+
+@app.route("/api/reports/semestral-program/options", methods=["GET"])
+def api_semestral_program_report_options():
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    if str(user.get("role") or "").strip().lower() == "student":
+        return jsonify({"error": "Forbidden: Students cannot access Semestral Program Reports."}), 403
+    try:
+        opts = semestral_program_report.get_semestral_report_options(user)
+        return jsonify(opts), 200
+    except PermissionError as pe:
+        return jsonify({"error": str(pe)}), 403
+    except Exception as exc:
+        app.logger.exception("Failed to load semestral program report options: %s", exc)
+        return jsonify({"error": f"Failed to load report options: {exc}"}), 500
+
+
+@app.route("/api/reports/semestral-program", methods=["GET"])
+def api_get_semestral_program_report():
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    if str(user.get("role") or "").strip().lower() == "student":
+        return jsonify({"error": "Forbidden: Students cannot access Semestral Program Reports."}), 403
+    program_code = (request.args.get("program") or request.args.get("program_code") or "").strip()
+    academic_year = (request.args.get("academic_year") or request.args.get("ay") or "").strip()
+    semester = (request.args.get("semester") or "").strip()
+    try:
+        report = semestral_program_report.build_semestral_program_report(
+            program_code=program_code,
+            academic_year=academic_year,
+            semester=semester,
+            user=user,
+        )
+        return jsonify(report), 200
+    except PermissionError as pe:
+        return jsonify({"error": str(pe)}), 403
+    except Exception as exc:
+        app.logger.exception("Failed to build semestral program report: %s", exc)
+        return jsonify({"error": f"Failed to build semestral program report: {exc}"}), 500
+
+
+@app.route("/api/reports/semestral-program/export", methods=["GET"])
+def api_export_semestral_program_report():
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    if str(user.get("role") or "").strip().lower() == "student":
+        return jsonify({"error": "Forbidden: Students cannot export Semestral Program Reports."}), 403
+    fmt = (request.args.get("format") or "pdf").strip().lower()
+    if fmt not in ("pdf", "docx", "xlsx"):
+        return jsonify({"error": f"Unsupported export format '{fmt}'. Expected pdf, docx, or xlsx."}), 400
+    program_code = (request.args.get("program") or request.args.get("program_code") or "").strip()
+    academic_year = (request.args.get("academic_year") or request.args.get("ay") or "").strip()
+    semester = (request.args.get("semester") or "").strip()
+    try:
+        report = semestral_program_report.build_semestral_program_report(
+            program_code=program_code,
+            academic_year=academic_year,
+            semester=semester,
+            user=user,
+        )
+        safe_prog = re.sub(r"[^A-Za-z0-9_-]+", "_", str(report.get("program_code") or "ALL"))
+        safe_ay = re.sub(r"[^A-Za-z0-9_-]+", "_", str(report.get("academic_year") or "AY"))
+        safe_sem = re.sub(r"[^A-Za-z0-9_-]+", "_", str(report.get("semester") or "Term"))
+        if fmt == "pdf":
+            blob = semestral_program_report.export_semestral_report_pdf(report)
+            mime = "application/pdf"
+            ext = "pdf"
+        elif fmt == "docx":
+            blob = semestral_program_report.export_semestral_report_docx(report)
+            mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            ext = "docx"
+        else:
+            blob = semestral_program_report.export_semestral_report_xlsx(report)
+            mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            ext = "xlsx"
+        filename = f"USeP_Semestral_Report_{safe_prog}_{safe_sem}_AY{safe_ay}.{ext}"
+        return send_file(
+            io.BytesIO(blob),
+            as_attachment=True,
+            download_name=filename,
+            mimetype=mime,
+        )
+    except PermissionError as pe:
+        return jsonify({"error": str(pe)}), 403
+    except Exception as exc:
+        app.logger.exception("Failed to export semestral program report (%s): %s", fmt, exc)
+        return jsonify({"error": f"Failed to export semestral program report: {exc}"}), 500
 
 
 # =========================================================================
@@ -8362,7 +8526,7 @@ def api_synthesize_course_cqi_plan(course_id):
     draft = cqi_engine.synthesize_cqi_plan(doc, use_ai=use_ai, gemini_api_key=gemini_key)
     bp = doc.setdefault("blueprint", {})
     cqi_obj = bp.setdefault("cqi_plan", {})
-    for field in ("key_strengths", "areas_for_improvement", "gap_analysis", "root_causes", "action_plan", "target_kpis", "indicators", "targeted_clos", "revisit_date", "revisit_term"):
+    for field in ("key_strengths", "areas_for_improvement", "gap_analysis", "root_causes", "action_plan", "action_items", "action_plans_by_clo", "target_kpis", "indicators", "targeted_clos", "revisit_date", "revisit_term"):
         cqi_obj[field] = draft.get(field)
 
     existing = db_persistence.get_cqi_plan_db(course_id)

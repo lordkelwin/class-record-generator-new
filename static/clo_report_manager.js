@@ -45,6 +45,91 @@
     }
   };
 
+  const ACTION_PLAN_FIELDS = [
+    {
+      key: "observed_result_evidence",
+      label: "1. Observed Result & Evidence",
+      rows: 2,
+      placeholder: "Exact CLO attainment %, target %, gap %, student counts, weakest FA/SA item scores, and uploaded evidence context..."
+    },
+    {
+      key: "concrete_actions",
+      label: "2. Concrete Actions",
+      rows: 3,
+      placeholder: "Step-by-step instructional, assessment-design, lab, tutorial, scaffolding, or prerequisite interventions..."
+    },
+    {
+      key: "target_metric",
+      label: "3. Target Metric",
+      rows: 2,
+      placeholder: "Quantified next-offering target (e.g. Raise CLO2 attainment from 45.0% to >= 75.0% on Exam 1 & Quiz 3)"
+    },
+    {
+      key: "responsible_person",
+      label: "4. Responsible Person",
+      rows: 1,
+      placeholder: "e.g. Course Instructor / Program Head"
+    },
+    {
+      key: "timeline",
+      label: "5. Timeline",
+      rows: 1,
+      placeholder: "e.g. Next Offering (Weeks 1–8; Mid-Semester Check-In)"
+    },
+    {
+      key: "required_resources",
+      label: "6. Required Resources",
+      rows: 2,
+      placeholder: "Linked FA/SA instruments, handouts, tools, rubrics, or lab resources..."
+    },
+    {
+      key: "verification_method",
+      label: "7. Verification Method (incl. 1-Year CQI Revisit)",
+      rows: 2,
+      placeholder: "How implementation will be measured, including 1-Year CQI Revisit comparison..."
+    }
+  ];
+
+  function ensureActionPlanStyles() {
+    if (typeof document === "undefined" || !document.head || typeof document.createElement !== "function") return;
+    if (document.getElementById("cloActionPlanStyles")) return;
+    const style = document.createElement("style");
+    style.id = "cloActionPlanStyles";
+    style.textContent = `
+      .clo-ap-section { margin-top: 16px; border-top: 1px solid var(--usep-border-subtle, #e2e8f0); padding-top: 14px; }
+      .clo-ap-heading { font-size: 0.9rem; font-weight: 800; color: var(--usep-text, #0f172a); margin: 0 0 2px; }
+      .clo-ap-sub { font-size: 0.75rem; color: var(--usep-text-secondary, #475569); margin: 0 0 12px; }
+      .clo-ap-card { border: 1px solid var(--usep-border, #cbd5e1); border-radius: 10px; background: var(--usep-surface, #ffffff); margin-bottom: 12px; overflow: hidden; }
+      .clo-ap-card--failed { border-color: var(--usep-danger-border, #fecaca); }
+      .clo-ap-card--attained { border-color: var(--usep-success-border, #bbf7d0); }
+      .clo-ap-card-head { padding: 9px 12px; background: var(--usep-surface-subtle, #f8fafc); border-bottom: 1px solid var(--usep-border-subtle, #e2e8f0); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; }
+      .clo-ap-card--failed .clo-ap-card-head { background: var(--usep-danger-bg, #fee2e2); border-bottom-color: var(--usep-danger-border, #fecaca); }
+      .clo-ap-card--attained .clo-ap-card-head { background: var(--usep-success-bg, #dcfce7); border-bottom-color: var(--usep-success-border, #bbf7d0); }
+      .clo-ap-grid { padding: 12px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      .clo-ap-field--wide { grid-column: 1 / -1; }
+      .clo-ap-label { display: block; font-size: 0.71rem; font-weight: 700; color: var(--usep-text, #0f172a); margin-bottom: 3px; }
+      .clo-ap-input { width: 100%; font-size: 0.77rem; line-height: 1.38; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--usep-border, #cbd5e1); background: var(--usep-surface-subtle, #f8fafc); color: var(--usep-text, #0f172a); resize: vertical; box-sizing: border-box; }
+      .clo-ap-input:focus { outline: none; border-color: var(--usep-primary, #1e3a8a); box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.18); }
+      .clo-ap-tag { display: inline-block; font-size: 0.64rem; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: var(--usep-info-bg, #eff6ff); color: var(--usep-info-dark, #1e3a8a); border: 1px solid var(--usep-info-border, #bfdbfe); }
+      @media (max-width: 760px) { .clo-ap-grid { grid-template-columns: 1fr; } }
+      @media screen {
+        [data-theme="dark"] .clo-ap-card { background: #111827; border-color: #334155; }
+        [data-theme="dark"] .clo-ap-card--failed { border-color: rgba(251, 113, 133, 0.45); }
+        [data-theme="dark"] .clo-ap-card--attained { border-color: rgba(52, 211, 153, 0.4); }
+        [data-theme="dark"] .clo-ap-card-head { background: #1e293b; border-bottom-color: #334155; color: #f8fafc; }
+        [data-theme="dark"] .clo-ap-card--failed .clo-ap-card-head { background: rgba(244, 63, 94, 0.16); border-bottom-color: rgba(251, 113, 133, 0.35); }
+        [data-theme="dark"] .clo-ap-card--attained .clo-ap-card-head { background: rgba(16, 185, 129, 0.16); border-bottom-color: rgba(52, 211, 153, 0.35); }
+        [data-theme="dark"] .clo-ap-heading, [data-theme="dark"] .clo-ap-label { color: #f1f5f9; }
+        [data-theme="dark"] .clo-ap-sub { color: #cbd5e1; }
+        [data-theme="dark"] .clo-ap-input { background: #0f172a; border-color: #334155; color: #f8fafc; }
+        [data-theme="dark"] .clo-ap-input::placeholder { color: #64748b; }
+        [data-theme="dark"] .clo-ap-input:focus { border-color: #38bdf8; box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22); }
+        [data-theme="dark"] .clo-ap-tag { background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.35); }
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
   const state = {
     courseId: null,
     workflow: null,
@@ -131,6 +216,7 @@
       remarks_by_clo: {},
       actions_needed_by_clo: {},
       action_taken_by_clo: {},
+      action_plans_by_clo: {},
       general_remarks: "",
       target_overrides: {},
       auto_generated_by_clo: {},
@@ -149,6 +235,9 @@
     }
     if (!r.action_taken_by_clo || typeof r.action_taken_by_clo !== "object") {
       r.action_taken_by_clo = {};
+    }
+    if (!r.action_plans_by_clo || typeof r.action_plans_by_clo !== "object") {
+      r.action_plans_by_clo = {};
     }
     if (r.per_clo && typeof r.per_clo === "object") {
       Object.keys(r.per_clo).forEach((coId) => {
@@ -489,6 +578,205 @@
     );
   }
 
+  function formatActionPlanText(plan) {
+    if (!plan || typeof plan !== "object") return String(plan || "").trim();
+    return ACTION_PLAN_FIELDS
+      .map((f) => {
+        const val = String(plan[f.key] || "").trim();
+        return val ? `${f.label.replace(/^\d+\.\s*/, "")}: ${val}` : "";
+      })
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  function buildDeterministicActionPlanFallback(co, metric, ach) {
+    const bp = globalScope.blueprint || {};
+    const meta = bp.metadata || {};
+    const courseCode = String(meta.course_code || "").trim();
+    const instructor = String(meta.faculty_name || "").trim();
+    const coId = (co && co.co_id) || (metric && metric.co_id) || "CLO";
+    const rawDesc = String((co && co.description) || (metric && metric.description) || coId).replace(/\s+/g, " ").trim();
+    const descShort = rawDesc.length <= 105 ? rawDesc : rawDesc.slice(0, 102).trimEnd() + "...";
+    const hasScores = Boolean((metric && metric.has_scores) || (ach && ach.achPct !== null && ach.achPct !== undefined));
+    const passPct = metric && metric.pass_pct !== undefined ? Number(metric.pass_pct) : (ach && ach.achPct !== null ? Number(ach.achPct) : 0);
+    const tgtClass = metric && metric.target_class_pass_pct !== undefined ? Number(metric.target_class_pass_pct) : (ach ? Number(ach.targetPct || 50) : 50);
+    const tgtScore = metric && metric.target_score_pct !== undefined ? Number(metric.target_score_pct) : 75;
+    const gapPct = hasScores ? (metric && metric.gap_pct !== undefined ? Number(metric.gap_pct) : Math.round((tgtClass - passPct) * 10) / 10) : 0;
+    const passed = metric ? Number(metric.passed_count || 0) : 0;
+    const failed = metric ? Number(metric.failed_count || 0) : 0;
+    const total = metric ? Number(metric.total_students || 0) : ((bp.students || []).length);
+    const isAttained = (metric && metric.has_scores) ? Boolean(metric.attained) : Boolean(ach && ach.passed);
+    const weakestLabel = (metric && metric.weakest_sa_label) || "aligned summative assessments";
+    const cdioTags = (metric && Array.isArray(metric.cdio_tags)) ? metric.cdio_tags : [];
+    const igaTags = (metric && Array.isArray(metric.iga_tags)) ? metric.iga_tags : [];
+    const tagsBits = [];
+    if (metric && metric.pgo_code) tagsBits.push(`PGO: ${metric.pgo_code}`);
+    if (cdioTags.length) tagsBits.push(`CDIO: ${cdioTags.slice(0, 4).join(", ")}`);
+    if (igaTags.length) tagsBits.push(`IGA: ${igaTags.slice(0, 4).join(", ")}`);
+    const tagStr = tagsBits.length ? ` [${tagsBits.join(" | ")}]` : "";
+    const resp = instructor ? `Course Instructor (${instructor}) / Program Head` : "Course Instructor / Program Head";
+    const { uploadedFiles, missingAssessments } = getEvidenceForClo(coId);
+    const upNote = uploadedFiles.length ? ` Uploaded evidence: ${uploadedFiles.slice(0, 3).map((u) => u.filename || u.item_id || "file").join("; ")}.` : "";
+    const missNote = missingAssessments.length ? ` Pending upload(s): ${missingAssessments.slice(0, 3).map((m) => m.label || m.item_id || m).join(", ")}.` : "";
+
+    if (!hasScores) {
+      return {
+        observed_result_evidence: `${courseCode || "Course"} — ${coId} (${descShort})${tagStr}: Pending score encoding (${total} student(s); target >= ${tgtClass.toFixed(1)}% at >= ${tgtScore.toFixed(0)}% Base-50; gap: 0.0%).${upNote}${missNote}`,
+        concrete_actions: `Encode student scores in Step 4 (Class Record) aligned to ${coId} (${weakestLabel}), verify TOS/rubric alignment, and prepare formative practice drills.${missNote}`,
+        target_metric: `Establish baseline and achieve >= ${tgtClass.toFixed(1)}% ${coId} attainment (>= ${tgtScore.toFixed(0)}% Base-50) on ${weakestLabel}`,
+        responsible_person: resp,
+        timeline: "Current Term (Weeks 1–16; Before Final Grade Submission)",
+        required_resources: `Step 4 Class Record, aligned FA/SA instruments (${weakestLabel}), TOS matrix, and analytic rubrics.`,
+        verification_method: `Verify live ${coId} pass rate in Step 4/FM-USeP-MID-10 after score encoding for the 1-Year CQI Revisit comparison.`
+      };
+    }
+
+    if (!isAttained) {
+      const goal = Math.min(95, Math.max(tgtClass, passPct + 20)).toFixed(1);
+      return {
+        observed_result_evidence: `${courseCode || "Course"} — ${coId} NOT ATTAINED (${descShort})${tagStr}: ${passPct.toFixed(1)}% (${passed}/${total}) vs ${tgtClass.toFixed(1)}% target (gap: ${gapPct.toFixed(1)}%; ${failed} failing). Weakest component: ${weakestLabel}.${upNote}${missNote}`,
+        concrete_actions: `1) Run diagnostic prerequisite recap for ${coId}. 2) Deliver guided worked examples, lab/tutorial consultation for ${failed} below-target student(s), and 1–2 formative checkpoints prior to ${weakestLabel}. 3) Calibrate TOS & rubrics.${missNote}`,
+        target_metric: `Raise ${coId} attainment from ${passPct.toFixed(1)}% to >= ${goal}% (closing ${gapPct.toFixed(1)}% gap vs ${tgtClass.toFixed(1)}% target) on ${weakestLabel}`,
+        responsible_person: resp,
+        timeline: "Next Offering (Weeks 1–4 Diagnostic, Weeks 5–8 Mid-Semester Check-In, Week 16 Audit)",
+        required_resources: `Linked FA/SA instruments (${weakestLabel}), remediation worksheets, annotated exemplars, and scoring rubrics.`,
+        verification_method: `Compare next-offering ${coId} pass rate and ${weakestLabel} scores against ${passPct.toFixed(1)}% baseline via FM-USeP-MID-10, Exit Survey, and 1-Year CQI Revisit.`
+      };
+    }
+
+    const stretch = Math.min(100, Math.max(passPct + 5, tgtClass + 10)).toFixed(1);
+    return {
+      observed_result_evidence: `${courseCode || "Course"} — ${coId} ATTAINED (${descShort})${tagStr}: ${passPct.toFixed(1)}% (${passed}/${total}) vs ${tgtClass.toFixed(1)}% target (gap: ${gapPct.toFixed(1)}%; ${failed} below threshold). Lowest component: ${weakestLabel}.${upNote}${missNote}`,
+      concrete_actions: `Sustain rubric-aligned instruction for ${coId}; provide targeted review before ${weakestLabel} for ${failed} student(s) below threshold and integrate enrichment case studies.${missNote}`,
+      target_metric: `Sustain ${coId} >= ${tgtClass.toFixed(1)}% and lift attainment from ${passPct.toFixed(1)}% to >= ${stretch}% on ${weakestLabel}`,
+      responsible_person: resp,
+      timeline: "Next Offering (Weeks 1–8 Formative Calibration; Week 16 Evaluation & 1-Year CQI Revisit)",
+      required_resources: `Current FA/SA instruments (${weakestLabel}), enrichment case studies, exemplar outputs, and rubrics.`,
+      verification_method: `Track ${coId} stability in next offering's FM-USeP-MID-10 and Exit Survey during the 1-Year CQI Revisit against the ${passPct.toFixed(1)}% baseline.`
+    };
+  }
+
+  function ensureCloActionPlanEntry(co, metric, ach, report) {
+    const coId = (co && co.co_id) || "";
+    if (!coId) return {};
+    if (!report.action_plans_by_clo || typeof report.action_plans_by_clo !== "object") {
+      report.action_plans_by_clo = {};
+    }
+    const existing = (report.action_plans_by_clo[coId] && typeof report.action_plans_by_clo[coId] === "object")
+      ? report.action_plans_by_clo[coId]
+      : null;
+    const isManual = report.auto_generated_by_clo && report.auto_generated_by_clo[coId] === false;
+    const hasAnyExisting = Boolean(existing && ACTION_PLAN_FIELDS.some((f) => String(existing[f.key] || "").trim()));
+    if (isManual && hasAnyExisting) {
+      const normalized = {};
+      ACTION_PLAN_FIELDS.forEach((f) => {
+        normalized[f.key] = String(existing[f.key] || "");
+      });
+      report.action_plans_by_clo[coId] = normalized;
+      return normalized;
+    }
+    const fallback = buildDeterministicActionPlanFallback(co, metric, ach);
+    const merged = {};
+    ACTION_PLAN_FIELDS.forEach((f) => {
+      const val = existing && existing[f.key] !== undefined && String(existing[f.key]).trim()
+        ? String(existing[f.key])
+        : fallback[f.key];
+      merged[f.key] = val;
+    });
+    report.action_plans_by_clo[coId] = merged;
+    return merged;
+  }
+
+  function renderActionPlansSection(outcomes, report, achMap) {
+    if (typeof document === "undefined" || typeof document.createElement !== "function") return;
+    ensureActionPlanStyles();
+    const card = document.getElementById("cloReportNarrativesCard");
+    if (!card) return;
+    let container = document.getElementById("cloReportActionPlansContainer");
+    if (!container) {
+      container = document.createElement("div");
+      container.id = "cloReportActionPlansContainer";
+      container.className = "clo-ap-section";
+      if (typeof card.appendChild === "function") {
+        card.appendChild(container);
+      } else {
+        return;
+      }
+    }
+
+    if (!outcomes || outcomes.length === 0) {
+      container.innerHTML = "";
+      return;
+    }
+
+    const cardsHtml = outcomes.map((co) => {
+      const coId = co.co_id || "";
+      const metric = getMetricForClo(coId);
+      const ach = achMap ? achMap[coId] : null;
+      const isFailed = isCloFailedStandard(coId, metric, ach);
+      const hasScores = Boolean((metric && metric.has_scores) || (ach && ach.achPct !== null && ach.achPct !== undefined));
+      const isAttained = hasScores && !isFailed;
+      const cardMod = isFailed ? "clo-ap-card--failed" : (isAttained ? "clo-ap-card--attained" : "");
+      const plan = ensureCloActionPlanEntry(co, metric, ach, report);
+
+      const gapTxt = (hasScores && metric && metric.gap_pct !== undefined)
+        ? ` • Gap: ${Number(metric.gap_pct).toFixed(1)}%`
+        : "";
+      const statusBadge = hasScores
+        ? `<span class="badge" style="background:${isFailed ? "var(--usep-danger-bg, #fee2e2)" : "var(--usep-success-bg, #dcfce7)"}; color:${isFailed ? "var(--usep-danger-dark, #991b1b)" : "var(--usep-success-dark, #166534)"}; border:1px solid ${isFailed ? "var(--usep-danger-border, #fecaca)" : "var(--usep-success-border, #bbf7d0)"}; font-size:0.68rem; font-weight:800; padding:2px 8px; border-radius:999px;">${(ach && ach.achPct !== null ? ach.achPct.toFixed(1) : Number(metric.pass_pct || 0).toFixed(1))}% (${isFailed ? "NOT ATTAINED" : "ATTAINED"})${esc(gapTxt)}</span>`
+        : `<span class="badge" style="background:var(--usep-surface-subtle, #f1f5f9); color:var(--usep-muted, #64748b); border:1px solid var(--usep-border, #cbd5e1); font-size:0.68rem; font-weight:700; padding:2px 8px; border-radius:999px;">Pending scores</span>`;
+
+      const tagBadges = [];
+      if (metric && metric.pgo_code) tagBadges.push(`<span class="clo-ap-tag">PGO: ${esc(metric.pgo_code)}</span>`);
+      if (metric && Array.isArray(metric.cdio_tags) && metric.cdio_tags.length) {
+        tagBadges.push(`<span class="clo-ap-tag">CDIO: ${esc(metric.cdio_tags.slice(0, 4).join(", "))}</span>`);
+      }
+      if (metric && Array.isArray(metric.iga_tags) && metric.iga_tags.length) {
+        tagBadges.push(`<span class="clo-ap-tag">IGA: ${esc(metric.iga_tags.slice(0, 4).join(", "))}</span>`);
+      }
+
+      const fieldsHtml = ACTION_PLAN_FIELDS.map((f) => {
+        const isWide = f.key === "observed_result_evidence" || f.key === "concrete_actions" || f.key === "verification_method";
+        const val = plan[f.key] || "";
+        return `
+          <div class="${isWide ? "clo-ap-field--wide" : ""}">
+            <label class="clo-ap-label">${esc(f.label)}</label>
+            <textarea rows="${f.rows}"
+                      class="clo-ap-input"
+                      data-clo-action-plan="${esc(coId)}"
+                      data-ap-field="${esc(f.key)}"
+                      placeholder="${esc(f.placeholder)}"
+                      oninput="CloReportManager.updateCloActionPlanField('${esc(coId)}', '${esc(f.key)}', this.value)"
+                      onchange="CloReportManager.updateCloActionPlanField('${esc(coId)}', '${esc(f.key)}', this.value)">${esc(val)}</textarea>
+          </div>
+        `;
+      }).join("");
+
+      return `
+        <div class="clo-ap-card ${cardMod}" data-clo-ap-card="${esc(coId)}">
+          <div class="clo-ap-card-head">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <strong style="font-size:0.86rem; color:var(--usep-text, #0f172a);">${esc(coId)} — Structured Action Plan</strong>
+              ${statusBadge}
+            </div>
+            <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+              ${tagBadges.join("")}
+            </div>
+          </div>
+          <div class="clo-ap-grid">${fieldsHtml}</div>
+        </div>
+      `;
+    }).join("");
+
+    container.innerHTML = `
+      <div class="clo-ap-heading">Structured 7-Field CQI Action Plans (Per CLO)</div>
+      <div class="clo-ap-sub">
+        Data-grounded evidence, concrete interventions, quantified targets, ownership, timeline, resources, and 1-Year CQI Revisit verification. Auto-saved on edit and exported in the CLO Report PDF.
+      </div>
+      ${cardsHtml}
+    `;
+  }
+
   function getEvidenceForClo(coId) {
     const key = String(coId || "").trim();
     const metric = getMetricForClo(key);
@@ -737,9 +1025,48 @@
       }
     }
 
+    renderActionPlansSection(outcomes, report, achMap);
     enhanceCoToolTableWithActionTaken(outcomes, report, achMap);
     enhanceCoToolTableWithEvidence(outcomes);
     applyLockState();
+  }
+
+  function updateCloActionPlanField(coId, fieldKey, value) {
+    if (!coId || !fieldKey) return;
+    const report = ensureCloReportData();
+    if (!report.action_plans_by_clo[coId] || typeof report.action_plans_by_clo[coId] !== "object") {
+      report.action_plans_by_clo[coId] = {};
+    }
+    report.action_plans_by_clo[coId][fieldKey] = value;
+    report.auto_generated_by_clo[coId] = false;
+
+    if (fieldKey === "concrete_actions") {
+      const metric = getMetricForClo(coId);
+      const ach = computeCloAchievementMap()[coId];
+      const escapedId = (typeof CSS !== "undefined" && CSS && typeof CSS.escape === "function")
+        ? CSS.escape(coId)
+        : String(coId).replace(/["\\]/g, "\\$&");
+      if (isCloFailedStandard(coId, metric, ach)) {
+        report.action_taken_by_clo[coId] = value;
+        report.actions_needed_by_clo[coId] = value;
+        if (typeof document !== "undefined") {
+          const atEl = document.querySelector(`[data-clo-action-taken="${escapedId}"]`);
+          if (atEl && document.activeElement !== atEl && atEl.value !== value) atEl.value = value;
+          const actEl = document.querySelector(`[data-clo-action="${escapedId}"]`);
+          if (actEl && document.activeElement !== actEl && actEl.value !== value) actEl.value = value;
+        }
+      } else {
+        report.actions_needed_by_clo[coId] = value;
+        if (typeof document !== "undefined") {
+          const actEl = document.querySelector(`[data-clo-action="${escapedId}"]`);
+          if (actEl && document.activeElement !== actEl && actEl.value !== value) actEl.value = value;
+        }
+      }
+      enhanceCoToolTableWithActionTaken((globalScope.blueprint && globalScope.blueprint.course_outcomes) || [], report, computeCloAchievementMap());
+    }
+
+    updateCloPillDom(coId, false);
+    scheduleSave();
   }
 
   function updateCloRemark(coId, value) {
@@ -755,6 +1082,17 @@
     if (!coId) return;
     const report = ensureCloReportData();
     report.actions_needed_by_clo[coId] = value;
+    if (!report.action_plans_by_clo[coId] || typeof report.action_plans_by_clo[coId] !== "object") {
+      report.action_plans_by_clo[coId] = {};
+    }
+    report.action_plans_by_clo[coId].concrete_actions = value;
+    if (typeof document !== "undefined") {
+      const escapedId = (typeof CSS !== "undefined" && CSS && typeof CSS.escape === "function")
+        ? CSS.escape(coId)
+        : String(coId).replace(/["\\]/g, "\\$&");
+      const apEl = document.querySelector(`[data-clo-action-plan="${escapedId}"][data-ap-field="concrete_actions"]`);
+      if (apEl && document.activeElement !== apEl && apEl.value !== value) apEl.value = value;
+    }
     report.auto_generated_by_clo[coId] = false;
     updateCloPillDom(coId, false);
     scheduleSave();
@@ -768,6 +1106,10 @@
     const ach = computeCloAchievementMap()[coId];
     if (isCloFailedStandard(coId, metric, ach)) {
       report.actions_needed_by_clo[coId] = value;
+      if (!report.action_plans_by_clo[coId] || typeof report.action_plans_by_clo[coId] !== "object") {
+        report.action_plans_by_clo[coId] = {};
+      }
+      report.action_plans_by_clo[coId].concrete_actions = value;
       if (typeof document !== "undefined") {
         const escapedId = (typeof CSS !== "undefined" && CSS && typeof CSS.escape === "function")
           ? CSS.escape(coId)
@@ -775,6 +1117,10 @@
         const actEl = document.querySelector(`[data-clo-action="${escapedId}"]`);
         if (actEl && document.activeElement !== actEl && actEl.value !== value) {
           actEl.value = value;
+        }
+        const apEl = document.querySelector(`[data-clo-action-plan="${escapedId}"][data-ap-field="concrete_actions"]`);
+        if (apEl && document.activeElement !== apEl && apEl.value !== value) {
+          apEl.value = value;
         }
       }
     }
@@ -1250,6 +1596,8 @@
     if (tbody) tbody.innerHTML = "";
     const overallEl = document.getElementById("cloReportGeneralRemarks");
     if (overallEl) overallEl.value = "";
+    const apContainer = document.getElementById("cloReportActionPlansContainer");
+    if (apContainer) apContainer.innerHTML = "";
     const srcBadge = document.getElementById("cloReportNarrativeSourceBadge");
     if (srcBadge) srcBadge.innerHTML = "";
   }
@@ -1596,6 +1944,8 @@
     updateCloRemark,
     updateCloActionNeeded,
     updateCloActionTaken,
+    updateCloActionPlanField,
+    formatActionPlanText,
     updateGeneralRemarks,
     renderWorkflowBar,
     renderNarratives,

@@ -668,6 +668,18 @@ def current_account_key_and_session() -> Tuple[str, str]:
     return (session_tracker.make_account_key("faculty", uname) if uname else "", sid)
 
 
+def _revoke_current_session() -> None:
+    """Best-effort revoke of the currently active Flask session (if any)."""
+    if not has_request_context():
+        return
+    ak, sid = current_account_key_and_session()
+    if ak and sid:
+        try:
+            session_tracker.revoke_session(ak, sid)
+        except Exception:
+            pass
+
+
 def establish_faculty_session(
     username: str,
     auth_provider: str = "password",
@@ -679,14 +691,15 @@ def establish_faculty_session(
     provider = (auth_provider or "password").strip().lower()
     session_id = secrets.token_urlsafe(24)
 
+    _revoke_current_session()
     session.clear()
     session.permanent = True
     session["username"] = uname
     session["is_admin_session"] = bool(user.get("role") == "admin")
     session["session_id"] = session_id
     session["auth_provider"] = provider
+    session["_csrf"] = secrets.token_urlsafe(32)
     touch_session_activity(force=True)
-    get_csrf_token()
 
     with _lock:
         users = _load_users()
@@ -717,6 +730,7 @@ def establish_student_session(
     provider = (auth_provider or "password").strip().lower()
     session_id = secrets.token_urlsafe(24)
 
+    _revoke_current_session()
     session.clear()
     session.permanent = True
     session["username"] = sid
@@ -727,8 +741,8 @@ def establish_student_session(
     session["has_signature"] = bool(prof.get("signature_data"))
     session["session_id"] = session_id
     session["auth_provider"] = provider
+    session["_csrf"] = secrets.token_urlsafe(32)
     touch_session_activity(force=True)
-    get_csrf_token()
 
     ua = request.headers.get("User-Agent", "") if has_request_context() else ""
     session_tracker.register_session(
@@ -781,13 +795,25 @@ def expire_session_cookies(resp) -> None:
     """Expire all auth/session cookies cleanly and apply strict no-store headers."""
     cookie_name = current_app.config.get("SESSION_COOKIE_NAME", "__session")
     remember_name = current_app.config.get("REMEMBER_COOKIE_NAME", "__session_remember")
+    cookie_domain = current_app.config.get("SESSION_COOKIE_DOMAIN")
     is_secure = bool(current_app.config.get("SESSION_COOKIE_SECURE", False))
-    for cname in {cookie_name, "__session", "session", remember_name}:
-        resp.delete_cookie(cname, path="/")
-        resp.delete_cookie(cname, path="/student")
-        resp.delete_cookie(cname)
-        resp.set_cookie(cname, "", expires=0, max_age=0, path="/", secure=is_secure, httponly=True, samesite="Lax")
-    resp.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
+    names = []
+    for cname in (cookie_name, "__session", "session", remember_name):
+        if cname and cname not in names:
+            names.append(cname)
+    for cname in names:
+        resp.set_cookie(
+            cname,
+            "",
+            expires=0,
+            max_age=0,
+            path="/",
+            domain=cookie_domain,
+            secure=is_secure,
+            httponly=True,
+            samesite="Lax",
+        )
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
     resp.headers["Pragma"] = "no-cache"
     resp.headers["Expires"] = "0"
     resp.headers["Vary"] = "Cookie"
@@ -840,14 +866,9 @@ def install_auth(app) -> None:
 
         if is_session_idle_expired():
             is_student_ctx = (user.get("role") == "student") or path.startswith("/student")
-            ak, sid = current_account_key_and_session()
-            if ak and sid:
-                try:
-                    session_tracker.remove_session(ak, sid)
-                except Exception:
-                    pass
+            _revoke_current_session()
             session.clear()
-            session.modified = True
+            session.modified = False
             if is_api:
                 resp = make_response(jsonify({
                     "error": "Session timed out after 5 minutes of inactivity. Please sign in again.",
@@ -868,7 +889,7 @@ def install_auth(app) -> None:
         if ak and sid and session_tracker.is_session_revoked(ak, sid):
             is_student_ctx = (user.get("role") == "student") or path.startswith("/student")
             session.clear()
-            session.modified = True
+            session.modified = False
             if is_api:
                 resp = make_response(jsonify({
                     "error": "Your account was signed out from another device. Please sign in again.",
@@ -967,12 +988,13 @@ def login():
     is_signed_out_elsewhere = (reason == "signed_out_elsewhere")
     is_signed_out = bool(request.args.get("signed_out"))
     if request.method == "GET" and (is_signed_out or is_idle_timeout or is_signed_out_elsewhere):
+        _revoke_current_session()
         session.clear()
         get_csrf_token()
         session.modified = True
 
     curr = current_user()
-    if curr and not (request.method == "GET" and (is_signed_out or is_idle_timeout or is_signed_out_elsewhere)):
+    if request.method == "GET" and curr and not (is_signed_out or is_idle_timeout or is_signed_out_elsewhere):
         if curr.get("role") == "student":
             return redirect(url_for("student_dashboard"))
         return redirect(url_for("index"))
@@ -997,6 +1019,7 @@ def login():
         csrf_required = current_app.config.get("WTF_CSRF_ENABLED", True)
         if csrf_required and not _is_csrf_valid():
             # Gracefully recover from stale/cached CSRF token instead of crashing with HTTP 400
+            _revoke_current_session()
             session.clear()
             get_csrf_token()
             session.modified = True
@@ -1066,6 +1089,7 @@ def google_login():
         }), 403
 
     uname, user_rec = match
+    _revoke_current_session()
     establish_faculty_session(uname, auth_provider="google", user_record=user_rec)
     redirect_url = url_for("auth.change_password") if user_rec.get("must_change_password") else _safe_next(next_url)
     return jsonify({
@@ -1078,14 +1102,9 @@ def google_login():
 @auth_bp.route("/logout", methods=["GET", "POST"])
 def logout():
     reason = (request.args.get("reason") or request.form.get("reason") or "").strip()
-    ak, sid = current_account_key_and_session()
-    if ak and sid:
-        try:
-            session_tracker.remove_session(ak, sid)
-        except Exception:
-            pass
+    _revoke_current_session()
     session.clear()
-    session.modified = True
+    session.modified = False
     target = url_for("auth.login", reason=reason) if reason else url_for("auth.login", signed_out=1)
     resp = make_response(redirect(target))
     expire_session_cookies(resp)

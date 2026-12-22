@@ -295,6 +295,51 @@
     } catch (_) {}
   }
 
+  async function deleteFirebaseAuthIndexedDb() {
+    const win = getWin();
+    const idb = win && win.indexedDB;
+    if (!idb || typeof idb.deleteDatabase !== "function") return;
+    await new Promise(function (resolve) {
+      let settled = false;
+      const done = function () {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+      const timer = setTimeout(done, 500);
+      try {
+        const req = idb.deleteDatabase("firebaseLocalStorageDb");
+        if (!req) {
+          clearTimeout(timer);
+          done();
+          return;
+        }
+        req.onsuccess = function () { clearTimeout(timer); done(); };
+        req.onerror = function () { clearTimeout(timer); done(); };
+        req.onblocked = function () { clearTimeout(timer); done(); };
+      } catch (_) {
+        clearTimeout(timer);
+        done();
+      }
+    });
+  }
+
+  async function signOutFirebase() {
+    clearRedirectContext();
+    const win = getWin();
+    try {
+      const fb = win && win.firebase;
+      if (fb && typeof fb.auth === "function") {
+        const hasApps = !fb.apps || fb.apps.length > 0;
+        if (hasApps) {
+          await safeSignOut(fb.auth());
+        }
+      }
+    } catch (_) {}
+    await deleteFirebaseAuthIndexedDb();
+  }
+
   async function initFirebaseAuth() {
     const fbCfg = getFirebaseConfig();
     if (!fbCfg) {
@@ -408,6 +453,7 @@
 
     let authInstance = null;
     try {
+      await signOutFirebase();
       const init = await initFirebaseAuth();
       if (init.error || !init.authInstance) {
         showError("Firebase Google Sign-In configuration is unavailable.");
@@ -415,6 +461,9 @@
       }
       const firebase = init.firebase;
       authInstance = init.authInstance;
+      if (authInstance.currentUser) {
+        await safeSignOut(authInstance);
+      }
 
       const provider = new firebase.auth.GoogleAuthProvider();
       provider.setCustomParameters({
@@ -548,6 +597,7 @@
     loadFirebaseAuthCompat: loadFirebaseAuthCompat,
     completeFirebaseGoogleSession: completeFirebaseGoogleSession,
     signInWithUSePGoogle: signInWithUSePGoogle,
+    signOutFirebase: signOutFirebase,
     handlePendingGoogleRedirect: handlePendingGoogleRedirect,
     bindGoogleButtons: bindGoogleButtons,
   };

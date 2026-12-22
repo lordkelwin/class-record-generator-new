@@ -20,6 +20,62 @@ from typing import Any, Dict, List, Optional, Tuple
 import db_persistence
 import time_utils
 
+ACTION_PLAN_FIELDS: Tuple[str, ...] = (
+    "observed_result_evidence",
+    "concrete_actions",
+    "target_metric",
+    "responsible_person",
+    "timeline",
+    "required_resources",
+    "verification_method",
+)
+
+GEMINI_MODEL_DEFAULT = "gemini-2.5-flash"
+
+
+def _get_gemini_model() -> str:
+    return (os.environ.get("GEMINI_MODEL") or GEMINI_MODEL_DEFAULT).strip() or GEMINI_MODEL_DEFAULT
+
+
+def _parse_cqi_tag_list(raw: Any) -> List[str]:
+    out: List[str] = []
+    seen = set()
+
+    def _add(tok: Any) -> None:
+        s = str(tok or "").strip()
+        if not s:
+            return
+        k = s.upper()
+        if k not in seen:
+            seen.add(k)
+            out.append(s)
+
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                _add(item.get("code") or item.get("id") or item.get("tag"))
+            else:
+                for tok in re.split(r"[,;/|]+", str(item or "")):
+                    _add(tok)
+    elif isinstance(raw, str):
+        for tok in re.split(r"[,;/|]+", raw):
+            _add(tok)
+    return out
+
+
+def _normalize_cqi_action_item(raw_item: Any, fallback_item: Dict[str, Any]) -> Dict[str, Any]:
+    """Ensures a CQI action item retains metadata and ALWAYS has all 7 non-empty structured fields."""
+    merged = dict(fallback_item)
+    src = raw_item if isinstance(raw_item, dict) else {}
+    for k in ACTION_PLAN_FIELDS:
+        val = str(src.get(k) or "").strip()
+        merged[k] = val if val else str(fallback_item.get(k) or "").strip()
+    if src.get("title"):
+        merged["title"] = str(src["title"]).strip()
+    if isinstance(src.get("aligned_clos"), list) and src["aligned_clos"]:
+        merged["aligned_clos"] = [str(c).strip().upper() for c in src["aligned_clos"] if str(c).strip()]
+    return merged
+
 
 def _dict_item_clo_points(it: Dict[str, Any], aligned_clos: List[str]) -> Dict[str, float]:
     """Resolves per-CLO max points for an assessment item dictionary."""
@@ -377,15 +433,36 @@ def collect_three_source_cqi_data(
             elif direct_passed and srv_pct < 70.0:
                 discrepancy = "Confidence Deficit (Passed Direct, Low Survey)"
 
+        co_cdio_tags = _parse_cqi_tag_list(
+            co.get("cdio_tags") or co.get("cdio_skills") or co.get("cdio") or []
+        )
+        co_iga_tags = _parse_cqi_tag_list(
+            co.get("iga_tags") or co.get("iga_aligned") or co.get("iga") or []
+        )
+        co_desc_str = str(co.get("description") or "").strip()
+        for m_c in re.finditer(r"CDIO(?:\s+Skills?)?\s*[:\-]\s*([0-9.,;\s]+)", co_desc_str, flags=re.IGNORECASE):
+            for tok in re.findall(r"\b[1-4]\.\d+(?:\.\d+)?\b", m_c.group(1)):
+                if tok not in co_cdio_tags:
+                    co_cdio_tags.append(tok)
+        for m_i in re.finditer(r"\bIGA\d+\b", co_desc_str, flags=re.IGNORECASE):
+            tag = m_i.group(0).upper()
+            if tag not in co_iga_tags:
+                co_iga_tags.append(tag)
+
+        gap_pct_val = round(cohort_tgt_pct - attained_pct, 1) if attained_pct is not None else 0.0
+
         row = {
             "co_id": co_id,
-            "description": str(co.get("description") or "").strip(),
+            "description": co_desc_str,
             "pgo": str(co.get("program_outcomes") or "").strip(),
             "pi": str(co.get("performance_indicator") or "").strip(),
+            "cdio_tags": co_cdio_tags,
+            "iga_tags": co_iga_tags,
             "degree_target": degree_tgt,
             "cohort_target_pct": cohort_tgt_pct,
             "direct_avg_grade": avg_direct,
             "direct_attainment_pct": attained_pct,
+            "gap_pct": gap_pct_val,
             "direct_passed": direct_passed,
             "is_borderline": is_borderline,
             "survey_avg_rating": srv_rating,
@@ -690,6 +767,239 @@ def synthesize_cqi_plan(
         "• Improve bottleneck summative assessment passing rate to >= 80.0% upon next academic year re-evaluation.",
     ]
 
+    # Build structured 7-field CQI Action Items covering unmet/borderline CLOs, bottlenecks, CDIO/IGA gaps, and evidence
+    bp_meta = (course_doc.get("blueprint") or {}).get("metadata") or {}
+    instructor_name = str(course_doc.get("faculty_name") or bp_meta.get("faculty_name") or "").strip()
+    resp_owner = f"Course Instructor ({instructor_name}) / Program Head" if instructor_name else "Course Instructor / Program Head"
+
+    action_items: List[Dict[str, Any]] = []
+    action_plans_by_clo: Dict[str, Dict[str, Any]] = {}
+
+    clo_source_rows = unmet + borderline
+    if not clo_source_rows:
+        clo_source_rows = clo_corr[:2] if clo_corr else []
+
+    for c in clo_source_rows:
+        co_id = str(c.get("co_id") or "").strip().upper()
+        if not co_id:
+            continue
+        dir_pct = c.get("direct_attainment_pct")
+        tgt_pct = float(c.get("cohort_target_pct") or 50.0)
+        deg_tgt = float(c.get("degree_target") or 75.0)
+        gap_v = float(c.get("gap_pct") if c.get("gap_pct") is not None else (round(tgt_pct - dir_pct, 1) if dir_pct is not None else 0.0))
+        is_unmet = dir_pct is not None and not c.get("direct_passed")
+        co_bns = [b for b in bottlenecks if co_id in (b.get("aligned_clos") or [])]
+        co_bn_label = ", ".join(
+            f"{b['item_id']} ({b['name']}: avg {b['avg_base50']}, {b['pass_rate_pct']}% passing)"
+            for b in co_bns[:3]
+        ) or (", ".join(f"{b['item_id']} ({b['name']})" for b in bottlenecks[:2]) or "aligned SA1/SA2 tasks")
+        co_bn_short = ", ".join(b["item_id"] for b in (co_bns or bottlenecks)[:3]) or "aligned SA tasks"
+        co_uploads = by_clo_up.get(co_id, [])
+        co_ev_ctx = "; ".join(_format_uploaded_evidence_ref(u, include_context=True) for u in co_uploads[:3])
+        co_ev_short = "; ".join(_format_uploaded_evidence_ref(u, include_context=False) for u in co_uploads[:3])
+        co_missing = [
+            _format_missing_evidence_label(mi)
+            for mi in missing_items
+            if co_id in {str(x or "").strip().upper() for x in (mi.get("aligned_clos") or [])}
+        ]
+        tag_parts = []
+        if c.get("pgo"):
+            tag_parts.append(f"PGO: {c['pgo']}")
+        if c.get("pi"):
+            tag_parts.append(f"PI: {_truncate_cqi_phrase(c['pi'], 85)}")
+        if c.get("cdio_tags"):
+            tag_parts.append(f"CDIO: {', '.join(c['cdio_tags'][:5])}")
+        if c.get("iga_tags"):
+            tag_parts.append(f"IGA: {', '.join(c['iga_tags'][:4])}")
+        tag_str = f" [{' | '.join(tag_parts)}]" if tag_parts else ""
+
+        dir_str = f"{dir_pct:.1f}%" if dir_pct is not None else "Pending"
+        srv_str = (
+            f"{c['survey_avg_rating']:.2f}/5.00 ({c['survey_pct_equiv']}%, n={c.get('survey_responses', 0)})"
+            if c.get("survey_avg_rating") is not None
+            else "No exit survey responses yet"
+        )
+        goal_pct = round(max(tgt_pct, min(95.0, (dir_pct + 20.0) if dir_pct is not None else 75.0)), 1) if is_unmet else round(min(100.0, max((dir_pct or 75.0) + 5.0, tgt_pct + 10.0)), 1)
+        desc_short = _truncate_cqi_phrase(c.get("description") or co_id, 100)
+
+        obs_txt = (
+            f"{c_code} {co_id} ({desc_short}){tag_str}: Direct MID-10 = {dir_str} vs. {tgt_pct:.1f}% target "
+            f"(gap: {gap_v:.1f}%; degree cutoff >= {deg_tgt:.0f}% Base-50) | Exit Survey = {srv_str} ({c.get('correlation_note', 'Aligned')}). "
+            f"Lowest/bottleneck item(s): {co_bn_label}."
+            + (f" Uploaded evidence: {co_ev_ctx}." if co_ev_ctx else "")
+            + (f" Pending Assessment Evidence Upload: {', '.join(co_missing[:3])}." if co_missing else "")
+        )
+        if is_unmet or c.get("is_borderline"):
+            act_txt = (
+                f"1) Pre-Assessment Remediation: Run guided diagnostic tutorials and prerequisite concept recaps targeting {co_id} ({desc_short}). "
+                f"2) Scaffolding & Formative Practice: Deploy 1–2 graded formative problem sets with annotated worked exemplars prior to {co_bn_short}. "
+                f"3) Instrument & Rubric Calibration: Review TOS cognitive-level balance"
+                + (f" against attached instrument(s) ({co_ev_short})" if co_ev_short else "")
+                + (f"; address student-reported challenges ({'; '.join(challenging[:2])})" if challenging else "")
+                + (f" and upload missing evidence for {', '.join(co_missing[:3])}." if co_missing else ".")
+            )
+        else:
+            act_txt = (
+                f"1) Sustain strong delivery for {co_id} ({desc_short}) with engineering design/case-study enrichment. "
+                f"2) Provide optional consultation drills prior to {co_bn_short} and archive annotated solution keys. "
+                f"3) Integrate Exit Survey feedback into Part IX Learning Plan"
+                + (f" and complete upload(s) for {', '.join(co_missing[:3])}." if co_missing else ".")
+            )
+        tgt_txt = (
+            f"Raise {co_id} direct attainment in {c_code} from {dir_str} to >= {goal_pct:.1f}% "
+            f"(target >= {tgt_pct:.1f}%) and push {co_bn_short} passing rate to >= 80.0% by {revisit_term}"
+        )
+        res_parts = [f"Assessment instruments ({co_bn_short})", "Worked rubric exemplars, formative worksheets & consultation slots"]
+        if co_ev_short:
+            res_parts.append(f"Uploaded FA/SA evidence: {co_ev_short}")
+        if co_missing:
+            res_parts.append(f"Missing uploads: {', '.join(co_missing[:3])}")
+        if comments:
+            res_parts.append("Part IX Learning Plan & updated Part X references")
+        item_obj = {
+            "item_id": f"CQI-{co_id}",
+            "category": "CLO Remediation" if is_unmet else ("CLO Reinforcement" if c.get("is_borderline") else "CLO Sustainment"),
+            "title": f"{co_id}: {desc_short}",
+            "priority": "High" if is_unmet else ("Medium" if c.get("is_borderline") else "Low"),
+            "aligned_clos": [co_id],
+            "current_pct": dir_pct,
+            "target_pct": tgt_pct,
+            "gap_pct": gap_v,
+            "observed_result_evidence": obs_txt,
+            "concrete_actions": act_txt,
+            "target_metric": tgt_txt,
+            "responsible_person": resp_owner,
+            "timeline": f"Next Offering ({revisit_term}; Weeks 1–8 Mid-Semester Check-In, Revisit by {revisit_date})",
+            "required_resources": "; ".join(res_parts) + ".",
+            "verification_method": (
+                f"Compare next-offering {co_id} MID-10 pass rate, Step 4 ({co_bn_short}) passing rate, and Exit Survey "
+                f"confidence rating against current baseline ({dir_str}) during the 1-Year CQI Revisit ({revisit_date})."
+            ),
+        }
+        action_items.append(item_obj)
+        action_plans_by_clo[co_id] = {k: item_obj[k] for k in ACTION_PLAN_FIELDS}
+
+    if bottlenecks:
+        bn_summary = ", ".join(
+            f"{b['item_id']} ({b['name']}: avg {b['avg_base50']}, {b['pass_rate_pct']}% passing)"
+            for b in bottlenecks[:4]
+        )
+        bn_ids = ", ".join(b["item_id"] for b in bottlenecks[:4])
+        bn_clos = sorted({cl for b in bottlenecks[:4] for cl in (b.get("aligned_clos") or [])})
+        prio_ev_short = "; ".join(_format_uploaded_evidence_ref(u, include_context=False) for u in priority_uploads[:3])
+        bn_passing_cutoff = float(bp_meta.get("passing_percentage") or 75.0)
+        bn_item = {
+            "item_id": "CQI-ASSESSMENT-CALIBRATION",
+            "category": "Assessment Calibration",
+            "title": f"Bottleneck Assessment Calibration ({bn_ids})",
+            "priority": "High",
+            "aligned_clos": bn_clos,
+            "observed_result_evidence": (
+                f"Step 4 Class Record flagged {len(bottlenecks)} bottleneck item(s) below {bn_passing_cutoff:.0f}% / 60% passing: "
+                f"{bn_summary}."
+                + (f" Reviewed evidence: {prio_ev_short}." if prio_ev_short else "")
+            ),
+            "concrete_actions": (
+                f"1) Audit Table of Specifications (TOS) cognitive-level distribution and point allocation for {bn_ids}. "
+                f"2) Revise ambiguous prompts and add worked rubric exemplars prior to exam administration. "
+                f"3) Return evaluated scripts promptly via MID-07 Receipt with annotated solution keys."
+            ),
+            "target_metric": f"Raise passing rate on bottleneck item(s) {bn_ids} to >= 80.0% by {revisit_term}",
+            "responsible_person": resp_owner,
+            "timeline": f"Next Offering ({revisit_term}; Pre-Semester TOS Audit & Post-Exam Calibration)",
+            "required_resources": (
+                f"TOS matrix, scoring rubrics, Step 4 item analysis sheet, and instruments ({bn_ids})"
+                + (f"; archived uploads: {prio_ev_short}." if prio_ev_short else ".")
+            ),
+            "verification_method": (
+                f"Recompute item-level Base-50 mean and passing rate for {bn_ids} in Step 4 Class Record "
+                f"and verify sustained improvement during the 1-Year CQI Revisit ({revisit_date})."
+            ),
+        }
+        action_items.append(bn_item)
+
+    if cdio_iga_gaps:
+        top_gaps = cdio_iga_gaps[:5]
+        gap_codes = ", ".join(f"{g['framework']} {g['code']}" for g in top_gaps)
+        gap_detail = "; ".join(
+            f"{g['framework']} {g['code']} ({g['title']}: {g['attainment_rate_pct']}% vs {g['target_pct']}%, gap {g['gap_pct']}%)"
+            for g in top_gaps
+        )
+        gap_clos = sorted({cl for g in top_gaps for cl in (g.get("aligned_clos") or [])})
+        cdio_item = {
+            "item_id": "CQI-CDIO-IGA",
+            "category": "CDIO & IGA Alignment",
+            "title": f"CDIO/IGA Gap Intervention ({gap_codes})",
+            "priority": "Medium",
+            "aligned_clos": gap_clos,
+            "observed_result_evidence": f"CDIO/IGA crosswalk identified attainment gap(s): {gap_detail}.",
+            "concrete_actions": (
+                f"1) Embed explicit learning tasks and rubric criteria targeting {gap_codes}. "
+                f"2) {top_gaps[0].get('recommendation') or 'Strengthen applied engineering synthesis and reflective checks.'} "
+                f"3) Map formative exercises to aligned CLO(s): {', '.join(gap_clos) or 'course outcomes'}."
+            ),
+            "target_metric": f"Close attainment gaps on {gap_codes} to meet >= {top_gaps[0]['target_pct']}% target by {revisit_term}",
+            "responsible_person": resp_owner,
+            "timeline": f"Next Offering ({revisit_term}; Weeks 1–12 Alignment & Week 16 Audit)",
+            "required_resources": "CDIO Syllabus 3.0 & USeP IGA rubric mapping, syllabus Part IX learning plan, and lab/project guides.",
+            "verification_method": (
+                f"Re-evaluate CDIO & IGA attainment metrics via Step 10 CDIO/IGA Assessment Report "
+                f"and confirm gap closure during the 1-Year CQI Revisit ({revisit_date})."
+            ),
+        }
+        action_items.append(cdio_item)
+
+    if missing_labels:
+        miss_list = ", ".join(missing_labels[:6])
+        ev_item = {
+            "item_id": "CQI-EVIDENCE-UPLOAD",
+            "category": "Assessment Evidence Archive",
+            "title": "Upload Pending FA/SA Assessment Evidence",
+            "priority": "Medium",
+            "aligned_clos": targeted_clos,
+            "observed_result_evidence": (
+                f"Evidence completion is {evidence_summary.get('completion_pct', 0.0):.1f}% "
+                f"({evidence_summary.get('uploaded_slots', 0)}/{evidence_summary.get('total_slots', 0)} slots); "
+                f"missing file(s): {miss_list}."
+            ),
+            "concrete_actions": (
+                f"Collect and upload clean PDF/DOCX copies of question sheets, answer keys, and rubrics for {miss_list} "
+                f"in Step 5 (Assessment Uploads) with accurate CLO alignment tags."
+            ),
+            "target_metric": "Reach 100.0% FA/SA assessment evidence upload completion before CQI archiving",
+            "responsible_person": resp_owner,
+            "timeline": f"Within 2 Weeks of Submission / Before {revisit_term} Archive Lock",
+            "required_resources": "Digital FA/SA question papers, solution keys, rubrics, and Step 5 Assessment Uploads portal.",
+            "verification_method": (
+                f"Confirm evidence index completion_pct == 100% and verify linked artifacts are accessible "
+                f"during Program Head QA review and 1-Year CQI Revisit ({revisit_date})."
+            ),
+        }
+        action_items.append(ev_item)
+
+    if not action_items:
+        fallback_item = {
+            "item_id": "CQI-CONTINUOUS-IMPROVEMENT",
+            "category": "Continuous Improvement",
+            "title": f"{c_code} Sustainment & Enrichment Plan",
+            "priority": "Low",
+            "aligned_clos": targeted_clos,
+            "observed_result_evidence": (
+                f"{c_code} baseline data collected ({data['students_assessed']}/{data['students_enrolled']} students assessed; "
+                f"Exit Survey overall: {srv.get('overall_avg_rating') if srv.get('overall_avg_rating') is not None else 'N/A'})."
+            ),
+            "concrete_actions": (
+                f"Sustain rubric-aligned assessment delivery, collect complete Step 4/MID-10 metrics and Course Exit Survey responses, "
+                f"and embed updated industry case studies in {c_code}."
+            ),
+            "target_metric": f"Maintain >= 75.0% CLO attainment and >= 4.00/5.00 Exit Survey rating in {revisit_term}",
+            "responsible_person": resp_owner,
+            "timeline": f"Next Offering ({revisit_term}; Revisit Date: {revisit_date})",
+            "required_resources": "Updated syllabus Part IX/X materials, FA/SA instruments, and Exit Survey link.",
+            "verification_method": f"Verify CLO attainment and Exit Survey scores during the 1-Year CQI Revisit ({revisit_date}).",
+        }
+        action_items.append(fallback_item)
+
     # Auto-mark systematic CQI indicators (Categories I-IV)
     def _anchor_ok(substr: str, fallback: bool = True) -> str:
         matches = [v.get("avg_rating") for k, v in anchors.items() if substr in k and v.get("avg_rating") is not None]
@@ -724,6 +1034,8 @@ def synthesize_cqi_plan(
         "gap_analysis": "\n".join(gap_lines),
         "root_causes": "\n".join(root_lines),
         "action_plan": "\n".join(action_lines),
+        "action_items": action_items,
+        "action_plans_by_clo": action_plans_by_clo,
         "target_kpis": "\n".join(kpi_lines),
         "indicators": indicators,
         "revisit_date": revisit_date,
@@ -770,11 +1082,18 @@ def synthesize_cqi_plan(
                 "Cite specific uploaded_evidence assessment instruments (and context_snippet when relevant) and flag any missing_evidence "
                 "as 'Pending Assessment Evidence Upload' where applicable.\n"
                 f"Data JSON:\n{json.dumps(ai_data_payload, ensure_ascii=False)}\n\n"
-                "Return ONLY valid JSON with string keys: key_strengths, areas_for_improvement, gap_analysis, root_causes, action_plan, target_kpis."
+                "Return ONLY valid JSON with string keys: key_strengths, areas_for_improvement, gap_analysis, root_causes, action_plan, target_kpis, "
+                "AND an array key `action_items` where each element is an object containing ALL 7 exact non-empty string keys: "
+                "observed_result_evidence, concrete_actions, target_metric, responsible_person, timeline, required_resources, verification_method "
+                "(plus optional item_id, title, aligned_clos)."
             )
+            model_name = _get_gemini_model()
             resp = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}",
-                json={"contents": [{"parts": [{"text": prompt}]}]},
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}",
+                json={
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"responseMimeType": "application/json"},
+                },
                 timeout=35,
             )
             if resp.ok:
@@ -785,6 +1104,26 @@ def synthesize_cqi_plan(
                     for k in ("key_strengths", "areas_for_improvement", "gap_analysis", "root_causes", "action_plan", "target_kpis"):
                         if ai_json.get(k):
                             draft[k] = str(ai_json[k]).strip()
+                    ai_items = ai_json.get("action_items")
+                    if isinstance(ai_items, list) and ai_items:
+                        merged_items: List[Dict[str, Any]] = []
+                        ai_by_id = {
+                            str(it.get("item_id") or "").strip().upper(): it
+                            for it in ai_items
+                            if isinstance(it, dict) and str(it.get("item_id") or "").strip()
+                        }
+                        for idx, fb_item in enumerate(draft["action_items"]):
+                            fb_id = str(fb_item.get("item_id") or "").strip().upper()
+                            matched_ai = ai_by_id.get(fb_id)
+                            if matched_ai is None and idx < len(ai_items) and isinstance(ai_items[idx], dict):
+                                matched_ai = ai_items[idx]
+                            merged_items.append(_normalize_cqi_action_item(matched_ai, fb_item))
+                        draft["action_items"] = merged_items
+                        # Sync CLO map from merged items
+                        for it in merged_items:
+                            if len(it.get("aligned_clos") or []) == 1 and str(it.get("item_id") or "").startswith("CQI-CLO"):
+                                ckey = it["aligned_clos"][0]
+                                draft["action_plans_by_clo"][ckey] = {k: it[k] for k in ACTION_PLAN_FIELDS}
                     draft["engine"] = "gemini_ai_assisted"
         except Exception:
             pass
@@ -792,4 +1131,5 @@ def synthesize_cqi_plan(
     return draft
 
 
+generate_cqi_plan = synthesize_cqi_plan
 synthesize_cqi_plan_draft = synthesize_cqi_plan

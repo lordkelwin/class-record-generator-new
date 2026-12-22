@@ -924,33 +924,60 @@ def generate_syllabus_evaluation_pdf(doc: Dict[str, Any], user_info: Optional[Di
         pdf.set_xy(x0 + 2.5, mem_y)
         pdf.cell(sig_left_w - 5.0, 3.6, f"Date: {c_date}", border=0, align="L")
 
-        # Right column: Faculty Conforme
-        fac_sig = sigs_by_role.get("faculty")
-        if not fac_sig:
-            for s in wf.get("signatures", []):
-                if s.get("step") == "submission":
-                    fac_sig = s
-                    break
+        # Right column: Faculty Conforme (immutable author signature snapshot — never viewer/current_user)
+        import syllabus_workflow
+        author_snap = syllabus_workflow.resolve_author_signature_snapshot(doc)
         fac_y = y_curr + 1.4
-        if fac_sig and fac_sig.get("signature_data"):
-            tmp_img = _save_data_url_image(fac_sig["signature_data"])
+        fac_sig_data = str(author_snap.get("signature_data") or "").strip()
+        fac_display_name = _clean_text(
+            (author_snap.get("full_name") or course_meta["faculty_name"] or "FACULTY").upper(),
+            has_ttf,
+        )
+        fac_date_raw = str(author_snap.get("submitted_at_pst") or "").strip()
+        if not fac_date_raw and author_snap.get("submitted_at"):
+            fac_date_raw = time_utils.format_pst(author_snap["submitted_at"], "%b %d, %Y %I:%M %p PST")
+        fac_date_str = _clean_text(fac_date_raw or "_____________", has_ttf)
+
+        rendered_fac_img = False
+        if fac_sig_data and author_snap.get("has_signature_image", True):
+            tmp_img = _save_data_url_image(fac_sig_data)
             if tmp_img:
-                if str(fac_sig["signature_data"]).startswith("data:image"):
+                if fac_sig_data.startswith("data:image"):
                     sig_temp_files.append(tmp_img)
                 try:
                     pdf.image(tmp_img, x=x0 + sig_left_w + 12.0, y=fac_y + 3.5, w=28.0, h=7.5)
+                    rendered_fac_img = True
                 except Exception:
-                    pass
+                    rendered_fac_img = False
+
+        if not rendered_fac_img:
+            fallback_sig_name = _clean_text(
+                (author_snap.get("full_name") or course_meta["faculty_name"] or "Faculty Author").strip(),
+                has_ttf,
+            )
+            pdf.set_xy(x0 + sig_left_w + 2.5, fac_y + 3.6)
+            try:
+                pdf.set_font(fn, "I", 8.5)
+            except Exception:
+                pdf.set_font(fn, "", 8.5)
+            pdf.cell(sig_right_w - 5.0, 4.0, fallback_sig_name, border=0, align="L")
+            if fac_date_raw:
+                pdf.set_xy(x0 + sig_left_w + 2.5, fac_y + 7.4)
+                try:
+                    pdf.set_font(fn, "I", 6.2)
+                except Exception:
+                    pdf.set_font(fn, "", 6.2)
+                pdf.cell(sig_right_w - 5.0, 3.2, f"Submitted: {fac_date_str}", border=0, align="L")
+
         pdf.line(x0 + sig_left_w + 2.5, fac_y + 11.2, x0 + sig_left_w + 70.5, fac_y + 11.2)
         pdf.set_xy(x0 + sig_left_w + 2.5, fac_y + 11.6)
         pdf.set_font(fn, "B", 7.5)
-        pdf.cell(sig_right_w - 5.0, 3.8, course_meta["faculty_name"].upper(), border=0, align="L")
+        pdf.cell(sig_right_w - 5.0, 3.8, fac_display_name, border=0, align="L")
         pdf.set_xy(x0 + sig_left_w + 2.5, fac_y + 15.5)
         pdf.set_font(fn, "", 7.2)
         pdf.cell(sig_right_w - 5.0, 3.8, "Faculty", border=0, align="L")
-        f_date = _format_sig_date(fac_sig)
         pdf.set_xy(x0 + sig_left_w + 2.5, fac_y + 19.4)
-        pdf.cell(sig_right_w - 5.0, 3.8, f"Date: {f_date}", border=0, align="L")
+        pdf.cell(sig_right_w - 5.0, 3.8, f"Date: {fac_date_str}", border=0, align="L")
 
         y_curr = y_curr + sig_box_h1 + 3.0
 

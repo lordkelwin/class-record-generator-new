@@ -16,11 +16,14 @@ the client-supplied blueprint, so it cannot be forged from the browser.
 import copy
 import hashlib
 import json
+import logging
 import re
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import time_utils
+
+logger = logging.getLogger(__name__)
 
 # --------------------------------------------------------------------------
 # Step configuration (order matters)
@@ -426,6 +429,7 @@ def default_workflow() -> Dict[str, Any]:
         "submitted_at": None,
         "submitted_by": None,
         "submitted_by_name": None,
+        "author_signature_snapshot": None,
         "assigned_committee": None,
         "assigned_committee_name": None,
         "submission_notes": None,
@@ -789,6 +793,379 @@ class WorkflowConflictError(WorkflowError):
         self.payload = payload or {}
 
 
+class WorkflowValidationError(WorkflowError):
+    """Raised (422 Unprocessable Entity) when workflow prerequisite gates fail validation."""
+
+    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None):
+        super().__init__(message)
+        self.details = dict(details or {})
+        self.status_code = 422
+
+
+_MISSING_AUTHOR_SIG_WARNING = (
+    "Author e-signature image is not on file yet. "
+    "Please upload a signature in My E-Signature profile settings."
+)
+_ALLOWED_OVERALL_RECOMMENDATIONS = {
+    "Approved",
+    "Approved with Minor Revisions",
+    "Revise and Resubmit",
+}
+
+
+def resolve_author_signature_snapshot(
+    doc: Dict[str, Any],
+    allow_profile_fallback: bool = True,
+) -> Dict[str, Any]:
+    """
+    Resolve the SYLLABUS AUTHOR'S immutable signature snapshot (NEVER current_user).
+
+    Strict priority order:
+      1. Persisted wf["author_signature_snapshot"] (if dict with non-empty signature_data)
+      2. wf["author_submissions"] matching wf["submitted_by"] or doc["owner"] (if has signature_data)
+      3. auth._load_users() profile matching submitted_by, owner, or blueprint.metadata.faculty_name
+         (when allow_profile_fallback=True)
+      4. Graceful fallback dict with empty signature_data, has_signature_image=False,
+         source="fallback", and missing_signature_warning (logs logger.warning).
+    """
+    course_doc = doc if isinstance(doc, dict) else {}
+    wf = course_doc.get("workflow") if isinstance(course_doc.get("workflow"), dict) else {}
+    bp = course_doc.get("blueprint") if isinstance(course_doc.get("blueprint"), dict) else {}
+    meta = bp.get("metadata") if isinstance(bp.get("metadata"), dict) else {}
+
+    def _fmt_pst(ts_val: Any) -> str:
+        raw_ts = str(ts_val or "").strip()
+        if not raw_ts:
+            return ""
+        return time_utils.format_pst(raw_ts)
+
+    def _normalize_co_authors(raw_list: Any) -> List[Dict[str, Any]]:
+        if not isinstance(raw_list, list):
+            return []
+        return [copy.deepcopy(x) for x in raw_list if isinstance(x, dict)]
+
+    # Base metadata defaults from workflow/doc/blueprint
+    submitted_by = str(wf.get("submitted_by") or "").strip()
+    owner = str(course_doc.get("owner") or "").strip()
+    meta_faculty_name = str(
+        meta.get("faculty_name")
+        or course_doc.get("faculty_name")
+        or course_doc.get("owner_name")
+        or ""
+    ).strip()
+    meta_faculty_rank = str(meta.get("faculty_rank") or "").strip()
+    base_submitted_at = str(wf.get("submitted_at") or "").strip()
+    base_submitted_at_pst = _fmt_pst(base_submitted_at)
+    base_full_name = str(
+        wf.get("submitted_by_name")
+        or meta_faculty_name
+        or submitted_by
+        or owner
+        or "Faculty Author"
+    ).strip()
+    base_username = submitted_by or owner
+    base_co_authors: List[Dict[str, Any]] = []
+
+    persisted_raw = wf.get("author_signature_snapshot")
+    if not (isinstance(persisted_raw, dict) and persisted_raw):
+        persisted_raw = course_doc.get("author_signature_snapshot")
+    persisted = persisted_raw if isinstance(persisted_raw, dict) else {}
+    if persisted.get("co_authors"):
+        base_co_authors = _normalize_co_authors(persisted.get("co_authors"))
+
+    def _build_result(
+        *,
+        username: str,
+        full_name: str,
+        position_title: str,
+        submitted_at: str,
+        submitted_at_pst: str,
+        signature_data: str,
+        source: str,
+        co_authors: Optional[List[Dict[str, Any]]] = None,
+        missing_warning: str = "",
+    ) -> Dict[str, Any]:
+        sig_clean = str(signature_data or "").strip()
+        has_img = bool(sig_clean)
+        sub_at = str(submitted_at or "").strip()
+        sub_pst = str(submitted_at_pst or "").strip() or _fmt_pst(sub_at)
+        return {
+            "username": str(username or "").strip(),
+            "full_name": str(full_name or meta_faculty_name or username or "Faculty Author").strip(),
+            "position_title": str(position_title or meta_faculty_rank or "Faculty").strip(),
+            "submitted_at": sub_at,
+            "submitted_at_pst": sub_pst,
+            "signature_data": sig_clean,
+            "has_signature_image": has_img,
+            "source": str(source or "fallback"),
+            "missing_signature_warning": "" if has_img else (missing_warning or _MISSING_AUTHOR_SIG_WARNING),
+            "co_authors": copy.deepcopy(co_authors if co_authors is not None else base_co_authors),
+        }
+
+    # Priority 1: Persisted author_signature_snapshot with non-empty signature_data
+    persisted_sig = str(persisted.get("signature_data") or "").strip()
+    if persisted and persisted_sig:
+        return _build_result(
+            username=persisted.get("username") or base_username,
+            full_name=persisted.get("full_name") or base_full_name,
+            position_title=persisted.get("position_title") or meta_faculty_rank or "Faculty",
+            submitted_at=persisted.get("submitted_at") or base_submitted_at,
+            submitted_at_pst=persisted.get("submitted_at_pst") or "",
+            signature_data=persisted_sig,
+            source=persisted.get("source") or "submission_snapshot",
+            co_authors=_normalize_co_authors(persisted.get("co_authors")) or base_co_authors,
+        )
+
+    # Load users lazily only if needed for alias lookup or profile fallback
+    def _load_users_safe() -> Tuple[Dict[str, Any], Dict[str, str]]:
+        try:
+            import auth
+            users_map = auth._load_users() or {}
+            aliases = getattr(auth, "LEGACY_USERNAME_ALIASES", {}) or {}
+            return users_map, aliases
+        except Exception:
+            return {}, {}
+
+    # Priority 2: wf["author_submissions"] matching submitted_by or owner
+    author_subs = wf.get("author_submissions") if isinstance(wf.get("author_submissions"), dict) else {}
+    if author_subs:
+        candidate_keys: List[str] = []
+        for raw_key in (submitted_by, owner):
+            if raw_key and raw_key not in candidate_keys:
+                candidate_keys.append(raw_key)
+        # Also resolve legacy aliases if auth module is available
+        _, aliases = _load_users_safe()
+        expanded_keys: List[str] = []
+        for k in candidate_keys:
+            if k and k not in expanded_keys:
+                expanded_keys.append(k)
+            canon = aliases.get(k)
+            if canon and canon not in expanded_keys:
+                expanded_keys.append(canon)
+        sub_lower_map = {str(k or "").strip().lower(): (k, v) for k, v in author_subs.items() if isinstance(v, dict)}
+        for k in expanded_keys:
+            match = sub_lower_map.get(k.lower())
+            if not match:
+                continue
+            orig_k, entry = match
+            sub_sig = str(entry.get("signature_data") or "").strip()
+            if sub_sig:
+                return _build_result(
+                    username=orig_k or base_username,
+                    full_name=entry.get("name") or entry.get("full_name") or base_full_name,
+                    position_title=entry.get("position_title") or persisted.get("position_title") or meta_faculty_rank or "Faculty",
+                    submitted_at=entry.get("submitted_at") or persisted.get("submitted_at") or base_submitted_at,
+                    submitted_at_pst=entry.get("submitted_at_pst") or "",
+                    signature_data=sub_sig,
+                    source="author_submission",
+                    co_authors=base_co_authors,
+                )
+
+    # Priority 3: auth._load_users() profile fallback (matching submitted_by, owner, or faculty_name)
+    matched_profile_uname = ""
+    matched_profile: Optional[Dict[str, Any]] = None
+    if allow_profile_fallback:
+        users_map, aliases = _load_users_safe()
+        if users_map:
+            users_lower = {str(u or "").strip().lower(): (u, ud) for u, ud in users_map.items() if isinstance(ud, dict)}
+            for raw_key in (submitted_by, owner):
+                if not raw_key:
+                    continue
+                for probe in (raw_key, aliases.get(raw_key, "")):
+                    if not probe:
+                        continue
+                    hit = users_lower.get(str(probe).strip().lower())
+                    if hit:
+                        matched_profile_uname, matched_profile = hit
+                        break
+                if matched_profile is not None:
+                    break
+            if matched_profile is None and meta_faculty_name:
+                target_name = re.sub(r"\s+", " ", meta_faculty_name.strip().lower())
+                for u, ud in users_map.items():
+                    if not isinstance(ud, dict):
+                        continue
+                    cand_name = re.sub(r"\s+", " ", str(ud.get("full_name") or "").strip().lower())
+                    if cand_name and cand_name == target_name:
+                        matched_profile_uname, matched_profile = u, ud
+                        break
+
+        if matched_profile is not None:
+            prof_sig = str(matched_profile.get("signature_data") or "").strip()
+            prof_name = str(matched_profile.get("full_name") or base_full_name).strip()
+            prof_title = str(
+                matched_profile.get("position_title")
+                or persisted.get("position_title")
+                or meta_faculty_rank
+                or matched_profile.get("role")
+                or "Faculty"
+            ).strip()
+            if prof_sig:
+                return _build_result(
+                    username=matched_profile_uname or base_username,
+                    full_name=prof_name,
+                    position_title=prof_title,
+                    submitted_at=persisted.get("submitted_at") or base_submitted_at,
+                    submitted_at_pst=persisted.get("submitted_at_pst") or "",
+                    signature_data=prof_sig,
+                    source="profile_fallback",
+                    co_authors=base_co_authors,
+                )
+            base_username = matched_profile_uname or base_username
+            base_full_name = prof_name or base_full_name
+            meta_faculty_rank = prof_title or meta_faculty_rank
+
+    # Priority 4: Graceful fallback with warning log
+    course_ref = str(course_doc.get("id") or course_doc.get("course_id") or meta.get("course_code") or "unknown")
+    logger.warning(
+        "Author e-signature image missing for course=%s author=%s (submitted_by=%s, owner=%s); using fallback.",
+        course_ref,
+        base_full_name,
+        submitted_by,
+        owner,
+    )
+    return _build_result(
+        username=persisted.get("username") or base_username,
+        full_name=persisted.get("full_name") or base_full_name,
+        position_title=persisted.get("position_title") or meta_faculty_rank or "Faculty",
+        submitted_at=persisted.get("submitted_at") or base_submitted_at,
+        submitted_at_pst=persisted.get("submitted_at_pst") or base_submitted_at_pst,
+        signature_data="",
+        source="fallback",
+        co_authors=base_co_authors,
+        missing_warning=_MISSING_AUTHOR_SIG_WARNING,
+    )
+
+
+def validate_evaluation_form_completion(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Validate completeness of FM-USeP-MID-02 Syllabus Review Form before committee signatures.
+    """
+    import syllabus_evaluation_form
+
+    course_doc = doc if isinstance(doc, dict) else {}
+    wf = course_doc.get("workflow") if isinstance(course_doc.get("workflow"), dict) else {}
+    cl = wf.get("checklist") if isinstance(wf.get("checklist"), dict) else {}
+
+    core_items = list(syllabus_evaluation_form.CORE_EVALUATION_STATEMENTS or [])
+    fw_items = list(syllabus_evaluation_form.FRAMEWORK_INTEGRATION_AREAS or [])
+    annex_items = [
+        item
+        for sec in (syllabus_evaluation_form.ANNEX_A_SECTIONS or [])
+        for item in (sec.get("items") or [])
+    ]
+    total_required_items = len(core_items) + len(fw_items) + len(annex_items)
+
+    is_saved = bool(str(cl.get("updated_at") or "").strip())
+
+    # Merge flat and legacy split response/comment maps safely
+    responses_map: Dict[str, str] = {}
+    for src in (cl.get("core_responses"), cl.get("int_responses"), cl.get("annex_responses"), cl.get("responses")):
+        if isinstance(src, dict):
+            for k, v in src.items():
+                if v is not None and str(v).strip() != "":
+                    responses_map[str(k)] = str(v).strip()
+
+    comments_map: Dict[str, str] = {}
+    for src in (cl.get("core_gaps"), cl.get("int_gaps"), cl.get("annex_remarks"), cl.get("comments")):
+        if isinstance(src, dict):
+            for k, v in src.items():
+                if v is not None and str(v).strip() != "":
+                    comments_map[str(k)] = str(v).strip()
+
+    def _norm_core_fw_val(raw_val: str) -> str:
+        up = str(raw_val or "").strip().upper()
+        if not up:
+            return ""
+        if up.startswith("FULL"):
+            return "FULLY"
+        if up.startswith("PART"):
+            return "PARTIALLY"
+        if up.startswith("NOT"):
+            return "NOT"
+        return ""
+
+    def _norm_annex_val(raw_val: str) -> str:
+        up = str(raw_val or "").strip().upper()
+        if not up:
+            return ""
+        if up in ("YES", "Y", "TRUE"):
+            return "YES"
+        if up in ("NO", "N", "FALSE"):
+            return "NO"
+        return ""
+
+    missing_items: List[str] = []
+    missing_remarks: List[str] = []
+    answered_count = 0
+
+    for item in core_items + fw_items:
+        item_id = str(item.get("id") or "")
+        norm = _norm_core_fw_val(responses_map.get(item_id, ""))
+        if norm not in ("FULLY", "PARTIALLY", "NOT"):
+            missing_items.append(item_id)
+            continue
+        answered_count += 1
+        if norm in ("PARTIALLY", "NOT"):
+            if not str(comments_map.get(item_id) or "").strip():
+                missing_remarks.append(item_id)
+
+    for item in annex_items:
+        item_id = str(item.get("id") or "")
+        norm = _norm_annex_val(responses_map.get(item_id, ""))
+        if norm not in ("YES", "NO"):
+            missing_items.append(item_id)
+            continue
+        answered_count += 1
+        if norm == "NO":
+            if not str(comments_map.get(item_id) or "").strip():
+                missing_remarks.append(item_id)
+
+    missing_fields: List[str] = []
+    if not is_saved:
+        missing_fields.append("checklist_saved")
+
+    overall_rec = str(cl.get("overall_recommendation") or "").strip()
+    if overall_rec not in _ALLOWED_OVERALL_RECOMMENDATIONS:
+        missing_fields.append("overall_recommendation")
+
+    rec_text = str(cl.get("recommendations") or cl.get("general_remarks") or "").strip()
+    if not rec_text:
+        missing_fields.append("recommendations")
+
+    is_complete = is_saved and not missing_items and not missing_remarks and not missing_fields
+
+    if is_complete:
+        summary = (
+            f"All {total_required_items} evaluation items, required remarks, "
+            f"recommendations, and overall decision are complete."
+        )
+    else:
+        parts: List[str] = []
+        if not is_saved:
+            parts.append("form has not been saved yet")
+        if missing_items:
+            parts.append(f"{len(missing_items)} unanswered item(s)")
+        if missing_remarks:
+            parts.append(f"{len(missing_remarks)} item(s) rated Partially/Not Fulfilling/No missing observed gap or remark")
+        if "overall_recommendation" in missing_fields:
+            parts.append("missing valid overall recommendation")
+        if "recommendations" in missing_fields:
+            parts.append("missing recommendations/general remarks")
+        summary = "Please complete: " + "; ".join(parts) + f" ({answered_count}/{total_required_items} items answered)."
+
+    return {
+        "is_complete": is_complete,
+        "is_saved": is_saved,
+        "missing_items": missing_items,
+        "missing_remarks": missing_remarks,
+        "missing_fields": missing_fields,
+        "answered_count": answered_count,
+        "total_required_items": total_required_items,
+        "summary": summary,
+    }
+
+
 def _log(wf, by, action, remarks="", step=None):
     wf["history"].append({"at": _now(), "by": by, "action": action, "step": step, "remarks": remarks, "cycle": wf.get("cycle", 1)})
 
@@ -876,6 +1253,45 @@ def submit(doc: Dict[str, Any], user: Dict[str, Any],
         wf["step_entered_at"] = now_ts
         wf["submitted_by"] = user.get("username") or ""
         wf["submitted_by_name"] = user.get("full_name") or user.get("username") or ""
+
+        # Capture immutable author signature snapshot at final submission
+        sub_uname = user.get("username") or ""
+        sub_sig_data = str(user.get("signature_data") or "").strip()
+        if not sub_sig_data:
+            sub_entry = (wf.get("author_submissions") or {}).get(sub_uname) or {}
+            sub_sig_data = str(sub_entry.get("signature_data") or "").strip()
+        sub_pos_title = str(
+            user.get("position_title")
+            or (bp.get("metadata") or {}).get("faculty_rank")
+            or user.get("role")
+            or "Faculty"
+        ).strip()
+        co_authors_snap: List[Dict[str, Any]] = []
+        author_subs_map = wf.get("author_submissions") or {}
+        for a in authors:
+            a_uname = str(a.get("username") or "").strip()
+            a_sub = author_subs_map.get(a_uname) or {}
+            co_authors_snap.append({
+                "username": a_uname,
+                "full_name": str(a.get("name") or a.get("full_name") or a_sub.get("name") or a_uname).strip(),
+                "submitted_at": str(a_sub.get("submitted_at") or now_ts).strip(),
+                "has_signature_image": bool(str(a_sub.get("signature_data") or "").strip()),
+            })
+        author_snap = {
+            "username": sub_uname,
+            "full_name": wf["submitted_by_name"],
+            "position_title": sub_pos_title,
+            "submitted_at": now_ts,
+            "submitted_at_pst": time_utils.format_pst(now_ts),
+            "signature_data": sub_sig_data,
+            "has_signature_image": bool(sub_sig_data),
+            "source": "submission_snapshot",
+            "missing_signature_warning": "" if sub_sig_data else _MISSING_AUTHOR_SIG_WARNING,
+            "co_authors": co_authors_snap,
+        }
+        wf["author_signature_snapshot"] = author_snap
+        doc["author_signature_snapshot"] = copy.deepcopy(author_snap)
+
         wf.setdefault("change_bypass_log", [])
         wf["signatures"] = []
         wf["approved_at"] = None
@@ -934,10 +1350,28 @@ def save_checklist(doc: Dict[str, Any], user: Dict[str, Any], data: Dict[str, An
     cl = wf["checklist"]
     cl["responses"] = {str(k): str(v) for k, v in (data.get("responses") or {}).items()}
     cl["comments"] = {str(k): str(v) for k, v in (data.get("comments") or {}).items()}
-    cl["overall_recommendation"] = str(data.get("overall_recommendation") or "")
-    cl["general_remarks"] = str(data.get("general_remarks") or "")
+    rec_val = data.get("recommendations") if data.get("recommendations") is not None else data.get("general_remarks")
+    gen_val = data.get("general_remarks") if data.get("general_remarks") is not None else rec_val
+    cl["recommendations"] = str(rec_val or "")
+    cl["general_remarks"] = str(gen_val or "")
+    cl["faculty_action_taken"] = str(
+        data.get("faculty_action_taken")
+        if data.get("faculty_action_taken") is not None
+        else (cl.get("faculty_action_taken") or "")
+    )
+    cl["overall_recommendation"] = str(data.get("overall_recommendation") or "").strip()
+    cl["revision_type"] = str(data.get("revision_type") or cl.get("revision_type") or "New").strip()
+    cl["other_comments"] = str(
+        data.get("other_comments")
+        if data.get("other_comments") is not None
+        else (cl.get("other_comments") or "")
+    )
     cl["updated_by"] = user["username"]
     cl["updated_at"] = _now()
+    eval_users = list(cl.get("evaluated_by_users") or [])
+    if user.get("username") and user["username"] not in eval_users:
+        eval_users.append(user["username"])
+    cl["evaluated_by_users"] = eval_users
     return wf
 
 
@@ -1819,6 +2253,23 @@ def sign(
                 f"Minimum required: {stats['min_required']} students)."
             )
 
+    # Strict Committee Evaluation Form (FM-USeP-MID-02) & Inspection Gate
+    if step["key"] in ("committee_members", "committee_chair") and decision == "approve":
+        val = validate_evaluation_form_completion(doc)
+        if not val["is_complete"]:
+            raise WorkflowValidationError(
+                f"Cannot affix committee signature: Syllabus Review Form (FM-USeP-MID-02) is incomplete. {val['summary']}",
+                details=val,
+            )
+        if not inspection_confirmed:
+            missing_with_insp = list(val.get("missing_fields") or [])
+            if "inspection_confirmed" not in missing_with_insp:
+                missing_with_insp.append("inspection_confirmed")
+            raise WorkflowValidationError(
+                "Cannot affix committee signature: please inspect the syllabus and confirm completion of the Syllabus Review Form (FM-USeP-MID-02) before signing.",
+                details={**val, "missing_fields": missing_with_insp},
+            )
+
     if step.get("requires_checklist"):
         cl = wf.get("checklist")
         if not cl:
@@ -1981,10 +2432,14 @@ def public_view(doc: Dict[str, Any]) -> Dict[str, Any]:
         status_lbl = f"Draft (Awaiting Co-Authors: {len(submitted_authors)}/{len(authors)} Submitted)"
 
     change_info = detect_review_changes(doc)
+    author_sig_snap = resolve_author_signature_snapshot(doc)
+    eval_validation = validate_evaluation_form_completion(doc)
 
     return {
         "authors": authors,
         "author_submissions": author_submissions,
+        "author_signature_snapshot": author_sig_snap,
+        "evaluation_validation": eval_validation,
         "is_awaiting_coauthors": wf.get("is_awaiting_coauthors", False),
         "pending_authors": pending_authors,
         "submitted_authors": submitted_authors,
@@ -2070,6 +2525,8 @@ def build_inspection_payload(doc: Dict[str, Any]) -> Dict[str, Any]:
         "terms": copy.deepcopy(bp.get("terms") or []),
         "tos": copy.deepcopy(bp.get("tos") if bp.get("tos") is not None else course_doc.get("tos")),
         "student_ack_stats": wf_pub.get("student_ack_stats") or get_student_acknowledgment_stats(course_doc),
+        "author_signature_snapshot": wf_pub.get("author_signature_snapshot") or resolve_author_signature_snapshot(course_doc),
+        "evaluation_validation": wf_pub.get("evaluation_validation") or validate_evaluation_form_completion(course_doc),
         "workflow": wf_pub,
         "change_info": change_info,
     }

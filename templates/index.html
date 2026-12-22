@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='usep-design-tokens.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='iga_cdio_dashboards.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css') }}" />
+  <script src="/static/auth_session_cleanup.js"></script>
   <style>
     :root {
       --bg: var(--usep-bg, #f1f5f9);
@@ -3447,7 +3448,7 @@
         <a href="{{ url_for('auth.manage_users') }}">Manage Users</a>
       {% endif %}
       <a href="{{ url_for('auth.change_password') }}">Change Password</a>
-      <form method="post" action="{{ url_for('auth.logout') }}" onsubmit="try { if (typeof invalidateCourseCache === 'function') invalidateCourseCache(); if (window.UsepTheme && window.UsepTheme.clearStoragePreservingTheme) { window.UsepTheme.clearStoragePreservingTheme(); } else { var th = localStorage.getItem('usep_theme'); sessionStorage.clear(); localStorage.clear(); if (th) localStorage.setItem('usep_theme', th); } } catch(e){}" style="margin:0;"><button type="submit">Sign Out</button></form>
+      <form method="post" action="{{ url_for('auth.logout') }}" onsubmit="event.preventDefault(); if (typeof invalidateCourseCache === 'function') invalidateCourseCache(); if (window.UsepAuthSession) { window.UsepAuthSession.performLogout('/logout', { redirectTo: '/login?signed_out=1' }); } else { window.location.replace('/logout'); }" style="margin:0;"><button type="submit" onclick="event.preventDefault(); if (typeof invalidateCourseCache === 'function') invalidateCourseCache(); if (window.UsepAuthSession) { window.UsepAuthSession.performLogout('/logout', { redirectTo: '/login?signed_out=1' }); } else { window.location.replace('/logout'); }">Sign Out</button></form>
     </div>
     {% endif %}
   </div>
@@ -3918,6 +3919,8 @@
         🧩 CDIO Dashboard
       </button>
     </div>
+
+    <div id="semestralReportRibbon" class="semestral-report-ribbon" aria-label="Semestral Report per Program"></div>
 
     <div id="dashPanelClass">
     <div class="card" style="padding:14px 20px; margin-bottom:16px;">
@@ -6982,274 +6985,318 @@
 
 
 
-<!-- Modal: FM-USeP-MID-02 Official Syllabus Review Tool (Strict Committee Lock) -->
+<!-- Modal: FM-USeP-MID-02 Official Two-Part Syllabus Inspection & Evaluation Tool (Strict Committee Lock) -->
 <div class="modal-overlay" id="evaluationToolModal" style="display:none;" onclick="if(event.target===this) closeEvaluationToolModal();">
-  <div class="modal-box" style="max-width:1080px; width:96%; max-height:92vh; display:flex; flex-direction:column;">
-    <div class="modal-header" style="background:#1e3a8a; color:#fff; padding:12px 20px; border-radius:8px 8px 0 0;">
+  <div class="modal-box eval-modal-box">
+    <div class="modal-header eval-modal-header">
       <div>
-        <h3 style="margin:0; font-size:1.15rem; color:#fff;">📋 FM-USeP-MID-02: Syllabus Evaluation Form</h3>
+        <h3 style="margin:0; font-size:1.1rem; color:#fff;">📋 Two-Part Syllabus Inspection &amp; Evaluation Form (FM-USeP-MID-02)</h3>
+        <div class="eval-modal-subtitle">Inspect the live Course Syllabus alongside the official FM-USeP-MID-02 review checklist before affixing a committee signature.</div>
       </div>
-      <div style="display:flex; align-items:center; gap:10px;">
-        <button class="btn btn-sm btn-outline-light" style="color:#fff; border-color:rgba(255,255,255,0.4);" onclick="exportEvaluationPdf()">Download Form PDF</button>
-        <button class="modal-close-btn" style="color:#fff;" onclick="closeEvaluationToolModal()">&times;</button>
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm btn-outline-light" style="color:#fff; border-color:rgba(255,255,255,0.4);" onclick="exportSyllabusPdf()">Open Syllabus PDF</button>
+        <button type="button" class="btn btn-sm btn-outline-light" style="color:#fff; border-color:rgba(255,255,255,0.4);" onclick="exportEvaluationPdf()">Download Form PDF</button>
+        <button type="button" class="modal-close-btn" style="color:#fff;" onclick="closeEvaluationToolModal()" aria-label="Close evaluation modal">&times;</button>
       </div>
     </div>
 
-    <!-- Scrollable Body -->
-    <div style="padding:18px 22px; overflow-y:auto; flex:1;" id="evalModalBody">
-      <!-- Read-Only / Committee Notice Banner -->
-      <div id="evalLockNotice" style="margin-bottom:15px; padding:10px 14px; border-radius:6px; font-size:0.82rem; display:flex; align-items:center; justify-content:space-between; gap:10px;">
-        <!-- Populated via JS -->
-      </div>
+    <!-- Mobile Pane Switcher (< 1024px) -->
+    <div class="eval-mobile-tabs" role="tablist" aria-label="Syllabus Inspection and Evaluation Form Views">
+      <button type="button" class="eval-mobile-tab active" data-eval-pane="syllabus" role="tab" aria-selected="true" onclick="switchEvalMobilePane('syllabus')">
+        📄 Course Syllabus
+      </button>
+      <button type="button" class="eval-mobile-tab" data-eval-pane="form" role="tab" aria-selected="false" onclick="switchEvalMobilePane('form')">
+        📋 Evaluation Form (FM-USeP-MID-02)
+      </button>
+    </div>
 
-      <!-- Institutional Header & Document Control Info (Controlled Document Rev 01) -->
-      <div style="border:1px solid #0f172a; margin-bottom:14px; background:#fff;">
-        <div style="display:grid; grid-template-columns:100px 1fr 240px; border-bottom:1px solid #0f172a;">
-          <div style="padding:8px; text-align:center; border-right:1px solid #0f172a; display:flex; align-items:center; justify-content:center;">
-            <img src="/static/logo_1_Image39.jpg" alt="USeP Logo" style="height:55px; width:55px; object-fit:contain;" onerror="this.style.display='none'" />
+    <!-- Two-Part Split Workspace -->
+    <div class="eval-split-workspace" id="evalSplitWorkspace" data-active-pane="syllabus">
+      <!-- LEFT PANE: Live Course Syllabus Reader -->
+      <section id="evalSyllabusReaderPane" class="eval-split-pane eval-syllabus-pane" aria-label="Course Syllabus Reader">
+        <div class="eval-pane-header">
+          <div>
+            <strong>📄 Live Course Syllabus</strong>
+            <span class="eval-pane-header-sub">Read-only inspection snapshot</span>
           </div>
-          <div style="padding:8px 12px; text-align:center; border-right:1px solid #0f172a; display:flex; flex-direction:column; justify-content:center;">
-            <div style="font-size:0.75rem;">Republic of the Philippines</div>
-            <div style="font-size:0.92rem; font-weight:800; color:#0f172a;">University of Southeastern Philippines</div>
-            <div style="font-size:0.72rem; color:#475569;">Iñigo St., Bo. Obrero, Davao City 8000 • Telephone: (082) 227-8192</div>
-            <div style="font-size:0.72rem; color:#475569;">Website: www.usep.edu.ph • E-mail: president@usep.edu.ph</div>
-          </div>
-          <div style="font-size:0.72rem; line-height:1.35;">
-            <div style="display:flex; border-bottom:1px solid #0f172a;"><div style="width:105px; padding:3px 6px; font-weight:700; border-right:1px solid #0f172a;">Form No.</div><div style="padding:3px 6px; font-weight:700;">FM-USeP-MID-02</div></div>
-            <div style="display:flex; border-bottom:1px solid #0f172a;"><div style="width:105px; padding:3px 6px; font-weight:700; border-right:1px solid #0f172a;">Issue Status</div><div style="padding:3px 6px;">02</div></div>
-            <div style="display:flex; border-bottom:1px solid #0f172a;"><div style="width:105px; padding:3px 6px; font-weight:700; border-right:1px solid #0f172a;">Revision No.</div><div style="padding:3px 6px;">01</div></div>
-            <div style="display:flex; border-bottom:1px solid #0f172a;"><div style="width:105px; padding:3px 6px; font-weight:700; border-right:1px solid #0f172a;">Date Effective</div><div style="padding:3px 6px;">24 September 2026</div></div>
-            <div style="display:flex;"><div style="width:105px; padding:3px 6px; font-weight:700; border-right:1px solid #0f172a;">Approved by</div><div style="padding:3px 6px;">President</div></div>
-          </div>
+          <button type="button" class="btn btn-outline-secondary btn-sm eval-mobile-jump-btn" onclick="switchEvalMobilePane('form')">Go to Evaluation Form &rarr;</button>
         </div>
-        <div style="padding:6px; text-align:center; font-weight:800; font-size:1rem; letter-spacing:0.04em; background:#f8fafc; color:#0f172a;">
-          SYLLABUS EVALUATION FORM
+        <div id="evalSyllabusReaderContent" class="eval-syllabus-reader-content">
+          <div class="eval-reader-loading">Loading syllabus inspection snapshot...</div>
         </div>
-      </div>
+      </section>
 
-      <!-- Course Details Table (FM-USeP-MID-02 Controlled Format) -->
-      <table class="table-compact" style="width:100%; border:1px solid #0f172a; border-collapse:collapse; font-size:0.78rem; margin-bottom:14px;">
-        <tbody>
-          <tr style="border-bottom:1px solid #0f172a;">
-            <td colspan="4" style="padding:6px 10px; background:#fff;">
-              <strong>Choose One:</strong>
-              <label style="margin-left:14px; margin-right:16px; cursor:pointer; font-weight:600;">
-                <input type="radio" name="evalRevisionType" value="New" id="evalRevNew" class="eval-input" checked /> New
+      <!-- RIGHT PANE: Interactive FM-USeP-MID-02 Evaluation Form -->
+      <section id="evalReviewFormPane" class="eval-split-pane eval-form-pane" aria-label="FM-USeP-MID-02 Evaluation Form">
+        <!-- Read-Only / Committee Notice Banner -->
+        <div id="evalLockNotice" class="eval-lock-notice">
+          <!-- Populated via JS -->
+        </div>
+
+        <!-- Live Completion Meter (sticky inside right pane) -->
+        <div id="evalCompletionMeter" class="eval-completion-meter" aria-live="polite">
+          <!-- Populated dynamically via updateEvalGateState() -->
+        </div>
+
+        <div id="evalModalBody" class="eval-form-scroll-inner">
+          <!-- Institutional Header & Document Control Info (Controlled Document Rev 01) -->
+          <div class="eval-paper-doc eval-doc-header-box">
+            <div class="eval-doc-header-grid">
+              <div class="eval-doc-logo-cell">
+                <img src="/static/logo_1_Image39.jpg" alt="USeP Logo" style="height:55px; width:55px; object-fit:contain;" onerror="this.style.display='none'" />
+              </div>
+              <div class="eval-doc-title-cell">
+                <div style="font-size:0.75rem;">Republic of the Philippines</div>
+                <div class="eval-doc-univ-name">University of Southeastern Philippines</div>
+                <div class="eval-doc-meta-sub">Iñigo St., Bo. Obrero, Davao City 8000 • Telephone: (082) 227-8192</div>
+                <div class="eval-doc-meta-sub">Website: www.usep.edu.ph • E-mail: president@usep.edu.ph</div>
+              </div>
+              <div class="eval-doc-ctrl-cell">
+                <div class="eval-doc-ctrl-row"><div>Form No.</div><div style="font-weight:700;">FM-USeP-MID-02</div></div>
+                <div class="eval-doc-ctrl-row"><div>Issue Status</div><div>02</div></div>
+                <div class="eval-doc-ctrl-row"><div>Revision No.</div><div>01</div></div>
+                <div class="eval-doc-ctrl-row"><div>Date Effective</div><div>24 September 2026</div></div>
+                <div class="eval-doc-ctrl-row"><div>Approved by</div><div>President</div></div>
+              </div>
+            </div>
+            <div class="eval-doc-banner-title">SYLLABUS EVALUATION FORM</div>
+          </div>
+
+          <!-- Course Details Table (FM-USeP-MID-02 Controlled Format) -->
+          <table class="table-compact eval-controlled-table" style="width:100%; border-collapse:collapse; font-size:0.78rem; margin-bottom:14px;">
+            <tbody>
+              <tr>
+                <td colspan="4" style="padding:6px 10px;">
+                  <strong>Choose One:</strong>
+                  <label style="margin-left:14px; margin-right:16px; cursor:pointer; font-weight:600;">
+                    <input type="radio" name="evalRevisionType" value="New" id="evalRevNew" class="eval-input" checked /> New
+                  </label>
+                  <label style="cursor:pointer; font-weight:600;">
+                    <input type="radio" name="evalRevisionType" value="Major Revision" id="evalRevMajor" class="eval-input" /> Major Revision
+                  </label>
+                </td>
+              </tr>
+              <tr>
+                <td class="eval-cell-label" style="width:150px;">Faculty Name</td>
+                <td colspan="3" style="padding:5px 8px;" id="evalFacultyName">—</td>
+              </tr>
+              <tr>
+                <td class="eval-cell-label">Program</td>
+                <td style="padding:5px 8px;" id="evalProgramName">—</td>
+                <td class="eval-cell-label" style="width:150px;">Academic Unit</td>
+                <td style="padding:5px 8px;" id="evalAcademicUnit">College of Engineering</td>
+              </tr>
+              <tr>
+                <td class="eval-cell-label">Course Title</td>
+                <td colspan="3" style="padding:5px 8px;" id="evalCourseTitle">—</td>
+              </tr>
+              <tr>
+                <td class="eval-cell-label" style="vertical-align:top;">Course Description</td>
+                <td colspan="3" style="padding:5px 8px;" id="evalCourseDesc">—</td>
+              </tr>
+              <tr>
+                <td class="eval-cell-label">Semester</td>
+                <td style="padding:5px 8px;" id="evalSemester">—</td>
+                <td class="eval-cell-label">Academic Year</td>
+                <td style="padding:5px 8px;" id="evalAcademicYear">—</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <!-- Instructions Text -->
+          <div class="eval-instructions-box">
+            <strong>Instructions:</strong> Use this form to evaluate course syllabi. For each statement below, select whether the course <strong>FULLY</strong> meets the requirement, <strong>PARTIALLY</strong> complies with, or <strong>NOT FULFILLING</strong> the requirements. For every indicator rated <strong>PARTIALLY</strong>, <strong>NOT FULFILLING</strong>, or <strong>NO</strong>, you must record the observed gap / remark.
+          </div>
+
+          <!-- Core Evaluation Statements Table (Table 2 in FM-USeP-MID-02) -->
+          <div style="margin-bottom:18px;">
+            <table class="table-compact eval-controlled-table eval-items-table" style="width:100%; border-collapse:collapse; font-size:0.76rem;">
+              <thead>
+                <tr class="eval-thead-row">
+                  <th style="width:36px; text-align:center; padding:6px 4px;">#</th>
+                  <th style="padding:6px 8px; text-align:left;">EVALUATION STATEMENT</th>
+                  <th style="width:62px; text-align:center; padding:6px 4px;">FULLY</th>
+                  <th style="width:74px; text-align:center; padding:6px 4px;">PARTIALLY</th>
+                  <th style="width:82px; text-align:center; padding:6px 4px;">NOT FULFILLING</th>
+                  <th style="width:190px; text-align:left; padding:6px 8px;">OBSERVED GAP</th>
+                </tr>
+              </thead>
+              <tbody id="evalCoreStatementsBody">
+                <!-- Populated dynamically -->
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Attached Checklist of Frameworks Integrated into Course Syllabus (Table 3 in FM-USeP-MID-02) -->
+          <div style="margin-bottom:18px;">
+            <div class="eval-section-heading">Attached Checklist of Frameworks Integrated into Course Syllabus</div>
+            <table class="table-compact eval-controlled-table eval-items-table" style="width:100%; border-collapse:collapse; font-size:0.76rem;">
+              <thead>
+                <tr class="eval-thead-row">
+                  <th style="width:36px; text-align:center; padding:6px 4px;">#</th>
+                  <th style="padding:6px 8px; text-align:left;">INTEGRATION AREA</th>
+                  <th style="width:62px; text-align:center; padding:6px 4px;">FULLY</th>
+                  <th style="width:74px; text-align:center; padding:6px 4px;">PARTIALLY</th>
+                  <th style="width:82px; text-align:center; padding:6px 4px;">NOT FULFILLING</th>
+                  <th style="width:190px; text-align:left; padding:6px 8px;">OBSERVED GAP</th>
+                </tr>
+              </thead>
+              <tbody id="evalFrameworksBody">
+                <!-- Populated dynamically -->
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Recommendations for Course Syllabus Improvement (Table 4 in FM-USeP-MID-02) -->
+          <div style="margin-bottom:18px;">
+            <div class="eval-section-heading">Recommendations for Course Syllabus Improvement <span class="eval-req-star">*</span></div>
+            <div class="eval-textarea-box" id="evalRecommendationsWrap">
+              <textarea id="evalCommitteeRecommendations" class="eval-input" rows="3" style="width:100%; font-size:0.78rem; border:none; outline:none; resize:vertical; font-family:inherit; background:transparent;" placeholder="State specific observations, strengths, gaps, and required changes (required before committee sign-off)..."></textarea>
+            </div>
+          </div>
+
+          <!-- Signatories: REVIEWED BY / CONFORME (Table 5 in FM-USeP-MID-02) -->
+          <table class="table-compact eval-controlled-table" style="width:100%; border-collapse:collapse; font-size:0.78rem; margin-bottom:18px;">
+            <thead>
+              <tr class="eval-sig-head-row">
+                <th style="width:50%; padding:6px 10px; text-align:left; font-weight:800;">REVIEWED BY :</th>
+                <th style="width:50%; padding:6px 10px; text-align:left; font-weight:800;">CONFORME:</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td style="padding:10px 12px; vertical-align:top;">
+                  <div id="evalCommitteeMembersSummary" class="eval-sig-name" style="min-height:48px;">Loading committee...</div>
+                  <div class="eval-sig-role">(Course Committee)</div>
+                </td>
+                <td style="padding:10px 12px; vertical-align:top;">
+                  <div id="evalAuthorSignatureBlock" class="eval-author-sig-block">
+                    <div class="eval-author-sig-empty">Loading syllabus author signature...</div>
+                  </div>
+                  <div id="evalFacultyConformeName" class="eval-sig-name" style="display:none;">—</div>
+                  <div class="eval-sig-role">Faculty (Syllabus Author — Immutable Snapshot)</div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          <!-- Faculty Writer Action Taken Table (Table 6 in FM-USeP-MID-02) -->
+          <div style="margin-bottom:18px;">
+            <table class="table-compact eval-controlled-table" style="width:100%; border-collapse:collapse; font-size:0.77rem;">
+              <thead>
+                <tr class="eval-sig-head-row">
+                  <th colspan="2" style="padding:6px; text-align:center; font-weight:800; letter-spacing:0.03em;">
+                    – TO BE FILLED UP BY THE FACULTY SYLLABUS WRITER -
+                  </th>
+                </tr>
+                <tr class="eval-thead-row">
+                  <th style="width:50%; padding:6px 8px; text-align:left;">OBSERVED GAP</th>
+                  <th style="width:50%; padding:6px 8px; text-align:left;">ACTION TAKEN</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td style="padding:8px; vertical-align:top;">
+                    <div id="evalObservedGapsSummary" style="font-size:0.75rem; min-height:60px;">No observed gaps recorded yet.</div>
+                  </td>
+                  <td style="padding:8px; vertical-align:top;">
+                    <textarea id="evalFacultyActionTaken" class="eval-input" rows="3" style="width:100%; font-size:0.78rem; border:1px solid #cbd5e1; border-radius:4px; padding:6px; font-family:inherit;" placeholder="Actions taken by faculty in addressing observed gaps..."></textarea>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Signatories: ENDORSED BY / APPROVED BY (Table 7 in FM-USeP-MID-02) -->
+          <table class="table-compact eval-controlled-table" style="width:100%; border-collapse:collapse; font-size:0.78rem; margin-bottom:18px;">
+            <thead>
+              <tr class="eval-sig-head-row">
+                <th style="width:50%; padding:6px 10px; text-align:left; font-weight:800;">ENDORSED BY:</th>
+                <th style="width:50%; padding:6px 10px; text-align:left; font-weight:800;">APPROVED BY:</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td style="padding:10px 12px; vertical-align:top;">
+                  <div id="evalProgramHeadName" class="eval-sig-name" style="min-height:36px;">Charito O. Claro</div>
+                  <div class="eval-sig-role">Program Head</div>
+                </td>
+                <td style="padding:10px 12px; vertical-align:top;">
+                  <div id="evalDeanName" class="eval-sig-name" style="min-height:36px;">Joie D. Cataytay</div>
+                  <div class="eval-sig-role">Dean</div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          <!-- Annex A (Table 8 in FM-USeP-MID-02) -->
+          <div style="margin-bottom:18px;">
+            <div class="eval-section-heading" style="font-size:1rem;">Annex A</div>
+            <div style="font-weight:700; font-size:0.8rem; margin-bottom:4px; line-height:1.4;">
+              Checklist on Conceive, Design, Implement, Operate (CDIO) Framework, Fourth Industrial Revolution (FIRe) Framework, Cultural Sensitivity and Conflict Sensitivity Framework, Sustainable Development Goals (SDG) Framework, and Gender and Development (GAD) Framework
+            </div>
+            <div style="font-size:0.74rem; opacity:0.82; margin-bottom:8px; font-style:italic;">
+              Direction: Tick the appropriate box to indicate the presence or absence of the following indicators in the course syllabus reviewed.
+            </div>
+            <table class="table-compact eval-controlled-table eval-items-table" style="width:100%; border-collapse:collapse; font-size:0.76rem;">
+              <thead>
+                <tr class="eval-thead-row">
+                  <th style="padding:6px 8px; text-align:left;">COMPONENTS</th>
+                  <th style="width:52px; text-align:center; padding:6px 4px;">YES</th>
+                  <th style="width:52px; text-align:center; padding:6px 4px;">NO</th>
+                  <th style="width:200px; text-align:left; padding:6px 8px;">REMARKS</th>
+                </tr>
+              </thead>
+              <tbody id="evalAnnexSectionsContainer">
+                <!-- Populated dynamically as valid table rows -->
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Other Comments (Page 5 in FM-USeP-MID-02) -->
+          <div style="margin-bottom:18px;">
+            <div class="eval-section-heading">Other Comments:</div>
+            <div class="eval-textarea-box">
+              <textarea id="evalOtherComments" class="eval-input" rows="3" style="width:100%; font-size:0.78rem; border:none; outline:none; resize:vertical; font-family:inherit; background:transparent;" placeholder="Enter any additional observations, notes, or instructions..."></textarea>
+            </div>
+          </div>
+
+          <!-- OVERALL RECOMMENDATION -->
+          <div class="eval-overall-action-box" id="evalOverallActionWrap">
+            <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+              <strong style="font-size:0.82rem;">Overall Committee Action <span class="eval-req-star">*</span>:</strong>
+              <label style="display:flex; align-items:center; gap:5px; font-size:0.8rem; cursor:pointer;">
+                <input type="radio" name="evalOverallAction" value="Approved" class="eval-input" /> Approved
               </label>
-              <label style="cursor:pointer; font-weight:600;">
-                <input type="radio" name="evalRevisionType" value="Major Revision" id="evalRevMajor" class="eval-input" /> Major Revision
+              <label style="display:flex; align-items:center; gap:5px; font-size:0.8rem; cursor:pointer;">
+                <input type="radio" name="evalOverallAction" value="Approved with Minor Revisions" class="eval-input" /> Approved with Minor Revisions
               </label>
-            </td>
-          </tr>
-          <tr style="border-bottom:1px solid #0f172a;">
-            <td style="width:150px; font-weight:700; padding:5px 8px; border-right:1px solid #0f172a; background:#f8fafc;">Faculty Name</td>
-            <td colspan="3" style="padding:5px 8px;" id="evalFacultyName">—</td>
-          </tr>
-          <tr style="border-bottom:1px solid #0f172a;">
-            <td style="font-weight:700; padding:5px 8px; border-right:1px solid #0f172a; background:#f8fafc;">Program</td>
-            <td style="padding:5px 8px; border-right:1px solid #0f172a;" id="evalProgramName">—</td>
-            <td style="width:150px; font-weight:700; padding:5px 8px; border-right:1px solid #0f172a; background:#f8fafc;">Academic Unit</td>
-            <td style="padding:5px 8px;" id="evalAcademicUnit">College of Engineering</td>
-          </tr>
-          <tr style="border-bottom:1px solid #0f172a;">
-            <td style="font-weight:700; padding:5px 8px; border-right:1px solid #0f172a; background:#f8fafc;">Course Title</td>
-            <td colspan="3" style="padding:5px 8px;" id="evalCourseTitle">—</td>
-          </tr>
-          <tr style="border-bottom:1px solid #0f172a;">
-            <td style="font-weight:700; padding:5px 8px; border-right:1px solid #0f172a; background:#f8fafc; vertical-align:top;">Course Description</td>
-            <td colspan="3" style="padding:5px 8px;" id="evalCourseDesc">—</td>
-          </tr>
-          <tr>
-            <td style="font-weight:700; padding:5px 8px; border-right:1px solid #0f172a; background:#f8fafc;">Semester</td>
-            <td style="padding:5px 8px; border-right:1px solid #0f172a;" id="evalSemester">—</td>
-            <td style="font-weight:700; padding:5px 8px; border-right:1px solid #0f172a; background:#f8fafc;">Academic Year</td>
-            <td style="padding:5px 8px;" id="evalAcademicYear">—</td>
-          </tr>
-        </tbody>
-      </table>
+              <label style="display:flex; align-items:center; gap:5px; font-size:0.8rem; cursor:pointer;">
+                <input type="radio" name="evalOverallAction" value="Revise and Resubmit" class="eval-input" /> Revise and Resubmit
+              </label>
+            </div>
+          </div>
 
-      <!-- Instructions Text -->
-      <div style="font-size:0.77rem; color:#1e293b; background:#f8fafc; border-left:3.5px solid #1e3a8a; padding:8px 12px; margin-bottom:14px; line-height:1.45;">
-        <strong>Instructions:</strong> Use this form to evaluate course syllabi. For each statement below, place a check (✓) under the appropriate column if the course <strong>FULLY</strong> meets the requirement, <strong>PARTIALLY</strong> complying with, or <strong>NOT FULFILLING</strong> the requirements. For indicators that are not fully met, write down the observed gap and recommended action.
-      </div>
-
-      <!-- Core Evaluation Statements Table (Table 2 in FM-USeP-MID-02) -->
-      <div style="margin-bottom:18px;">
-        <table class="table-compact" style="width:100%; border:1px solid #0f172a; border-collapse:collapse; font-size:0.77rem;">
-          <thead>
-            <tr style="background:#0f172a; color:#fff;">
-              <th style="padding:6px 8px; text-align:left;">EVALUATION STATEMENT</th>
-              <th style="width:75px; text-align:center; padding:6px 4px; border-left:1px solid #334155;">FULLY</th>
-              <th style="width:85px; text-align:center; padding:6px 4px; border-left:1px solid #334155;">PARTIALLY</th>
-              <th style="width:110px; text-align:center; padding:6px 4px; border-left:1px solid #334155;">NOT FULFILLING</th>
-              <th style="width:230px; text-align:left; padding:6px 8px; border-left:1px solid #334155;">OBSERVED GAP</th>
-            </tr>
-          </thead>
-          <tbody id="evalCoreStatementsBody">
-            <!-- Populated dynamically -->
-          </tbody>
-        </table>
-      </div>
-
-      <!-- Attached Checklist of Frameworks Integrated into Course Syllabus (Table 3 in FM-USeP-MID-02) -->
-      <div style="margin-bottom:18px;">
-        <div style="font-weight:800; font-size:0.86rem; color:#0f172a; margin-bottom:6px;">
-          Attached Checklist of Frameworks Integrated into Course Syllabus
+          <!-- Mandatory Committee Inspection Confirmation Gate -->
+          <div id="evalConfirmGateBox" class="eval-confirm-gate-box" style="display:none;">
+            <label class="eval-confirm-label" for="evalInspectionConfirmCheckbox">
+              <input type="checkbox" id="evalInspectionConfirmCheckbox" />
+              <span>I have inspected the syllabus and completed the evaluation form (FM-USeP-MID-02).</span>
+            </label>
+            <div id="evalGateBlockerHint" class="eval-gate-blocker-hint"></div>
+          </div>
         </div>
-        <table class="table-compact" style="width:100%; border:1px solid #0f172a; border-collapse:collapse; font-size:0.77rem;">
-          <thead>
-            <tr style="background:#0f172a; color:#fff;">
-              <th style="padding:6px 8px; text-align:left;">INTEGRATION AREA</th>
-              <th style="width:75px; text-align:center; padding:6px 4px; border-left:1px solid #334155;">FULLY</th>
-              <th style="width:85px; text-align:center; padding:6px 4px; border-left:1px solid #334155;">PARTIALLY</th>
-              <th style="width:110px; text-align:center; padding:6px 4px; border-left:1px solid #334155;">NOT FULFILLING</th>
-              <th style="width:230px; text-align:left; padding:6px 8px; border-left:1px solid #334155;">OBSERVED GAP</th>
-            </tr>
-          </thead>
-          <tbody id="evalFrameworksBody">
-            <!-- Populated dynamically -->
-          </tbody>
-        </table>
-      </div>
-
-      <!-- Recommendations for Course Syllabus Improvement (Table 4 in FM-USeP-MID-02) -->
-      <div style="margin-bottom:18px;">
-        <div style="font-weight:800; font-size:0.86rem; color:#0f172a; margin-bottom:6px;">
-          Recommendations for Course Syllabus Improvement
-        </div>
-        <div style="border:1px solid #0f172a; padding:8px; background:#fff;">
-          <textarea id="evalCommitteeRecommendations" class="eval-input" rows="3" style="width:100%; font-size:0.78rem; border:none; outline:none; resize:vertical; font-family:inherit;" placeholder="State specific observations, gaps, and required changes..."></textarea>
-        </div>
-      </div>
-
-      <!-- Signatories: REVIEWED BY / CONFORME (Table 5 in FM-USeP-MID-02) -->
-      <table class="table-compact" style="width:100%; border:1px solid #0f172a; border-collapse:collapse; font-size:0.78rem; margin-bottom:18px;">
-        <thead>
-          <tr style="background:#f8fafc; border-bottom:1px solid #0f172a;">
-            <th style="width:50%; padding:6px 10px; border-right:1px solid #0f172a; text-align:left; font-weight:800;">REVIEWED BY :</th>
-            <th style="width:50%; padding:6px 10px; text-align:left; font-weight:800;">CONFORME:</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td style="padding:10px 12px; border-right:1px solid #0f172a; vertical-align:top;">
-              <div id="evalCommitteeMembersSummary" style="color:#0f172a; font-weight:700; min-height:48px;">Loading committee...</div>
-              <div style="font-size:0.73rem; color:#475569; margin-top:4px;">(Course Committee)</div>
-            </td>
-            <td style="padding:10px 12px; vertical-align:top;">
-              <div id="evalFacultyConformeName" style="color:#0f172a; font-weight:700; min-height:48px;">—</div>
-              <div style="font-size:0.73rem; color:#475569; margin-top:4px;">Faculty</div>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-
-      <!-- Faculty Writer Action Taken Table (Table 6 in FM-USeP-MID-02) -->
-      <div style="margin-bottom:18px;">
-        <table class="table-compact" style="width:100%; border:1px solid #0f172a; border-collapse:collapse; font-size:0.77rem;">
-          <thead>
-            <tr style="background:#f1f5f9; border-bottom:1px solid #0f172a;">
-              <th colspan="2" style="padding:6px; text-align:center; font-weight:800; letter-spacing:0.03em;">
-                – TO BE FILLED UP BY THE FACULTY SYLLABUS WRITER -
-              </th>
-            </tr>
-            <tr style="background:#0f172a; color:#fff;">
-              <th style="width:50%; padding:6px 8px; border-right:1px solid #334155; text-align:left;">OBSERVED GAP</th>
-              <th style="width:50%; padding:6px 8px; text-align:left;">ACTION TAKEN</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td style="padding:8px; border-right:1px solid #0f172a; vertical-align:top;">
-                <div id="evalObservedGapsSummary" style="font-size:0.75rem; color:#475569; min-height:60px;">No observed gaps recorded yet.</div>
-              </td>
-              <td style="padding:8px; vertical-align:top;">
-                <textarea id="evalFacultyActionTaken" class="eval-input" rows="3" style="width:100%; font-size:0.78rem; border:1px solid #cbd5e1; border-radius:4px; padding:6px; font-family:inherit;" placeholder="Actions taken by faculty in addressing observed gaps..."></textarea>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <!-- Signatories: ENDORSED BY / APPROVED BY (Table 7 in FM-USeP-MID-02) -->
-      <table class="table-compact" style="width:100%; border:1px solid #0f172a; border-collapse:collapse; font-size:0.78rem; margin-bottom:18px;">
-        <thead>
-          <tr style="background:#f8fafc; border-bottom:1px solid #0f172a;">
-            <th style="width:50%; padding:6px 10px; border-right:1px solid #0f172a; text-align:left; font-weight:800;">ENDORSED BY:</th>
-            <th style="width:50%; padding:6px 10px; text-align:left; font-weight:800;">APPROVED BY:</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td style="padding:10px 12px; border-right:1px solid #0f172a; vertical-align:top;">
-              <div id="evalProgramHeadName" style="color:#0f172a; font-weight:700; min-height:36px;">Charito O. Claro</div>
-              <div style="font-size:0.73rem; color:#475569;">Program Head</div>
-            </td>
-            <td style="padding:10px 12px; vertical-align:top;">
-              <div id="evalDeanName" style="color:#0f172a; font-weight:700; min-height:36px;">Joie D. Cataytay</div>
-              <div style="font-size:0.73rem; color:#475569;">Dean</div>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-
-      <!-- Annex A (Table 8 in FM-USeP-MID-02) -->
-      <div style="margin-bottom:18px;">
-        <div style="font-weight:800; font-size:1rem; color:#0f172a; margin-bottom:3px;">Annex A</div>
-        <div style="font-weight:700; font-size:0.8rem; color:#1e293b; margin-bottom:4px; line-height:1.4;">
-          Checklist on Conceive, Design, Implement, Operate (CDIO) Framework, Fourth Industrial Revolution (FIRe) Framework, Cultural Sensitivity and Conflict Sensitivity Framework, Sustainable Development Goals (SDG) Framework, and Gender and Development (GAD) Framework
-        </div>
-        <div style="font-size:0.74rem; color:#475569; margin-bottom:8px; font-style:italic;">
-          Direction: Tick the appropriate box to indicate the presence or absence of the following indicators in the course syllabus reviewed.
-        </div>
-        <table class="table-compact" style="width:100%; border:1px solid #0f172a; border-collapse:collapse; font-size:0.76rem;">
-          <thead>
-            <tr style="background:#0f172a; color:#fff;">
-              <th style="padding:6px 8px; text-align:left;">COMPONENTS</th>
-              <th style="width:55px; text-align:center; padding:6px 4px; border-left:1px solid #334155;">YES</th>
-              <th style="width:55px; text-align:center; padding:6px 4px; border-left:1px solid #334155;">NO</th>
-              <th style="width:230px; text-align:left; padding:6px 8px; border-left:1px solid #334155;">REMARKS</th>
-            </tr>
-          </thead>
-          <tbody id="evalAnnexSectionsContainer">
-            <!-- Populated dynamically -->
-          </tbody>
-        </table>
-      </div>
-
-      <!-- Other Comments (Page 5 in FM-USeP-MID-02) -->
-      <div style="margin-bottom:18px;">
-        <div style="font-weight:800; font-size:0.86rem; color:#0f172a; margin-bottom:6px;">Other Comments:</div>
-        <div style="border:1px solid #0f172a; padding:8px; background:#fff;">
-          <textarea id="evalOtherComments" class="eval-input" rows="3" style="width:100%; font-size:0.78rem; border:none; outline:none; resize:vertical; font-family:inherit;" placeholder="Enter any additional observations, notes, or instructions..."></textarea>
-        </div>
-      </div>
-
-      <!-- OVERALL RECOMMENDATION -->
-      <div style="background:#f8fafc; padding:12px 16px; border-radius:6px; border:1px solid #e2e8f0; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
-        <div style="display:flex; align-items:center; gap:12px;">
-          <strong style="font-size:0.82rem;">Overall Committee Action:</strong>
-          <label style="display:flex; align-items:center; gap:5px; font-size:0.8rem; cursor:pointer;">
-            <input type="radio" name="evalOverallAction" value="Approved" class="eval-input" /> Approved
-          </label>
-          <label style="display:flex; align-items:center; gap:5px; font-size:0.8rem; cursor:pointer;">
-            <input type="radio" name="evalOverallAction" value="Approved with Minor Revisions" class="eval-input" /> Approved with Minor Revisions
-          </label>
-          <label style="display:flex; align-items:center; gap:5px; font-size:0.8rem; cursor:pointer;">
-            <input type="radio" name="evalOverallAction" value="Revise and Resubmit" class="eval-input" /> Revise and Resubmit
-          </label>
-        </div>
-      </div>
+      </section>
     </div>
 
     <!-- Footer Actions -->
-    <div class="modal-footer" style="padding:12px 20px; background:#f8fafc; border-top:1px solid #e2e8f0; display:flex; justify-content:space-between; align-items:center;">
-      <div style="font-size:0.75rem; color:#64748b;" id="evalLastSavedStatus"></div>
-      <div style="display:flex; gap:8px;">
-        <button class="btn btn-secondary btn-sm" onclick="closeEvaluationToolModal()">Close</button>
-        <button id="btnReturnEvaluation" class="btn btn-outline-danger btn-sm" onclick="saveEvaluationAndReturn()" style="font-weight:700;">↩️ Return for Revision</button>
-        <button id="btnSaveEvaluation" class="btn btn-success btn-sm" onclick="saveEvaluationChecklist(false)">💾 Save Evaluation Checklist</button>
-        <button id="btnSignAndForwardCommittee" class="btn btn-primary btn-sm" onclick="saveEvaluationChecklist(true)">✍️ Sign &amp; Recommend Approval</button>
+    <div class="modal-footer eval-modal-footer">
+      <div style="font-size:0.75rem;" id="evalLastSavedStatus"></div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="closeEvaluationToolModal()">Close</button>
+        <button type="button" id="btnReturnEvaluation" class="btn btn-outline-danger btn-sm" onclick="saveEvaluationAndReturn()" style="font-weight:700;">↩️ Return for Revision</button>
+        <button type="button" id="btnSaveEvaluation" class="btn btn-success btn-sm" onclick="saveEvaluationChecklist(false)">💾 Save Evaluation Checklist</button>
+        <button type="button" id="btnSignAndForwardCommittee" class="btn btn-primary btn-sm" onclick="saveEvaluationChecklist(true)" disabled>✍️ Affix Signature &amp; Submit Evaluation</button>
       </div>
     </div>
   </div>
@@ -8073,6 +8120,7 @@
     gradebookCache = null;
     _dashCurrentTopicId = null;
     evalFormData = null;
+    if (typeof evalInspectionConfirmed !== "undefined") evalInspectionConfirmed = false;
     lastSavedPayloadHash = "";
     lastWorkflowSyncHash = "";
     if (typeof currentGanttData !== "undefined") currentGanttData = null;
@@ -17996,6 +18044,8 @@
   let currentClassRecordWorkflow = null;
   let currentUser = null;
   let evalFormData = null;
+  let evalInspectionConfirmed = false;
+  let evalGateBound = false;
 
   async function fetchCurrentUser() {
     try {
@@ -18412,12 +18462,17 @@
           btnContainer.appendChild(btnSign);
         } else {
           let signBtnText = "✍️ Sign & Approve";
-          if (wf.status === "for_committee_review") signBtnText = "✍️ Sign & Approve Checklist (Member)";
-          else if (wf.status === "for_committee_chair") signBtnText = "✍️ Endorse Committee Review (Chair)";
+          if (wf.status === "for_committee_review") signBtnText = "📋 Inspect & Evaluate Syllabus (Member)";
+          else if (wf.status === "for_committee_chair") signBtnText = "📋 Inspect & Endorse Review (Chair)";
           else if (wf.status === "for_program_head") signBtnText = "✍️ Sign & Endorse (Program Head)";
           else if (wf.status === "for_qa_countersign") signBtnText = "✍️ Countersign Syllabus (QA Head)";
           btnSign.innerHTML = signBtnText;
-          btnSign.onclick = () => openSignatureModal("approve");
+          if (wf.status === "for_committee_review" || wf.status === "for_committee_chair") {
+            btnSign.title = "Complete the Two-Part Syllabus Inspection & Evaluation Form (FM-USeP-MID-02) before signing.";
+            btnSign.onclick = () => openEvaluationToolModal();
+          } else {
+            btnSign.onclick = () => openSignatureModal("approve");
+          }
           btnContainer.appendChild(btnSign);
         }
 
@@ -20466,6 +20521,11 @@
         window.SyllabusReviewGuard.openSyllabusInspectionModal(courseId);
         return;
       }
+      const effectiveStatus = (currentWorkflow && currentWorkflow.status) || itemStatus || "";
+      if (decision === "approve" && (effectiveStatus === "for_committee_review" || effectiveStatus === "for_committee_chair")) {
+        await openEvaluationToolModal();
+        return;
+      }
       openSignatureModal(decision);
     } catch(err) {
       console.error("Error opening signature modal:", err);
@@ -22455,13 +22515,336 @@
     renderPart8GradingPlan();
     queueAutoSave();
   }
-  // FM-USeP-MID-02 SYLLABUS EVALUATION TOOL (Strict Committee Lock)
+  // FM-USeP-MID-02 TWO-PART SYLLABUS INSPECTION & EVALUATION TOOL (Strict Committee Lock)
   // ==========================================================================
+  function switchEvalMobilePane(pane) {
+    const ws = document.getElementById("evalSplitWorkspace");
+    const target = pane === "form" ? "form" : "syllabus";
+    if (ws) ws.setAttribute("data-active-pane", target);
+    document.querySelectorAll(".eval-mobile-tab").forEach(btn => {
+      const isActive = btn.getAttribute("data-eval-pane") === target;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-selected", isActive ? "true" : "false");
+    });
+  }
+
+  function buildFallbackSyllabusReaderHtml(payload) {
+    const src = (payload && typeof payload === "object") ? payload : {};
+    const bp = src.blueprint || (src.metadata ? src : (blueprint || {}));
+    const meta = src.metadata || bp.metadata || {};
+    const desc = src.course_description || bp.course_description || meta.course_description || "—";
+    const clos = src.course_outcomes || src.clos || bp.course_outcomes || [];
+    const plan = src.learning_plan || bp.learning_plan || [];
+    const grading = src.grading_plan || src.grading_system || bp.grading_plan || bp.grading_system || [];
+    const policies = src.policies || bp.policies || meta.course_policies || "";
+    const esc = (v) => escapeHtml(v == null ? "" : String(v));
+
+    const cloRows = Array.isArray(clos) && clos.length
+      ? clos.map((c, idx) => `<li><strong>${esc(c.co_id || c.id || ("CLO " + (idx + 1)))}:</strong> ${esc(c.description || c.text || c.statement || "")}</li>`).join("")
+      : `<li class="eval-reader-empty">No course learning outcomes recorded yet.</li>`;
+
+    const planRows = Array.isArray(plan) && plan.length
+      ? plan.slice(0, 24).map((w, idx) => `<tr>
+          <td>${esc(w.week || w.weeks || ("Wk " + (idx + 1)))}</td>
+          <td>${esc(w.topic || w.topics || w.intended_learning_outcomes || w.ilo || "—")}</td>
+          <td>${esc(w.assessment || w.assessment_task || w.tla || "—")}</td>
+        </tr>`).join("")
+      : `<tr><td colspan="3" class="eval-reader-empty">No learning plan entries recorded yet.</td></tr>`;
+
+    const gradeRows = Array.isArray(grading) && grading.length
+      ? grading.map(g => `<tr><td>${esc(g.component || g.name || g.category || "—")}</td><td style="text-align:right; font-weight:700;">${esc(g.weight != null ? g.weight + "%" : (g.percentage || "—"))}</td></tr>`).join("")
+      : `<tr><td colspan="2" class="eval-reader-empty">No grading weights listed.</td></tr>`;
+
+    const polHtml = Array.isArray(policies)
+      ? `<ul>${policies.map(p => `<li>${esc(typeof p === "string" ? p : (p.text || p.title || JSON.stringify(p)))}</li>`).join("")}</ul>`
+      : `<p style="white-space:pre-line; margin:0;">${esc(policies || "Refer to the official University Student Handbook and Syllabus PDF.")}</p>`;
+
+    return `
+      <div class="eval-reader-doc">
+        <div class="eval-reader-hero">
+          <div class="eval-reader-code">${esc(meta.course_code || "COURSE")}</div>
+          <h4 class="eval-reader-title">${esc(meta.course_title || "Course Syllabus")}</h4>
+          <div class="eval-reader-meta">
+            <span><strong>Faculty:</strong> ${esc(meta.faculty_name || "—")}</span>
+            <span><strong>Program:</strong> ${esc(meta.program_name || meta.program_code || "—")}</span>
+            <span><strong>Units:</strong> ${esc(meta.units || meta.credit_units || "—")}</span>
+            <span><strong>Term:</strong> ${esc(meta.semester_ay || [meta.semester, meta.academic_year].filter(Boolean).join(", ") || "—")}</span>
+          </div>
+        </div>
+        <div class="eval-reader-section">
+          <h5>Course Description</h5>
+          <p style="margin:0;">${esc(desc)}</p>
+        </div>
+        <div class="eval-reader-section">
+          <h5>Course Learning Outcomes (CLOs)</h5>
+          <ul class="eval-reader-list">${cloRows}</ul>
+        </div>
+        <div class="eval-reader-section">
+          <h5>Learning Plan Preview</h5>
+          <table class="eval-reader-table">
+            <thead><tr><th style="width:68px;">Week</th><th>Topic / ILO</th><th style="width:140px;">TLA / Assessment</th></tr></thead>
+            <tbody>${planRows}</tbody>
+          </table>
+        </div>
+        <div class="eval-reader-section">
+          <h5>Grading System</h5>
+          <table class="eval-reader-table">
+            <thead><tr><th>Component</th><th style="width:90px; text-align:right;">Weight</th></tr></thead>
+            <tbody>${gradeRows}</tbody>
+          </table>
+        </div>
+        <div class="eval-reader-section">
+          <h5>Course Policies</h5>
+          ${polHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  function buildFallbackAuthorSignatureHtml(snap) {
+    const meta = (blueprint && blueprint.metadata) || {};
+    const s = (snap && typeof snap === "object") ? snap : {};
+    const name = String(s.full_name || meta.faculty_name || "Syllabus Author").trim();
+    const title = String(s.position_title || "").trim();
+    const dateStr = String(s.submitted_at_pst || "").trim();
+    const hasImg = Boolean(s.has_signature_image && s.signature_data);
+    const sigVisual = hasImg
+      ? `<div class="eval-author-sig-img-wrap"><img src="${escapeHtml(s.signature_data)}" alt="Syllabus author signature" class="eval-author-sig-img" /></div>`
+      : `<div class="eval-author-sig-italic">${escapeHtml(name)}</div>`;
+    const warnHtml = s.missing_signature_warning
+      ? `<div class="eval-author-sig-warn">⚠ ${escapeHtml(s.missing_signature_warning)}</div>`
+      : "";
+    return `
+      <div class="eval-author-sig-card">
+        ${sigVisual}
+        <div class="eval-author-sig-name">${escapeHtml(name.toUpperCase())}</div>
+        ${title ? `<div class="eval-author-sig-meta">${escapeHtml(title)}</div>` : ""}
+        ${dateStr ? `<div class="eval-author-sig-meta">Submitted: ${escapeHtml(dateStr)}</div>` : ""}
+        ${warnHtml}
+      </div>
+    `;
+  }
+
+  function bindEvalGateListeners() {
+    if (evalGateBound) return;
+    const pane = document.getElementById("evalReviewFormPane");
+    if (!pane) return;
+    const handler = (ev) => {
+      const target = ev.target;
+      if (!target) return;
+      if (target.matches("input, textarea, select")) {
+        updateEvalGateState();
+      }
+    };
+    pane.addEventListener("change", handler);
+    pane.addEventListener("input", handler);
+    evalGateBound = true;
+  }
+
+  function computeEvalCompletionState() {
+    const data = evalFormData || {};
+    const missingItems = [];
+    const missingRemarks = [];
+    let answeredCount = 0;
+    let totalCount = 0;
+
+    // Clear previous row/input highlights first
+    document.querySelectorAll("#evalReviewFormPane .eval-row-missing").forEach(el => el.classList.remove("eval-row-missing"));
+    document.querySelectorAll("#evalReviewFormPane .eval-input-missing").forEach(el => el.classList.remove("eval-input-missing"));
+
+    // Core statements (25)
+    (data.core_statements || []).forEach(item => {
+      totalCount += 1;
+      const checked = document.querySelector(`input[name="eval_core_${item.id}"]:checked`);
+      const row = document.getElementById(`eval_row_core_${item.id}`);
+      const gapEl = document.getElementById(`eval_gap_${item.id}`);
+      if (!checked) {
+        missingItems.push(item.id);
+        if (row) row.classList.add("eval-row-missing");
+      } else {
+        answeredCount += 1;
+        const val = String(checked.value || "").toUpperCase();
+        if ((val === "PARTIALLY" || val === "NOT") && !(gapEl && gapEl.value.trim())) {
+          missingRemarks.push(item.id);
+          if (gapEl) gapEl.classList.add("eval-input-missing");
+          if (row) row.classList.add("eval-row-missing");
+        }
+      }
+    });
+
+    // Framework integrations (5)
+    (data.framework_integrations || []).forEach(item => {
+      totalCount += 1;
+      const checked = document.querySelector(`input[name="eval_int_${item.id}"]:checked`);
+      const row = document.getElementById(`eval_row_int_${item.id}`);
+      const gapEl = document.getElementById(`eval_gap_${item.id}`);
+      if (!checked) {
+        missingItems.push(item.id);
+        if (row) row.classList.add("eval-row-missing");
+      } else {
+        answeredCount += 1;
+        const val = String(checked.value || "").toUpperCase();
+        if ((val === "PARTIALLY" || val === "NOT") && !(gapEl && gapEl.value.trim())) {
+          missingRemarks.push(item.id);
+          if (gapEl) gapEl.classList.add("eval-input-missing");
+          if (row) row.classList.add("eval-row-missing");
+        }
+      }
+    });
+
+    // Annex A (26)
+    (data.annex_a_sections || []).forEach(sec => {
+      (sec.items || []).forEach(item => {
+        totalCount += 1;
+        const checked = document.querySelector(`input[name="eval_annex_${item.id}"]:checked`);
+        const row = document.getElementById(`eval_row_annex_${item.id}`);
+        const remEl = document.getElementById(`eval_rem_${item.id}`);
+        if (!checked) {
+          missingItems.push(item.id);
+          if (row) row.classList.add("eval-row-missing");
+        } else {
+          answeredCount += 1;
+          const val = String(checked.value || "").toUpperCase();
+          if (val === "NO" && !(remEl && remEl.value.trim())) {
+            missingRemarks.push(item.id);
+            if (remEl) remEl.classList.add("eval-input-missing");
+            if (row) row.classList.add("eval-row-missing");
+          }
+        }
+      });
+    });
+
+    const overallRadio = document.querySelector("input[name='evalOverallAction']:checked");
+    const hasOverallAction = Boolean(overallRadio && overallRadio.value);
+    const overallWrap = document.getElementById("evalOverallActionWrap");
+    if (overallWrap) overallWrap.classList.toggle("eval-input-missing", !hasOverallAction && !data.is_locked_for_user);
+
+    const recEl = document.getElementById("evalCommitteeRecommendations");
+    const hasRecommendations = Boolean(recEl && recEl.value.trim());
+    const recWrap = document.getElementById("evalRecommendationsWrap");
+    if (recWrap) recWrap.classList.toggle("eval-input-missing", !hasRecommendations && !data.is_locked_for_user);
+
+    const missingFields = [];
+    if (!hasOverallAction) missingFields.push("Overall Committee Action");
+    if (!hasRecommendations) missingFields.push("Recommendations");
+
+    const isComplete = (
+      totalCount > 0 &&
+      missingItems.length === 0 &&
+      missingRemarks.length === 0 &&
+      hasOverallAction &&
+      hasRecommendations
+    );
+
+    return {
+      totalCount,
+      answeredCount,
+      missingItems,
+      missingRemarks,
+      missingFields,
+      hasOverallAction,
+      hasRecommendations,
+      isComplete,
+    };
+  }
+
+  function updateEvalGateState() {
+    if (!evalFormData) return null;
+    const state = computeEvalCompletionState();
+    const isLocked = Boolean(evalFormData.is_locked_for_user);
+    const pct = state.totalCount > 0 ? Math.round((state.answeredCount / state.totalCount) * 100) : 0;
+
+    // Render live completion meter
+    const meter = document.getElementById("evalCompletionMeter");
+    if (meter) {
+      const remListHtml = state.missingRemarks.length > 0
+        ? `<div class="eval-meter-detail">Remarks required for: <strong>${escapeHtml(state.missingRemarks.slice(0, 8).join(", "))}${state.missingRemarks.length > 8 ? ` +${state.missingRemarks.length - 8} more` : ""}</strong></div>`
+        : "";
+      meter.classList.toggle("is-complete", state.isComplete);
+      meter.innerHTML = `
+        <div class="eval-meter-top">
+          <div class="eval-meter-title">
+            <span>${state.isComplete ? "✅ Form Ready for Sign-Off" : "📊 FM-USeP-MID-02 Completion"}</span>
+            <strong>${state.answeredCount} / ${state.totalCount} items answered (${pct}%)</strong>
+          </div>
+          <div class="eval-meter-pills">
+            <span class="eval-meter-pill ${state.missingItems.length === 0 ? 'ok' : 'warn'}">${state.missingItems.length === 0 ? '✓ All items rated' : `${state.missingItems.length} unanswered`}</span>
+            <span class="eval-meter-pill ${state.missingRemarks.length === 0 ? 'ok' : 'danger'}">${state.missingRemarks.length === 0 ? '✓ Remarks complete' : `${state.missingRemarks.length} need remarks`}</span>
+            <span class="eval-meter-pill ${state.hasOverallAction ? 'ok' : 'warn'}">${state.hasOverallAction ? '✓ Overall Action' : 'Overall Action needed'}</span>
+            <span class="eval-meter-pill ${state.hasRecommendations ? 'ok' : 'warn'}">${state.hasRecommendations ? '✓ Recommendations' : 'Recommendations needed'}</span>
+          </div>
+        </div>
+        <div class="eval-meter-bar"><div class="eval-meter-bar-fill" style="width:${pct}%;"></div></div>
+        ${remListHtml}
+      `;
+    }
+
+    // Update observed gaps summary live
+    const gapSummaryEl = document.getElementById("evalObservedGapsSummary");
+    if (gapSummaryEl) {
+      const liveGaps = [];
+      (evalFormData.core_statements || []).forEach(item => {
+        const v = document.getElementById(`eval_gap_${item.id}`)?.value.trim();
+        if (v) liveGaps.push([item.id, v]);
+      });
+      (evalFormData.framework_integrations || []).forEach(item => {
+        const v = document.getElementById(`eval_gap_${item.id}`)?.value.trim();
+        if (v) liveGaps.push([item.id, v]);
+      });
+      (evalFormData.annex_a_sections || []).forEach(sec => {
+        (sec.items || []).forEach(item => {
+          const v = document.getElementById(`eval_rem_${item.id}`)?.value.trim();
+          if (v) liveGaps.push([item.id, v]);
+        });
+      });
+      if (liveGaps.length > 0) {
+        gapSummaryEl.innerHTML = liveGaps.map(([k, v]) => `<div>• <strong>${escapeHtml(k)}:</strong> ${escapeHtml(v)}</div>`).join("");
+      } else {
+        gapSummaryEl.innerHTML = "<em>No observed gaps noted by the review committee.</em>";
+      }
+    }
+
+    // Gate button state for committee reviewers
+    const confirmBox = document.getElementById("evalInspectionConfirmCheckbox");
+    const gateConfirmed = Boolean(confirmBox && confirmBox.checked);
+    const btnSign = document.getElementById("btnSignAndForwardCommittee");
+    const hintEl = document.getElementById("evalGateBlockerHint");
+    const canSignComm = !isLocked && (currentWorkflow?.status === "for_committee_review" || currentWorkflow?.status === "for_committee_chair");
+
+    if (btnSign && canSignComm) {
+      const allowed = state.isComplete && gateConfirmed;
+      btnSign.disabled = !allowed;
+      btnSign.setAttribute("aria-disabled", allowed ? "false" : "true");
+    }
+    if (hintEl && canSignComm) {
+      const reasons = [];
+      if (state.missingItems.length > 0) reasons.push(`${state.missingItems.length} item(s) still unanswered`);
+      if (state.missingRemarks.length > 0) reasons.push(`${state.missingRemarks.length} PARTIALLY/NOT/NO item(s) missing remarks`);
+      if (!state.hasOverallAction) reasons.push("select Overall Committee Action");
+      if (!state.hasRecommendations) reasons.push("enter Recommendations");
+      if (!gateConfirmed) reasons.push("check the inspection confirmation box above");
+      if (reasons.length > 0) {
+        hintEl.textContent = "To unlock signature: " + reasons.join(" • ");
+        hintEl.classList.remove("is-ready");
+      } else {
+        hintEl.textContent = "✅ All FM-USeP-MID-02 checks complete and inspection confirmed. You may now affix your signature.";
+        hintEl.classList.add("is-ready");
+      }
+    }
+    return state;
+  }
+
   async function openEvaluationToolModal() {
     if (!currentCourseId) return;
     const modal = document.getElementById("evaluationToolModal");
     if (!modal) return;
+    evalInspectionConfirmed = false;
     modal.style.display = "flex";
+    switchEvalMobilePane("syllabus");
+    const confirmBox = document.getElementById("evalInspectionConfirmCheckbox");
+    if (confirmBox) confirmBox.checked = false;
+    const readerEl = document.getElementById("evalSyllabusReaderContent");
+    if (readerEl) readerEl.innerHTML = `<div class="eval-reader-loading">Loading syllabus inspection snapshot...</div>`;
 
     try {
       const res = await fetch(`/api/courses/${currentCourseId}/evaluation-form`);
@@ -22470,6 +22853,7 @@
       renderEvaluationFormModal();
     } catch (e) {
       console.error("Failed to load evaluation form:", e);
+      if (readerEl) readerEl.innerHTML = `<div class="eval-reader-empty">Could not load syllabus inspection snapshot.</div>`;
       alert("Error loading syllabus review checklist.");
     }
   }
@@ -22484,8 +22868,26 @@
     const data = evalFormData;
     const isLocked = Boolean(data.is_locked_for_user);
     const cl = data.checklist || {};
+    const hasSavedChecklist = Boolean(cl.updated_at);
     const resp = cl.responses || {};
     const gaps = cl.comments || {};
+
+    bindEvalGateListeners();
+
+    // Left pane: Live Course Syllabus Reader
+    const readerEl = document.getElementById("evalSyllabusReaderContent");
+    if (readerEl) {
+      try {
+        if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.renderSyllabusReaderHtml === "function" && data.inspection_payload) {
+          readerEl.innerHTML = window.SyllabusReviewGuard.renderSyllabusReaderHtml(data.inspection_payload);
+        } else {
+          readerEl.innerHTML = buildFallbackSyllabusReaderHtml(data.inspection_payload || blueprint);
+        }
+      } catch (err) {
+        console.warn("Syllabus reader render fallback used:", err);
+        readerEl.innerHTML = buildFallbackSyllabusReaderHtml(data.inspection_payload || blueprint);
+      }
+    }
 
     // Notice banner
     const notice = document.getElementById("evalLockNotice");
@@ -22506,7 +22908,7 @@
         notice.style.color = "var(--usep-info-dark, #1e40af)";
         notice.innerHTML = `
           <div>
-            <strong>✍️ Syllabus Review Committee Mode:</strong> You are authorized to evaluate this syllabus against USeP OBE and CHED CMO standards.
+            <strong>✍️ Syllabus Review Committee Mode:</strong> Inspect the live syllabus on the left, rate all items, provide remarks for any PARTIALLY / NOT / NO ratings, then confirm inspection to unlock signing.
           </div>
           <span class="badge" style="background:#2563eb; color:#fff;">Reviewer Authorized</span>
         `;
@@ -22517,13 +22919,23 @@
     const btnSave = document.getElementById("btnSaveEvaluation");
     const btnSign = document.getElementById("btnSignAndForwardCommittee");
     const btnReturn = document.getElementById("btnReturnEvaluation");
+    const gateBox = document.getElementById("evalConfirmGateBox");
+    const confirmBox = document.getElementById("evalInspectionConfirmCheckbox");
     const canSignComm = !isLocked && (currentWorkflow?.status === "for_committee_review" || currentWorkflow?.status === "for_committee_chair");
     if (btnSave) btnSave.style.display = isLocked ? "none" : "inline-block";
     if (btnSign) {
       btnSign.style.display = canSignComm ? "inline-block" : "none";
-      btnSign.textContent = currentWorkflow?.status === "for_committee_chair" ? "✍️ Endorse Committee Review (Chair)" : "✍️ Sign & Approve Checklist (Member)";
+      btnSign.textContent = currentWorkflow?.status === "for_committee_chair"
+        ? "✍️ Affix Signature & Submit Evaluation (Chair)"
+        : "✍️ Affix Signature & Submit Evaluation";
+      btnSign.disabled = true;
     }
     if (btnReturn) btnReturn.style.display = canSignComm ? "inline-block" : "none";
+    if (gateBox) gateBox.style.display = canSignComm ? "block" : "none";
+    if (confirmBox) {
+      confirmBox.checked = false;
+      confirmBox.disabled = !canSignComm;
+    }
 
     // Summary metadata matching FM-USeP-MID-02 controlled form
     const meta = blueprint?.metadata || {};
@@ -22540,6 +22952,22 @@
     setT("evalFacultyConformeName", (meta.faculty_name || "Faculty").toUpperCase());
     setT("evalProgramHeadName", (meta.program_head || "Charito O. Claro").toUpperCase());
     setT("evalDeanName", (meta.dean_name || "Joie D. Cataytay").toUpperCase());
+
+    // Immutable Author Signature Snapshot (NEVER currentUser's signature!)
+    const authorSigEl = document.getElementById("evalAuthorSignatureBlock");
+    if (authorSigEl) {
+      const snap = data.author_signature_snapshot || (currentWorkflow && currentWorkflow.author_signature_snapshot) || null;
+      try {
+        if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.formatAuthorSignatureHtml === "function") {
+          authorSigEl.innerHTML = window.SyllabusReviewGuard.formatAuthorSignatureHtml(snap);
+        } else {
+          authorSigEl.innerHTML = buildFallbackAuthorSignatureHtml(snap);
+        }
+      } catch (err) {
+        console.warn("Author signature render fallback used:", err);
+        authorSigEl.innerHTML = buildFallbackAuthorSignatureHtml(snap);
+      }
+    }
 
     // Revision Type radio
     const revType = String(cl.revision_type || meta.revision_type || "New").toLowerCase();
@@ -22568,7 +22996,7 @@
           const sig = signatures.find(s => (s.username || "").toLowerCase() === mUname && (s.step === "committee_members" || s.step === "committee_chair"));
           const isSigned = Boolean(sig);
           const sigImg = isSigned && sig.signature_data
-            ? `<img src="${sig.signature_data}" alt="Signature" style="max-height:36px; max-width:120px; object-fit:contain; vertical-align:middle; margin-left:6px;" />`
+            ? `<img src="${sig.signature_data}" alt="Signature" class="eval-comm-sig-img" />`
             : "";
           const signedDateObj = isSigned && sig.signed_at ? (parseManilaDateObj(sig.signed_at) || new Date(sig.signed_at)) : null;
           const signedDateLabel = signedDateObj && !isNaN(signedDateObj.getTime())
@@ -22579,7 +23007,7 @@
             : `<span class="badge" style="background:#ea580c; color:#fff; font-size:0.68rem; margin-left:6px;">⏳ Pending Review</span>`;
           return `<div style="margin-bottom:6px; display:flex; align-items:center; flex-wrap:wrap; gap:4px;">
             <strong>${escapeHtml(m.name || m.username)}</strong>
-            <span style="font-size:0.75rem; color:#475569;">(${escapeHtml(m.role || 'Member')})</span>
+            <span class="eval-sig-role" style="margin-top:0;">(${escapeHtml(m.role || 'Member')})</span>
             ${statusBadge}
             ${sigImg}
           </div>`;
@@ -22587,30 +23015,30 @@
       }
     }
 
-    // 1. Part I Core Statements
+    // 1. Part I Core Statements (NO silent default when cl.updated_at is empty!)
     const coreBody = document.getElementById("evalCoreStatementsBody");
     if (coreBody) {
       let h = "";
       (data.core_statements || []).forEach((item, idx) => {
-        const val = (resp[item.id] || "FULLY").toUpperCase();
+        const rawVal = hasSavedChecklist || resp[item.id] ? String(resp[item.id] || "").toUpperCase() : "";
         const gapVal = gaps[item.id] || "";
         const dis = isLocked ? 'disabled="disabled"' : '';
         h += `
-          <tr>
+          <tr id="eval_row_core_${escapeHtml(item.id)}">
             <td style="text-align:center; font-weight:700;">${idx+1}</td>
             <td>${escapeHtml(item.text)}</td>
             <td style="text-align:center;">
-              <input type="radio" name="eval_core_${item.id}" value="FULLY" ${val.includes('FULL') ? 'checked' : ''} ${dis} />
+              <input type="radio" name="eval_core_${escapeHtml(item.id)}" value="FULLY" ${rawVal.includes('FULL') ? 'checked' : ''} ${dis} />
             </td>
             <td style="text-align:center;">
-              <input type="radio" name="eval_core_${item.id}" value="PARTIALLY" ${val.includes('PART') ? 'checked' : ''} ${dis} />
+              <input type="radio" name="eval_core_${escapeHtml(item.id)}" value="PARTIALLY" ${rawVal.includes('PART') ? 'checked' : ''} ${dis} />
             </td>
             <td style="text-align:center;">
-              <input type="radio" name="eval_core_${item.id}" value="NOT" ${val.includes('NOT') ? 'checked' : ''} ${dis} />
+              <input type="radio" name="eval_core_${escapeHtml(item.id)}" value="NOT" ${rawVal.includes('NOT') ? 'checked' : ''} ${dis} />
             </td>
             <td>
-              <input type="text" id="eval_gap_${item.id}" value="${escapeHtml(gapVal)}" placeholder="Remarks / gaps..."
-                style="width:100%; font-size:0.75rem;" ${dis} />
+              <input type="text" id="eval_gap_${escapeHtml(item.id)}" value="${escapeHtml(gapVal)}" placeholder="Remarks / gaps..."
+                class="eval-text-input" style="width:100%; font-size:0.74rem;" ${dis} />
             </td>
           </tr>
         `;
@@ -22618,30 +23046,30 @@
       coreBody.innerHTML = h;
     }
 
-    // 2. Part II Framework Integrations
+    // 2. Part II Framework Integrations (NO silent default when cl.updated_at is empty!)
     const fwBody = document.getElementById("evalFrameworksBody");
     if (fwBody) {
       let h = "";
       (data.framework_integrations || []).forEach((item, idx) => {
-        const val = (resp[item.id] || "FULLY").toUpperCase();
+        const rawVal = hasSavedChecklist || resp[item.id] ? String(resp[item.id] || "").toUpperCase() : "";
         const gapVal = gaps[item.id] || "";
         const dis = isLocked ? 'disabled="disabled"' : '';
         h += `
-          <tr>
+          <tr id="eval_row_int_${escapeHtml(item.id)}">
             <td style="text-align:center; font-weight:700;">${idx+1}</td>
             <td>${escapeHtml(item.text)}</td>
             <td style="text-align:center;">
-              <input type="radio" name="eval_int_${item.id}" value="FULLY" ${val.includes('FULL') ? 'checked' : ''} ${dis} />
+              <input type="radio" name="eval_int_${escapeHtml(item.id)}" value="FULLY" ${rawVal.includes('FULL') ? 'checked' : ''} ${dis} />
             </td>
             <td style="text-align:center;">
-              <input type="radio" name="eval_int_${item.id}" value="PARTIALLY" ${val.includes('PART') ? 'checked' : ''} ${dis} />
+              <input type="radio" name="eval_int_${escapeHtml(item.id)}" value="PARTIALLY" ${rawVal.includes('PART') ? 'checked' : ''} ${dis} />
             </td>
             <td style="text-align:center;">
-              <input type="radio" name="eval_int_${item.id}" value="NOT" ${val.includes('NOT') ? 'checked' : ''} ${dis} />
+              <input type="radio" name="eval_int_${escapeHtml(item.id)}" value="NOT" ${rawVal.includes('NOT') ? 'checked' : ''} ${dis} />
             </td>
             <td>
-              <input type="text" id="eval_gap_${item.id}" value="${escapeHtml(gapVal)}" placeholder="Remarks..."
-                style="width:100%; font-size:0.75rem;" ${dis} />
+              <input type="text" id="eval_gap_${escapeHtml(item.id)}" value="${escapeHtml(gapVal)}" placeholder="Remarks..."
+                class="eval-text-input" style="width:100%; font-size:0.74rem;" ${dis} />
             </td>
           </tr>
         `;
@@ -22649,60 +23077,44 @@
       fwBody.innerHTML = h;
     }
 
-    // 3. Annex A Sections
+    // 3. Annex A Sections (valid <tr> rows inside <tbody>; NO silent default!)
     const annexContainer = document.getElementById("evalAnnexSectionsContainer");
     if (annexContainer) {
       let h = "";
-      (data.annex_a_sections || []).forEach((sec, sIdx) => {
+      (data.annex_a_sections || []).forEach(sec => {
         h += `
-          <div style="border:1px solid #e2e8f0; border-radius:6px; margin-bottom:12px; overflow:hidden;">
-            <div style="background:#f8fafc; padding:8px 12px; font-weight:700; font-size:0.8rem; color:#1e293b; border-bottom:1px solid #e2e8f0;">
-              &bull; ${escapeHtml(sec.category)}
-            </div>
-            <table class="table-compact" style="width:100%; border-collapse:collapse; font-size:0.75rem;">
-              <thead>
-                <tr style="background:#fff;">
-                  <th>Framework Indicator</th>
-                  <th style="width:65px; text-align:center;">YES</th>
-                  <th style="width:65px; text-align:center;">NO</th>
-                  <th style="width:230px;">Remarks</th>
-                </tr>
-              </thead>
-              <tbody>
+          <tr class="eval-annex-cat-row">
+            <td colspan="4">&bull; ${escapeHtml(sec.category)}</td>
+          </tr>
         `;
         (sec.items || []).forEach(item => {
-          const val = (resp[item.id] || "YES").toUpperCase();
+          const rawVal = hasSavedChecklist || resp[item.id] ? String(resp[item.id] || "").toUpperCase() : "";
           const remVal = gaps[item.id] || "";
           const dis = isLocked ? 'disabled="disabled"' : '';
           h += `
-            <tr>
+            <tr id="eval_row_annex_${escapeHtml(item.id)}">
               <td>${escapeHtml(item.text)}</td>
               <td style="text-align:center;">
-                <input type="radio" name="eval_annex_${item.id}" value="YES" ${['YES', 'Y', 'TRUE'].includes(val) ? 'checked' : ''} ${dis} />
+                <input type="radio" name="eval_annex_${escapeHtml(item.id)}" value="YES" ${['YES', 'Y', 'TRUE'].includes(rawVal) ? 'checked' : ''} ${dis} />
               </td>
               <td style="text-align:center;">
-                <input type="radio" name="eval_annex_${item.id}" value="NO" ${['NO', 'N', 'FALSE'].includes(val) ? 'checked' : ''} ${dis} />
+                <input type="radio" name="eval_annex_${escapeHtml(item.id)}" value="NO" ${['NO', 'N', 'FALSE'].includes(rawVal) ? 'checked' : ''} ${dis} />
               </td>
               <td>
-                <input type="text" id="eval_rem_${item.id}" value="${escapeHtml(remVal)}" placeholder="Remarks..."
-                  style="width:100%; font-size:0.72rem;" ${dis} />
+                <input type="text" id="eval_rem_${escapeHtml(item.id)}" value="${escapeHtml(remVal)}" placeholder="Remarks..."
+                  class="eval-text-input" style="width:100%; font-size:0.72rem;" ${dis} />
               </td>
             </tr>
           `;
         });
-        h += `
-              </tbody>
-            </table>
-          </div>
-        `;
       });
       annexContainer.innerHTML = h;
     }
 
-    // 4. Recommendations & Remarks
+    // 4. Recommendations & Remarks (do NOT pre-fill boilerplate approval text when empty!)
     const recInput = document.getElementById("evalCommitteeRecommendations");
     if (recInput) {
-      recInput.value = cl.recommendations || cl.general_remarks || "The syllabus is comprehensive, outcome-based, well-structured, and compliant with USeP OBE and CHED CMO standards.";
+      recInput.value = hasSavedChecklist ? (cl.recommendations || cl.general_remarks || "") : (cl.recommendations || cl.general_remarks || "");
       if (isLocked) recInput.setAttribute("disabled", "disabled");
       else recInput.removeAttribute("disabled");
     }
@@ -22714,17 +23126,6 @@
       else facInput.removeAttribute("disabled");
     }
 
-    // Observed gaps summary for faculty writer action taken table
-    const gapEl = document.getElementById("evalObservedGapsSummary");
-    if (gapEl) {
-      const gapList = Object.entries(gaps).filter(([k, v]) => Boolean(v && String(v).trim()));
-      if (gapList.length > 0) {
-        gapEl.innerHTML = gapList.map(([k, v]) => `<div>• <strong>${escapeHtml(k)}:</strong> ${escapeHtml(v)}</div>`).join("");
-      } else {
-        gapEl.innerHTML = "<em>No observed gaps noted by the review committee.</em>";
-      }
-    }
-
     const otherCommEl = document.getElementById("evalOtherComments");
     if (otherCommEl) {
       otherCommEl.value = cl.other_comments || "";
@@ -22732,26 +23133,49 @@
       else otherCommEl.removeAttribute("disabled");
     }
 
-    // 5. Overall recommendation radios
-    const overallVal = cl.overall_recommendation || "Approved";
+    // 5. Overall recommendation radios (do NOT silently default to Approved when unsaved!)
+    const overallVal = cl.overall_recommendation || "";
     document.querySelectorAll("input[name='evalOverallAction']").forEach(r => {
-      r.checked = (r.value === overallVal);
+      r.checked = Boolean(overallVal && r.value === overallVal);
       if (isLocked) r.setAttribute("disabled", "disabled");
       else r.removeAttribute("disabled");
     });
+
+    const savedStatusEl = document.getElementById("evalLastSavedStatus");
+    if (savedStatusEl) {
+      savedStatusEl.textContent = cl.updated_at ? `Last saved: ${cl.updated_at}` : "Not yet saved — complete all required items before signing.";
+    }
+
+    updateEvalGateState();
   }
 
   // Save review checklist
   async function saveEvaluationChecklist(andSign=false) {
-    if (!currentCourseId || !evalFormData) return;
+    if (!currentCourseId || !evalFormData) return false;
+
+    const gateState = updateEvalGateState();
+    const confirmBox = document.getElementById("evalInspectionConfirmCheckbox");
+    const isConfirmed = Boolean(confirmBox && confirmBox.checked);
+    if (andSign) {
+      if (!gateState || !gateState.isComplete) {
+        alert("Cannot proceed to signature: please complete all FM-USeP-MID-02 items, provide remarks for any PARTIALLY/NOT/NO ratings, choose an Overall Committee Action, and enter Recommendations.");
+        switchEvalMobilePane("form");
+        return false;
+      }
+      if (!isConfirmed) {
+        alert("Please check the confirmation box stating that you have inspected the syllabus and completed the evaluation form.");
+        confirmBox?.focus();
+        return false;
+      }
+    }
 
     const responses = {};
     const comments = {};
 
-    // Collect Core statements
+    // Collect Core statements (only record selected radios honestly!)
     (evalFormData.core_statements || []).forEach(item => {
       const checked = document.querySelector(`input[name="eval_core_${item.id}"]:checked`);
-      responses[item.id] = checked ? checked.value : "FULLY";
+      if (checked) responses[item.id] = checked.value;
       const gapEl = document.getElementById(`eval_gap_${item.id}`);
       if (gapEl) comments[item.id] = gapEl.value.trim();
     });
@@ -22759,7 +23183,7 @@
     // Collect Framework integrations
     (evalFormData.framework_integrations || []).forEach(item => {
       const checked = document.querySelector(`input[name="eval_int_${item.id}"]:checked`);
-      responses[item.id] = checked ? checked.value : "FULLY";
+      if (checked) responses[item.id] = checked.value;
       const gapEl = document.getElementById(`eval_gap_${item.id}`);
       if (gapEl) comments[item.id] = gapEl.value.trim();
     });
@@ -22768,7 +23192,7 @@
     (evalFormData.annex_a_sections || []).forEach(sec => {
       (sec.items || []).forEach(item => {
         const checked = document.querySelector(`input[name="eval_annex_${item.id}"]:checked`);
-        responses[item.id] = checked ? checked.value : "YES";
+        if (checked) responses[item.id] = checked.value;
         const remEl = document.getElementById(`eval_rem_${item.id}`);
         if (remEl) comments[item.id] = remEl.value.trim();
       });
@@ -22777,7 +23201,7 @@
     const recVal = document.getElementById("evalCommitteeRecommendations")?.value.trim() || "";
     const facVal = document.getElementById("evalFacultyActionTaken")?.value.trim() || "";
     const overallRadio = document.querySelector("input[name='evalOverallAction']:checked");
-    const overallAction = overallRadio ? overallRadio.value : "Approved";
+    const overallAction = overallRadio ? overallRadio.value : "";
     const revRadio = document.querySelector("input[name='evalRevisionType']:checked");
     const revisionType = revRadio ? revRadio.value : "New";
     const otherCommentsVal = document.getElementById("evalOtherComments")?.value.trim() || "";
@@ -22802,18 +23226,38 @@
       const data = await res.json();
       if (!res.ok) {
         alert("Failed to save checklist: " + (data.error || ""));
-        return;
+        return false;
       }
-      document.getElementById("evalLastSavedStatus").textContent = "Checklist saved: " + new Date().toLocaleTimeString("en-US", { timeZone: "Asia/Manila", hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }) + " PST";
+      if (evalFormData) {
+        evalFormData.checklist = { ...(evalFormData.checklist || {}), ...payload, updated_at: new Date().toISOString() };
+        if (data.evaluation_validation) evalFormData.evaluation_validation = data.evaluation_validation;
+      }
+      if (currentWorkflow) {
+        currentWorkflow.checklist = { ...(currentWorkflow.checklist || {}), ...payload, updated_at: new Date().toISOString() };
+      }
+      const savedStatusEl = document.getElementById("evalLastSavedStatus");
+      if (savedStatusEl) {
+        savedStatusEl.textContent = "Checklist saved: " + new Date().toLocaleTimeString("en-US", { timeZone: "Asia/Manila", hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }) + " PST";
+      }
       if (andSign) {
+        if (data.evaluation_validation && data.evaluation_validation.is_complete === false) {
+          alert("Cannot proceed to signature: " + (data.evaluation_validation.summary || "Evaluation form is still incomplete."));
+          updateEvalGateState();
+          return false;
+        }
+        evalInspectionConfirmed = true;
         closeEvaluationToolModal();
         openSignatureModal("approve");
+        return true;
       } else {
+        updateEvalGateState();
         alert("✅ Syllabus evaluation checklist saved.");
+        return true;
       }
     } catch (e) {
       console.error("Save evaluation error:", e);
       alert("Error saving evaluation checklist.");
+      return false;
     }
   }
 
@@ -22938,6 +23382,16 @@
       window.SyllabusReviewGuard.openSyllabusInspectionModal(currentCourseId);
       return;
     }
+    if (
+      decision === "approve" &&
+      currentWorkflow &&
+      (currentWorkflow.status === "for_committee_review" || currentWorkflow.status === "for_committee_chair") &&
+      !evalInspectionConfirmed
+    ) {
+      closeSignatureModal();
+      openEvaluationToolModal();
+      return;
+    }
     const modal = document.getElementById("signatureModal");
     if (!modal) return;
     modal.style.display = "flex";
@@ -22994,6 +23448,7 @@
   function closeSignatureModal() {
     const modal = document.getElementById("signatureModal");
     if (modal) modal.style.display = "none";
+    evalInspectionConfirmed = false;
   }
 
   function toggleSigRemarksRequired(isReturn) {
@@ -23084,9 +23539,17 @@
           expected_hash: expectedHash,
           signature_data: sigDataUrl,
           overall_recommendation: document.getElementById("sigOverallRecommendationSelect")?.value || "Approved",
+          inspection_confirmed: Boolean(evalInspectionConfirmed),
         }),
       });
       const data = await res.json();
+      if (res.status === 422 && data.code === "evaluation_form_incomplete") {
+        closeSignatureModal();
+        evalInspectionConfirmed = false;
+        showLiveToast(data.error || "Please complete the Syllabus Review Form (FM-USeP-MID-02) before signing.", "warning", 7000);
+        openEvaluationToolModal();
+        return;
+      }
       if (res.status === 409) {
         closeSignatureModal();
         if (currentWorkflow) {
@@ -23109,6 +23572,7 @@
         return;
       }
       invalidateCourseCache(currentCourseId);
+      evalInspectionConfirmed = false;
       clearTimeout(autoSaveTimer);
       autoSaveTimer = null;
       closeSignatureModal();
@@ -33679,6 +34143,7 @@ bindGridKeyboardNavigation(document);
 <script src="{{ url_for('static', filename='idle_timeout.js') }}" defer></script>
 <script src="{{ url_for('static', filename='notifications_drawer.js') }}" defer></script>
 <script src="{{ url_for('static', filename='pwa-register.js') }}" defer></script>
+<script src="/static/semestral_report_ribbon.js" defer></script>
 {% include "_firebase_web_sdk.html" %}
 </body>
 </html>

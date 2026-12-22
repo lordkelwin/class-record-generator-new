@@ -704,6 +704,111 @@
         color: #F8FAFC;
         border-color: #334155;
       }
+
+      /* Syllabus Reader & Author Signature Snapshot (Light & Dark Mode) */
+      .srg-reader-wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .srg-author-sig-box {
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        padding: 12px 14px;
+        background: #f8fafc;
+        color: #0f172a;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .srg-author-sig-img-wrap {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 60px;
+        padding: 8px 12px;
+        background: #ffffff;
+        border: 1px dashed #94a3b8;
+        border-radius: 8px;
+      }
+      .srg-author-sig-img-wrap img {
+        max-height: 56px;
+        max-width: 100%;
+        object-fit: contain;
+      }
+      .srg-author-sig-fallback {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        min-height: 56px;
+        padding: 8px 12px;
+        background: #f1f5f9;
+        border: 1px dashed #94a3b8;
+        border-radius: 8px;
+        text-align: center;
+      }
+      .srg-author-sig-script {
+        font-family: Georgia, "Times New Roman", serif;
+        font-style: italic;
+        font-size: 1.05rem;
+        font-weight: 600;
+        color: #1e293b;
+        letter-spacing: 0.02em;
+      }
+      .srg-author-sig-name {
+        font-size: 0.82rem;
+        font-weight: 800;
+        color: #0f172a;
+        text-transform: uppercase;
+        border-top: 1px solid #64748b;
+        padding-top: 4px;
+      }
+      .srg-author-sig-meta {
+        font-size: 0.72rem;
+        color: #475569;
+      }
+      .srg-author-sig-warning {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        align-self: flex-start;
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-size: 0.7rem;
+        font-weight: 700;
+        background: #fef3c7;
+        color: #92400e;
+        border: 1px solid #f59e0b;
+      }
+      [data-theme="dark"] .srg-author-sig-box {
+        background: #1E293B;
+        border-color: #334155;
+        color: #F8FAFC;
+      }
+      [data-theme="dark"] .srg-author-sig-img-wrap {
+        background: #E2E8F0;
+        border-color: #64748B;
+      }
+      [data-theme="dark"] .srg-author-sig-fallback {
+        background: #0F172A;
+        border-color: #475569;
+      }
+      [data-theme="dark"] .srg-author-sig-script {
+        color: #E2E8F0;
+      }
+      [data-theme="dark"] .srg-author-sig-name {
+        color: #F8FAFC;
+        border-top-color: #64748B;
+      }
+      [data-theme="dark"] .srg-author-sig-meta {
+        color: #CBD5E1;
+      }
+      [data-theme="dark"] .srg-author-sig-warning {
+        background: rgba(245, 158, 11, 0.2);
+        color: #FDE68A;
+        border-color: rgba(251, 191, 36, 0.45);
+      }
     `;
     document.head.appendChild(style);
   }
@@ -1021,11 +1126,54 @@
     `;
   }
 
-  function _renderInspectionBody(data) {
+  /**
+   * Renders the syllabus author's immutable e-signature snapshot (image or graceful
+   * italic name + PST submission stamp fallback + warning pill when missing).
+   */
+  function formatAuthorSignatureHtml(snapshot) {
+    if (typeof document !== "undefined" && document.head) ensureStyles();
+    const s = snapshot && typeof snapshot === "object" ? snapshot : {};
+    const fullName = String(s.full_name || s.username || "Faculty Author").trim();
+    const positionTitle = String(s.position_title || "Faculty").trim();
+    const submittedPst = String(s.submitted_at_pst || "").trim() || (s.submitted_at ? _formatPst(s.submitted_at) : "—");
+    const sigData = String(s.signature_data || "").trim();
+    const hasImg = Boolean(s.has_signature_image && sigData);
+    const warningMsg = String(s.missing_signature_warning || "").trim();
+
+    const sigVisualHtml = hasImg
+      ? `<div class="srg-author-sig-img-wrap">
+           <img src="${_esc(sigData)}" alt="Author E-Signature (${_esc(fullName)})" />
+         </div>`
+      : `<div class="srg-author-sig-fallback">
+           <div class="srg-author-sig-script">${_esc(fullName)}</div>
+           <div class="srg-author-sig-meta">Submitted: ${_esc(submittedPst)}</div>
+         </div>`;
+
+    const warningHtml = warningMsg
+      ? `<div class="srg-author-sig-warning" role="status">⚠ ${_esc(warningMsg)}</div>`
+      : "";
+
+    return `
+      <div class="srg-author-sig-box" data-sig-source="${_esc(s.source || "fallback")}">
+        ${sigVisualHtml}
+        <div class="srg-author-sig-name">${_esc(fullName.toUpperCase())}</div>
+        <div class="srg-author-sig-meta">${_esc(positionTitle)} &bull; Date Submitted: ${_esc(submittedPst)}</div>
+        ${warningHtml}
+      </div>
+    `;
+  }
+
+  /**
+   * Renders a clean, Light & Dark Mode readable syllabus inspection reader
+   * (Course Metadata, Description, CLOs, PGO/PI/IGA/CDIO Alignment, Grading Plan,
+   * Rubrics, Learning Plan, References & Policies) from an inspection payload.
+   */
+  function renderSyllabusReaderHtml(payload) {
+    if (typeof document !== "undefined" && document.head) ensureStyles();
+    const data = payload && typeof payload === "object" ? payload : {};
     const meta = (data && data.metadata) || {};
     const wf = (data && data.workflow) || {};
     const changeInfo = (data && data.change_info) || {};
-    const cid = (data && data.course_id) || _modalState.courseId || "";
 
     const courseCode = meta.course_code || data.course_code || "";
     const courseTitle = meta.course_title || data.course_title || "";
@@ -1035,30 +1183,6 @@
     const creditUnits = meta.credit_units || data.credit_units || "";
     const facultyName = meta.faculty_name || data.faculty_name || data.owner || "";
     const college = meta.college || data.college || "College of Engineering";
-
-    // Change detection or conflict banner
-    let changeBannerHtml = "";
-    if (_modalState.conflictBannerMsg) {
-      changeBannerHtml += `
-        <div class="srg-conflict-banner">
-          ⚠️ ${_esc(_modalState.conflictBannerMsg)}
-        </div>
-      `;
-    }
-    const mergedWf = Object.assign({}, wf, {
-      change_detected: Boolean(changeInfo.change_detected || wf.change_detected),
-      changes_diff: changeInfo.changes_diff || wf.changes_diff || [],
-      diff_count: changeInfo.diff_count != null ? changeInfo.diff_count : wf.diff_count,
-      submitted_hash: changeInfo.submitted_hash || wf.submitted_hash,
-      current_hash: changeInfo.current_hash || wf.current_hash || wf.content_hash,
-      last_modified_at: changeInfo.last_modified_at || wf.last_modified_at,
-      last_modified_by: changeInfo.last_modified_by || wf.last_modified_by,
-    });
-    changeBannerHtml += renderChangesDetectedBannerHtml(mergedWf, cid, {
-      canAct: Boolean(data.can_bypass_changes || data.user_can_act || (_getCurrentUser() && _getCurrentUser().role === "admin")),
-      inInspectionModal: true,
-      hideReturnButton: true,
-    });
 
     // Prerequisites / Corequisites
     const prereqRows = Array.isArray(meta.prereq_coreq_table) ? meta.prereq_coreq_table : [];
@@ -1221,13 +1345,200 @@
           .join("")
       : `<tr><td colspan="3" style="font-style:italic;">No classroom policies listed.</td></tr>`;
 
-    // 7. Student Acknowledgment & Sealed Signatures
+    return `
+      <div class="srg-reader-wrap">
+        <!-- 1. Institutional Header & Course Info -->
+        <div class="srg-section-card">
+          <div class="srg-section-title">
+            <span>🏛️ I. Institutional Header &amp; Course Information</span>
+            <span class="srg-badge-info">Hash: ${_esc(_shortHash(changeInfo.current_hash || wf.current_hash || wf.content_hash))}</span>
+          </div>
+          <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px; font-size:0.8rem;">
+            <div>
+              <strong>${_esc(meta.university || "University of Southeastern Philippines")}</strong> &bull;
+              ${_esc(college)} &bull; ${_esc(meta.campus || "Obrero Campus")}
+            </div>
+            <div>
+              <strong>Version:</strong> ${_esc(meta.version_number || "2026-1.0")} (${_esc(meta.version_note || "New")})
+            </div>
+          </div>
+          <div class="srg-info-grid">
+            ${_renderKv("Course Code", courseCode)}
+            ${_renderKv("Course Title", courseTitle)}
+            ${_renderKv("Program(s)", programs)}
+            ${_renderKv("Section(s)", section)}
+            ${_renderKv("Semester / AY", semesterAy)}
+            ${_renderKv("Credit Units & Format", `${creditUnits}${meta.lec_lab ? " (" + meta.lec_lab + ")" : ""}`)}
+            ${_renderKv("Year Level / Schedule / Room", `${meta.year_level || "—"} | ${meta.schedule || "—"} | ${meta.room || "—"}`)}
+            ${_renderKv("Faculty in Charge", `${facultyName}${meta.faculty_email ? "\n" + meta.faculty_email : ""}${meta.consultation_hours ? "\nConsult: " + meta.consultation_hours : ""}`)}
+            ${_renderKv("Program Head / Dean", `Program Head: ${meta.program_head || "—"}\nDean: ${meta.dean_name || "—"}`)}
+          </div>
+          <div class="srg-info-grid" style="margin-top:10px;">
+            ${_renderKv("Course Description", meta.course_description)}
+            ${_renderKv("Pre-requisites & Co-requisites", prereqHtml)}
+            ${_renderKv("SDG Alignments", sdgHtml)}
+            ${_renderKv("Student Workload", meta.workload_description)}
+            ${_renderKv("Passing Grade Conditions", `${meta.passing_grade_conditions || "Minimum passing mark applies."}\nBase Passing Cutoff: ${meta.passing_percentage || 75}%`)}
+          </div>
+        </div>
+
+        <!-- 2. Course Learning Outcomes & Alignment -->
+        <div class="srg-section-card">
+          <div class="srg-section-title">
+            <span>🎯 II. Course Learning Outcomes (CLOs) &amp; PGO / PI / IGA / CDIO Alignment</span>
+            <span class="srg-badge-info">${clos.length} CLO(s)</span>
+          </div>
+          <div class="srg-table-wrap">
+            <table class="srg-table">
+              <thead>
+                <tr>
+                  <th>CLO</th>
+                  <th>Description</th>
+                  <th>PGO</th>
+                  <th>Performance Indicator (PI)</th>
+                  <th>IGA</th>
+                  <th>CDIO</th>
+                  <th>I-E-D</th>
+                  <th>Targets</th>
+                </tr>
+              </thead>
+              <tbody>${cloRowsHtml}</tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 3. Assessment Activities & Grading Plan -->
+        <div class="srg-section-card">
+          <div class="srg-section-title">
+            <span>📊 III. Assessment Activities, Grading Plan &amp; Terms</span>
+            <span class="srg-badge-info">${_esc(gradingScheme)} &bull; ${_esc(termsSummary)}</span>
+          </div>
+          <div class="srg-table-wrap">
+            <table class="srg-table">
+              <thead>
+                <tr>
+                  <th>Code</th>
+                  <th>Type</th>
+                  <th>Activity</th>
+                  <th>Description</th>
+                  <th>Aligned CLOs</th>
+                  <th>Items / Scope</th>
+                  <th>Weight</th>
+                </tr>
+              </thead>
+              <tbody>${actsRowsHtml}</tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 4. Measurement Rubrics -->
+        <div class="srg-section-card">
+          <div class="srg-section-title">
+            <span>📐 IV. Measurement System (Rubrics)</span>
+            <span class="srg-badge-info">${rubrics.length} Rubric(s)</span>
+          </div>
+          ${rubricsHtml}
+        </div>
+
+        <!-- 5. Learning Plan Table -->
+        <div class="srg-section-card">
+          <div class="srg-section-title">
+            <span>📅 V. Course Learning Plan</span>
+            <span class="srg-badge-info">${lpRows.length} Row(s)</span>
+          </div>
+          <div class="srg-table-wrap">
+            <table class="srg-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Time Frame</th>
+                  <th>Intended Learning Outcomes (ILO)</th>
+                  <th>CLOs</th>
+                  <th>Topics</th>
+                  <th>TLA</th>
+                  <th>Required Reading</th>
+                  <th>Assessment Activities</th>
+                </tr>
+              </thead>
+              <tbody>${lpHtml}</tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 6. References & Course Policies -->
+        <div class="srg-section-card">
+          <div class="srg-section-title">
+            <span>📚 VI. References &amp; Classroom Policies</span>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+            <div>
+              <div style="font-size:0.78rem; font-weight:700; margin-bottom:6px;">References (${refs.length})</div>
+              <div class="srg-table-wrap">
+                <table class="srg-table">
+                  <thead><tr><th>Code</th><th>Citation</th></tr></thead>
+                  <tbody>${refsHtml}</tbody>
+                </table>
+              </div>
+            </div>
+            <div>
+              <div style="font-size:0.78rem; font-weight:700; margin-bottom:6px;">Classroom Policies (${pols.length})</div>
+              <div class="srg-table-wrap">
+                <table class="srg-table">
+                  <thead><tr><th>#</th><th>Policy</th><th>Details</th></tr></thead>
+                  <tbody>${polsHtml}</tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function _renderInspectionBody(data) {
+    const wf = (data && data.workflow) || {};
+    const changeInfo = (data && data.change_info) || {};
+    const cid = (data && data.course_id) || _modalState.courseId || "";
+
+    // Change detection or conflict banner
+    let changeBannerHtml = "";
+    if (_modalState.conflictBannerMsg) {
+      changeBannerHtml += `
+        <div class="srg-conflict-banner">
+          ⚠️ ${_esc(_modalState.conflictBannerMsg)}
+        </div>
+      `;
+    }
+    const mergedWf = Object.assign({}, wf, {
+      change_detected: Boolean(changeInfo.change_detected || wf.change_detected),
+      changes_diff: changeInfo.changes_diff || wf.changes_diff || [],
+      diff_count: changeInfo.diff_count != null ? changeInfo.diff_count : wf.diff_count,
+      submitted_hash: changeInfo.submitted_hash || wf.submitted_hash,
+      current_hash: changeInfo.current_hash || wf.current_hash || wf.content_hash,
+      last_modified_at: changeInfo.last_modified_at || wf.last_modified_at,
+      last_modified_by: changeInfo.last_modified_by || wf.last_modified_by,
+    });
+    changeBannerHtml += renderChangesDetectedBannerHtml(mergedWf, cid, {
+      canAct: Boolean(data.can_bypass_changes || data.user_can_act || (_getCurrentUser() && _getCurrentUser().role === "admin")),
+      inInspectionModal: true,
+      hideReturnButton: true,
+    });
+
+    // 7. Student Acknowledgment, Author Signature Snapshot & Sealed Signatures
     const ack = data.student_ack_stats || wf.student_ack_stats || {};
     const totalAck = Number(ack.total_acknowledged || 0);
     const totalStu = Number(ack.total_students || 0);
     const ackPct = ack.percentage != null ? Number(ack.percentage) : (totalStu > 0 ? Math.round((totalAck / totalStu) * 100) : 0);
     const minReq = ack.min_required != null ? ack.min_required : Math.ceil(totalStu * 0.8);
     const meetsAck = Boolean(ack.meets_threshold);
+
+    const authorSnap = data.author_signature_snapshot || wf.author_signature_snapshot || null;
+    const authorSigSectionHtml = authorSnap
+      ? `<div style="margin-bottom:10px;">
+           <div style="font-size:0.76rem; font-weight:700; margin-bottom:6px;">Author Conforme Signature Snapshot</div>
+           ${formatAuthorSignatureHtml(authorSnap)}
+         </div>`
+      : "";
 
     const sigs = Array.isArray(wf.signatures) ? wf.signatures : [];
     const sigsHtml = sigs.length
@@ -1248,151 +1559,7 @@
 
     return `
       ${changeBannerHtml}
-
-      <!-- 1. Institutional Header & Course Info -->
-      <div class="srg-section-card">
-        <div class="srg-section-title">
-          <span>🏛️ I. Institutional Header &amp; Course Information</span>
-          <span class="srg-badge-info">Hash: ${_esc(_shortHash(changeInfo.current_hash || wf.current_hash || wf.content_hash))}</span>
-        </div>
-        <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px; font-size:0.8rem;">
-          <div>
-            <strong>${_esc(meta.university || "University of Southeastern Philippines")}</strong> &bull;
-            ${_esc(college)} &bull; ${_esc(meta.campus || "Obrero Campus")}
-          </div>
-          <div>
-            <strong>Version:</strong> ${_esc(meta.version_number || "2026-1.0")} (${_esc(meta.version_note || "New")})
-          </div>
-        </div>
-        <div class="srg-info-grid">
-          ${_renderKv("Course Code", courseCode)}
-          ${_renderKv("Course Title", courseTitle)}
-          ${_renderKv("Program(s)", programs)}
-          ${_renderKv("Section(s)", section)}
-          ${_renderKv("Semester / AY", semesterAy)}
-          ${_renderKv("Credit Units & Format", `${creditUnits}${meta.lec_lab ? " (" + meta.lec_lab + ")" : ""}`)}
-          ${_renderKv("Year Level / Schedule / Room", `${meta.year_level || "—"} | ${meta.schedule || "—"} | ${meta.room || "—"}`)}
-          ${_renderKv("Faculty in Charge", `${facultyName}${meta.faculty_email ? "\n" + meta.faculty_email : ""}${meta.consultation_hours ? "\nConsult: " + meta.consultation_hours : ""}`)}
-          ${_renderKv("Program Head / Dean", `Program Head: ${meta.program_head || "—"}\nDean: ${meta.dean_name || "—"}`)}
-        </div>
-        <div class="srg-info-grid" style="margin-top:10px;">
-          ${_renderKv("Course Description", meta.course_description)}
-          ${_renderKv("Pre-requisites & Co-requisites", prereqHtml)}
-          ${_renderKv("SDG Alignments", sdgHtml)}
-          ${_renderKv("Student Workload", meta.workload_description)}
-          ${_renderKv("Passing Grade Conditions", `${meta.passing_grade_conditions || "Minimum passing mark applies."}\nBase Passing Cutoff: ${meta.passing_percentage || 75}%`)}
-        </div>
-      </div>
-
-      <!-- 2. Course Learning Outcomes & Alignment -->
-      <div class="srg-section-card">
-        <div class="srg-section-title">
-          <span>🎯 II. Course Learning Outcomes (CLOs) &amp; PGO / PI / IGA / CDIO Alignment</span>
-          <span class="srg-badge-info">${clos.length} CLO(s)</span>
-        </div>
-        <div class="srg-table-wrap">
-          <table class="srg-table">
-            <thead>
-              <tr>
-                <th>CLO</th>
-                <th>Description</th>
-                <th>PGO</th>
-                <th>Performance Indicator (PI)</th>
-                <th>IGA</th>
-                <th>CDIO</th>
-                <th>I-E-D</th>
-                <th>Targets</th>
-              </tr>
-            </thead>
-            <tbody>${cloRowsHtml}</tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- 3. Assessment Activities & Grading Plan -->
-      <div class="srg-section-card">
-        <div class="srg-section-title">
-          <span>📊 III. Assessment Activities, Grading Plan &amp; Terms</span>
-          <span class="srg-badge-info">${_esc(gradingScheme)} &bull; ${_esc(termsSummary)}</span>
-        </div>
-        <div class="srg-table-wrap">
-          <table class="srg-table">
-            <thead>
-              <tr>
-                <th>Code</th>
-                <th>Type</th>
-                <th>Activity</th>
-                <th>Description</th>
-                <th>Aligned CLOs</th>
-                <th>Items / Scope</th>
-                <th>Weight</th>
-              </tr>
-            </thead>
-            <tbody>${actsRowsHtml}</tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- 4. Measurement Rubrics -->
-      <div class="srg-section-card">
-        <div class="srg-section-title">
-          <span>📐 IV. Measurement System (Rubrics)</span>
-          <span class="srg-badge-info">${rubrics.length} Rubric(s)</span>
-        </div>
-        ${rubricsHtml}
-      </div>
-
-      <!-- 5. Learning Plan Table -->
-      <div class="srg-section-card">
-        <div class="srg-section-title">
-          <span>📅 V. Course Learning Plan</span>
-          <span class="srg-badge-info">${lpRows.length} Row(s)</span>
-        </div>
-        <div class="srg-table-wrap">
-          <table class="srg-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Time Frame</th>
-                <th>Intended Learning Outcomes (ILO)</th>
-                <th>CLOs</th>
-                <th>Topics</th>
-                <th>TLA</th>
-                <th>Required Reading</th>
-                <th>Assessment Activities</th>
-              </tr>
-            </thead>
-            <tbody>${lpHtml}</tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- 6. References & Course Policies -->
-      <div class="srg-section-card">
-        <div class="srg-section-title">
-          <span>📚 VI. References &amp; Classroom Policies</span>
-        </div>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
-          <div>
-            <div style="font-size:0.78rem; font-weight:700; margin-bottom:6px;">References (${refs.length})</div>
-            <div class="srg-table-wrap">
-              <table class="srg-table">
-                <thead><tr><th>Code</th><th>Citation</th></tr></thead>
-                <tbody>${refsHtml}</tbody>
-              </table>
-            </div>
-          </div>
-          <div>
-            <div style="font-size:0.78rem; font-weight:700; margin-bottom:6px;">Classroom Policies (${pols.length})</div>
-            <div class="srg-table-wrap">
-              <table class="srg-table">
-                <thead><tr><th>#</th><th>Policy</th><th>Details</th></tr></thead>
-                <tbody>${polsHtml}</tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      </div>
+      ${renderSyllabusReaderHtml(data)}
 
       <!-- 7. Student Acknowledgment & Sealed Signatures -->
       <div class="srg-section-card">
@@ -1407,6 +1574,7 @@
             🔒 Student acknowledgment is below the 80% threshold (${totalAck}/${totalStu}, ${ackPct}%). Dean approval is blocked until at least ${minReq} students sign FM-USeP-MID-07.
           </div>
         ` : ""}
+        ${authorSigSectionHtml}
         ${sigsHtml}
       </div>
     `;
@@ -1813,6 +1981,8 @@
     IN_REVIEW_STATUSES: IN_REVIEW_STATUSES,
     isInReview: isInReview,
     renderChangesDetectedBannerHtml: renderChangesDetectedBannerHtml,
+    renderSyllabusReaderHtml: renderSyllabusReaderHtml,
+    formatAuthorSignatureHtml: formatAuthorSignatureHtml,
     bypassChangesFromUI: bypassChangesFromUI,
     openSyllabusInspectionModal: openSyllabusInspectionModal,
     closeSyllabusInspectionModal: closeSyllabusInspectionModal,

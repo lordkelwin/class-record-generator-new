@@ -30,6 +30,147 @@ logger = logging.getLogger(__name__)
 GEMINI_MODEL = "gemini-2.5-flash"
 GEMINI_TIMEOUT_SECONDS = 12
 
+ACTION_PLAN_FIELDS: Tuple[str, ...] = (
+    "observed_result_evidence",
+    "concrete_actions",
+    "target_metric",
+    "responsible_person",
+    "timeline",
+    "required_resources",
+    "verification_method",
+)
+
+ACTION_PLAN_FIELD_LABELS: Dict[str, str] = {
+    "observed_result_evidence": "Observed Result & Evidence",
+    "concrete_actions": "Concrete Actions",
+    "target_metric": "Target Metric",
+    "responsible_person": "Responsible Person",
+    "timeline": "Timeline",
+    "required_resources": "Required Resources",
+    "verification_method": "Verification Method",
+}
+
+
+def _get_gemini_model() -> str:
+    return (os.environ.get("GEMINI_MODEL") or GEMINI_MODEL or "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+
+
+def _parse_tag_list(raw: Any) -> List[str]:
+    """Parses CDIO / IGA tags from list, dict, or delimited string into a deduplicated ordered list."""
+    out: List[str] = []
+    seen = set()
+
+    def _add(tok: Any) -> None:
+        s = str(tok or "").strip()
+        if not s:
+            return
+        k = s.upper()
+        if k not in seen:
+            seen.add(k)
+            out.append(s)
+
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                _add(item.get("code") or item.get("id") or item.get("tag") or item.get("label"))
+            else:
+                for tok in re.split(r"[,;/|]+", str(item or "")):
+                    _add(tok)
+    elif isinstance(raw, dict):
+        for k, v in raw.items():
+            if v:
+                _add(k)
+    elif isinstance(raw, str):
+        for tok in re.split(r"[,;/|]+", raw):
+            _add(tok)
+    return out
+
+
+def _extract_cdio_iga_tags_for_clo(
+    co_id: str,
+    raw_co: Dict[str, Any],
+    description: str,
+    bp: Dict[str, Any],
+) -> Tuple[List[str], List[str]]:
+    """Extracts CDIO & IGA tags for a CLO from the CO dict, inline description, and blueprint mappings."""
+    cdio_raw: List[str] = []
+    iga_raw: List[str] = []
+    co_key = str(co_id or "").strip().upper()
+
+    for k in ("cdio_tags", "cdio_skills", "cdio", "cdio_codes"):
+        if raw_co.get(k):
+            cdio_raw.extend(_parse_tag_list(raw_co.get(k)))
+    for k in ("iga_tags", "iga_aligned", "iga", "iga_codes", "igas"):
+        if raw_co.get(k):
+            iga_raw.extend(_parse_tag_list(raw_co.get(k)))
+
+    # Blueprint-level mappings (e.g. bp["cdio_mapping"], bp["cdio"], bp["iga_mapping"], bp["iga"])
+    for map_key in ("cdio_mapping", "cdio_map", "cdio_by_clo", "cdio"):
+        mapping = bp.get(map_key)
+        if isinstance(mapping, dict):
+            for mk, mv in mapping.items():
+                if str(mk or "").strip().upper() == co_key:
+                    cdio_raw.extend(_parse_tag_list(mv))
+    for map_key in ("iga_mapping", "iga_map", "iga_by_clo", "iga"):
+        mapping = bp.get(map_key)
+        if isinstance(mapping, dict):
+            for mk, mv in mapping.items():
+                if str(mk or "").strip().upper() == co_key:
+                    iga_raw.extend(_parse_tag_list(mv))
+
+    # Inline regex markers in CLO description (e.g. "(CDIO Skills: 1.2, 2.1)", "(IGA: IGA1, IGA2)")
+    desc = str(description or "")
+    for m in re.finditer(r"CDIO(?:\s+Skills?)?\s*[:\-]\s*([0-9.,;\s]+)", desc, flags=re.IGNORECASE):
+        cdio_raw.extend(re.findall(r"\b[1-4]\.\d+(?:\.\d+)?\b", m.group(1)))
+    for m in re.finditer(r"\bIGA\s*[:\-]\s*([A-Za-z0-9.,;\s]+)", desc, flags=re.IGNORECASE):
+        for tok in re.findall(r"\b(?:IGA\s*\d+|\d+)\b", m.group(1), flags=re.IGNORECASE):
+            norm = re.sub(r"\s+", "", tok.upper())
+            iga_raw.append(norm if norm.startswith("IGA") else f"IGA{norm}")
+    for tok in re.findall(r"\bIGA\d+\b", desc, flags=re.IGNORECASE):
+        iga_raw.append(tok.upper())
+
+    # Optional crosswalk from cdio_iga_engine if PGO exists and tags are still empty
+    if (not cdio_raw or not iga_raw) and (raw_co.get("pgo_code") or raw_co.get("program_outcomes")):
+        try:
+            import cdio_iga_engine
+            pgo_raw = str(raw_co.get("pgo_code") or raw_co.get("program_outcomes") or "")
+            pgo_tokens = re.findall(r"\bPGO\s*\d+\b|\b[a-m]\b", pgo_raw, flags=re.IGNORECASE)
+            letter_cdio = getattr(cdio_iga_engine, "LETTER_PGO_TO_CDIO", {}) or {}
+            letter_iga = getattr(cdio_iga_engine, "LETTER_PGO_TO_IGA", {}) or {}
+            for tok in pgo_tokens:
+                lk = tok.strip().lower()
+                if not cdio_raw and lk in letter_cdio:
+                    cdio_raw.extend(letter_cdio[lk])
+                if not iga_raw and lk in letter_iga:
+                    iga_raw.extend(letter_iga[lk])
+        except Exception:
+            pass
+
+    return _parse_tag_list(cdio_raw), _parse_tag_list(iga_raw)
+
+
+def format_action_plan_text(plan: Dict[str, Any]) -> str:
+    """Formats a 7-field structured Action Plan dict into clean readable text for legacy single-field consumers."""
+    if not isinstance(plan, dict):
+        return str(plan or "").strip()
+    lines: List[str] = []
+    for key in ACTION_PLAN_FIELDS:
+        val = str(plan.get(key) or "").strip()
+        if val:
+            label = ACTION_PLAN_FIELD_LABELS.get(key, key.replace("_", " ").title())
+            lines.append(f"{label}: {val}")
+    return "\n".join(lines)
+
+
+def _normalize_action_plan(raw_plan: Any, fallback_plan: Dict[str, str]) -> Dict[str, str]:
+    """Ensures all 7 exact structured action plan fields are present and non-empty strings."""
+    src = raw_plan if isinstance(raw_plan, dict) else {}
+    out: Dict[str, str] = {}
+    for key in ACTION_PLAN_FIELDS:
+        val = str(src.get(key) or "").strip()
+        out[key] = val if val else str(fallback_plan.get(key) or "").strip()
+    return out
+
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
     try:
@@ -452,8 +593,10 @@ def compute_clo_metrics(
                     failed_count += 1
 
         pass_pct = round((passed_count / total_students) * 100.0, 2) if (total_students > 0 and scored_students > 0) else 0.0
+        gap_pct = round(target_class_pass_pct - pass_pct, 1) if scored_students > 0 else 0.0
         weighted_avg = round(float(overall_weighted.get(co_id, 0.0) or 0.0), 2) if scored_students > 0 else 0.0
         attained = bool(scored_students > 0 and total_students > 0 and pass_pct >= target_class_pass_pct)
+        cdio_tags, iga_tags = _extract_cdio_iga_tags_for_clo(co_id, raw_co, str(co.description or ""), bp)
 
         sa_breakdown: Dict[str, Dict[str, Any]] = {}
         aligned_sa_list: List[Dict[str, Any]] = []
@@ -539,9 +682,12 @@ def compute_clo_metrics(
             "passed_count": passed_count,
             "failed_count": failed_count,
             "pass_pct": pass_pct,
+            "gap_pct": gap_pct,
             "weighted_avg_pct": weighted_avg,
             "attained": attained,
             "has_scores": scored_students > 0,
+            "cdio_tags": cdio_tags,
+            "iga_tags": iga_tags,
             "weakest_sa_components": weakest_sa_components,
             "weakest_sa_label": weakest_sa_label,
             "sa_breakdown": sa_breakdown,
@@ -558,8 +704,262 @@ def _truncate_phrase(text: str, max_len: int = 90) -> str:
     return clean[: max_len - 3].rstrip() + "..."
 
 
+def _build_deterministic_action_plan_for_clo(
+    m: Dict[str, Any],
+    course_meta: Optional[Dict[str, Any]] = None,
+) -> Dict[str, str]:
+    """
+    Builds a deeply data-grounded, 7-field structured Action Plan for a single CLO metric dict.
+    Zero generic boilerplate: cites exact CLO code, description, pass%, target%, gap%, student counts,
+    weakest FA/SA component scores, uploaded evidence filenames/snippets, and PGO/PI/CDIO/IGA tags.
+    """
+    meta = course_meta if isinstance(course_meta, dict) else {}
+    course_code = str(meta.get("course_code") or "").strip()
+    course_title = str(meta.get("course_title") or "").strip()
+    course_label = f"{course_code} ({course_title})" if (course_code and course_title) else (course_code or course_title or "this course")
+    section_str = str(meta.get("section") or "").strip()
+    semester_ay = str(meta.get("semester_ay") or "").strip()
+    instructor_name = str(meta.get("faculty_name") or "").strip()
+
+    co_id = str(m.get("co_id") or "CLO").strip()
+    desc_raw = " ".join(str(m.get("description") or co_id).split())
+    desc_short = _truncate_phrase(desc_raw, 110)
+    total = int(m.get("total_students") or 0)
+    scored = int(m.get("scored_students") or 0)
+    passed = int(m.get("passed_count") or 0)
+    failed = int(m.get("failed_count") or 0)
+    pass_pct = float(m.get("pass_pct") or 0.0)
+    tgt_class = float(m.get("target_class_pass_pct") or 50.0)
+    tgt_score = float(m.get("target_score_pct") or 75.0)
+    gap_pct = float(m.get("gap_pct") if m.get("gap_pct") is not None else (round(tgt_class - pass_pct, 1) if scored > 0 else 0.0))
+    weighted_avg = float(m.get("weighted_avg_pct") or 0.0)
+    attained = bool(m.get("attained"))
+    has_scores = bool(m.get("has_scores") and total > 0 and scored > 0)
+
+    pgo_code = str(m.get("pgo_code") or "").strip()
+    pi_text = _truncate_phrase(str(m.get("performance_indicator") or "").strip(), 95)
+    cdio_tags = [str(t).strip() for t in (m.get("cdio_tags") or []) if str(t).strip()]
+    iga_tags = [str(t).strip() for t in (m.get("iga_tags") or []) if str(t).strip()]
+
+    tag_bits: List[str] = []
+    if pgo_code:
+        tag_bits.append(f"PGO: {pgo_code}")
+    if pi_text:
+        tag_bits.append(f"PI: {pi_text}")
+    if cdio_tags:
+        tag_bits.append(f"CDIO: {', '.join(cdio_tags[:6])}")
+    if iga_tags:
+        tag_bits.append(f"IGA: {', '.join(iga_tags[:5])}")
+    tags_clause = f" [{' | '.join(tag_bits)}]" if tag_bits else ""
+
+    weakest_comps = m.get("weakest_sa_components") or []
+    sa_breakdown = m.get("sa_breakdown") if isinstance(m.get("sa_breakdown"), dict) else {}
+    aligned_sa_labels = [
+        f"{v.get('label') or k} ({float(v.get('pass_pct') or 0.0):.1f}%)"
+        for k, v in sa_breakdown.items()
+        if isinstance(v, dict)
+    ]
+    weakest_label = str(m.get("weakest_sa_label") or "").strip()
+    if not weakest_label and weakest_comps:
+        weakest_label = ", ".join(
+            f"{w.get('label', 'SA')} ({float(w.get('pass_pct') or 0.0):.1f}%)" for w in weakest_comps
+        )
+    weakest_names = ", ".join(
+        str(w.get("label") or w.get("sa_code") or "SA") for w in weakest_comps[:2]
+    ) or (
+        ", ".join(str(v.get("label") or k) for k, v in list(sa_breakdown.items())[:2] if isinstance(v, dict))
+        or "aligned summative assessments"
+    )
+
+    ev = m.get("evidence") if isinstance(m.get("evidence"), dict) else {}
+    up_files = [u for u in (ev.get("uploaded_files") or []) if isinstance(u, dict)]
+    miss_items = ev.get("missing_assessments") or []
+    up_refs_ctx = [_format_uploaded_evidence_ref(u, include_context=True) for u in up_files[:3]]
+    up_refs_short = [_format_uploaded_evidence_ref(u, include_context=False) for u in up_files[:3]]
+    miss_labels = [_format_missing_evidence_label(mi) for mi in miss_items[:3]]
+
+    ev_clause = ""
+    if up_refs_ctx:
+        ev_clause += f" Uploaded FA/SA evidence: {'; '.join(up_refs_ctx)}."
+    if miss_labels:
+        ev_clause += f" Pending evidence upload(s): {', '.join(miss_labels)}."
+
+    term_context = f" ({semester_ay})" if semester_ay else ""
+    sec_context = f" [{section_str}]" if section_str else ""
+    resp_person = (
+        f"Course Instructor ({instructor_name}) / Program Head"
+        if instructor_name
+        else "Course Instructor / Program Head"
+    )
+
+    # Tailor instructional strategy keywords to the CLO description
+    desc_low = desc_raw.lower()
+    if any(kw in desc_low for kw in ("design", "develop", "create", "build", "prototype", "synthesize")):
+        focus_intervention = "staged design-studio critiques, rubric-aligned prototype checkpoints, and peer design reviews"
+    elif any(kw in desc_low for kw in ("experiment", "lab", "test", "measure", "simulate", "software", "tool")):
+        focus_intervention = "guided pre-lab walkthroughs, simulation troubleshooting checklists, and supervised hands-on verification"
+    elif any(kw in desc_low for kw in ("analyze", "derive", "calculate", "solve", "evaluate", "model", "compute")):
+        focus_intervention = "step-by-step worked derivations, prerequisite concept refreshers, and timed multi-step problem-solving clinics"
+    else:
+        focus_intervention = "concept-mapping scaffolding, annotated exemplars, and short formative mastery checks"
+
+    if not has_scores:
+        observed = (
+            f"{course_label}{sec_context}{term_context} — {co_id} ({desc_short}){tags_clause}: "
+            f"Pending Class Record score encoding ({scored}/{total} students scored; "
+            f"target >= {tgt_class:.1f}% achieving >= {tgt_score:.0f}% Base-50; gap: 0.0% pending baseline)."
+            f"{ev_clause}"
+        )
+        actions = (
+            f"1) Encode all student scores for {co_id} aligned components ({weakest_names}) in Step 4 (Class Record). "
+            f"2) Prepare {focus_intervention} linked to {desc_short}. "
+            f"3) Verify Table of Specifications (TOS) alignment and grading rubrics{tags_clause}"
+            + (f" and upload missing artifact(s) for {', '.join(miss_labels)}." if miss_labels else ".")
+        )
+        target = (
+            f"Establish baseline {co_id} attainment and achieve >= {tgt_class:.1f}% of enrolled students "
+            f"scoring >= {tgt_score:.0f}% Base-50 on {weakest_names}"
+        )
+        timeline = (
+            f"Current Term ({semester_ay}) — Encode Scores Before Midterm/Final Grade Submission; "
+            f"Baseline Review & 1-Year CQI Revisit Scheduled Next Offering"
+            if semester_ay
+            else "Current Term (Weeks 1–16; Score Encoding Before Final Submission)"
+        )
+        resources_parts = [f"Step 4 Class Record ({course_code or 'Course'})", f"Aligned assessment tools ({weakest_names})"]
+        if up_refs_short:
+            resources_parts.append(f"Uploaded files: {'; '.join(up_refs_short)}")
+        if miss_labels:
+            resources_parts.append(f"Pending uploads to collect: {', '.join(miss_labels)}")
+        resources_parts.append("TOS matrix, scoring rubrics, and worked exemplar handouts")
+        verification = (
+            f"Verify live {co_id} Base-50 pass rate in Step 4/Step 7 (FM-USeP-MID-10) after score encoding, "
+            f"confirming all expected FA/SA evidence files are archived for the 1-Year CQI Revisit comparison."
+        )
+    elif not attained:
+        target_goal = round(max(tgt_class, min(95.0, max(pass_pct + 20.0, tgt_class + 5.0))), 1)
+        if target_goal > 100.0:
+            target_goal = 100.0
+        sa_detail = f" Aligned SA breakdown: {', '.join(aligned_sa_labels)}." if aligned_sa_labels else ""
+        observed = (
+            f"{course_label}{sec_context}{term_context} — {co_id} NOT ATTAINED ({desc_short}){tags_clause}: "
+            f"{pass_pct:.1f}% ({passed}/{total} students) achieved >= {tgt_score:.0f}% Base-50 vs. "
+            f"{tgt_class:.1f}% target (gap: {gap_pct:.1f}%; Weighted Avg: {weighted_avg:.2f}%; {failed} failing). "
+            f"Weakest FA/SA component(s): {weakest_label or weakest_names}.{sa_detail}{ev_clause}"
+        )
+        ev_step = (
+            f" Audit attached instrument(s) ({'; '.join(up_refs_short)}) for item discrimination & scaffolding gaps"
+            if up_refs_short
+            else f" Review question clarity and cognitive-level alignment in {weakest_names}"
+        )
+        if miss_labels:
+            ev_step += f" and upload missing evidence for {', '.join(miss_labels)}"
+        actions = (
+            f"1) Prerequisite & Scaffolding Review: Run a targeted diagnostic recap covering foundational skills behind {co_id} ({desc_short}) before introducing higher-complexity tasks. "
+            f"2) Instructional Intervention: Deliver {focus_intervention}, dedicating extra tutorial/lab consultation hours for the {failed} below-target student(s). "
+            f"3) Assessment-Design Alignment:{ev_step}; insert 1–2 graded formative checkpoints mapped to {co_id}{tags_clause} prior to {weakest_names}."
+        )
+        target = (
+            f"Raise {co_id} attainment in {course_code or 'course'} from {pass_pct:.1f}% to >= {target_goal:.1f}% "
+            f"(closing the {gap_pct:.1f}% gap vs. {tgt_class:.1f}% target) on {weakest_names}"
+        )
+        timeline = (
+            f"Next Offering ({'Same Semester Next AY after ' + semester_ay if semester_ay else 'Upcoming Term'}; "
+            f"Weeks 1–4 Diagnostic Recap, Weeks 5–8 Formative Check-In & Mid-Semester Audit, Weeks 12–16 Final Evaluation)"
+        )
+        resources_parts = [
+            f"Linked FA/SA instruments ({weakest_names})",
+            "Annotated worked-problem sets, remediation worksheets & consultation schedule",
+            f"Analytic scoring rubrics aligned to {co_id}{(' / ' + ', '.join(cdio_tags[:3])) if cdio_tags else ''}",
+        ]
+        if up_refs_short:
+            resources_parts.append(f"Archived evidence: {'; '.join(up_refs_short)}")
+        if miss_labels:
+            resources_parts.append(f"Missing uploads required: {', '.join(miss_labels)}")
+        verification = (
+            f"Compare next-offering {co_id} pass rate, weighted average, and weakest-component ({weakest_names}) score "
+            f"against baseline {pass_pct:.1f}% ({passed}/{total}) via FM-USeP-MID-10 & Step 4 Class Record, "
+            f"student Course Exit Survey confidence rating, and the mandatory 1-Year CQI Revisit audit by Program Head."
+        )
+    else:
+        stretch_goal = round(min(100.0, max(pass_pct + 5.0, tgt_class + 10.0)), 1)
+        margin_note = (
+            f"exceeding target by {abs(gap_pct):.1f}% (gap: {gap_pct:.1f}%)"
+            if gap_pct <= 0
+            else f"gap: {gap_pct:.1f}%"
+        )
+        sa_detail = f" Aligned SA breakdown: {', '.join(aligned_sa_labels)}." if aligned_sa_labels else ""
+        observed = (
+            f"{course_label}{sec_context}{term_context} — {co_id} ATTAINED ({desc_short}){tags_clause}: "
+            f"{pass_pct:.1f}% ({passed}/{total} students) achieved >= {tgt_score:.0f}% Base-50 vs. "
+            f"{tgt_class:.1f}% target ({margin_note}; Weighted Avg: {weighted_avg:.2f}%; {failed} below threshold). "
+            f"Lowest component: {weakest_label or weakest_names}.{sa_detail}{ev_clause}"
+        )
+        if failed > 0 or pass_pct < (tgt_class + 15.0):
+            actions = (
+                f"1) Sustain core instructional delivery for {co_id} ({desc_short}) while strengthening {focus_intervention} before {weakest_names}. "
+                f"2) Provide targeted consultation drills for the {failed} student(s) still below {tgt_score:.0f}% Base-50. "
+                f"3) Add enrichment challenge problems aligned to {co_id}{tags_clause}"
+                + (f" and archive pending evidence for {', '.join(miss_labels)}." if miss_labels else ".")
+            )
+        else:
+            actions = (
+                f"1) Maintain current rubric-aligned teaching and assessment design for {co_id} ({desc_short}) across {weakest_names}. "
+                f"2) Embed higher-order case studies or engineering design extensions mapped to {co_id}{tags_clause}. "
+                f"3) Document high-performing exemplars as peer-learning references"
+                + (f" and complete upload(s) for {', '.join(miss_labels)}." if miss_labels else ".")
+            )
+        target = (
+            f"Sustain {co_id} attainment >= {tgt_class:.1f}% and lift performance from {pass_pct:.1f}% to >= {stretch_goal:.1f}% "
+            f"on {weakest_names} while reducing below-threshold count from {failed}"
+        )
+        timeline = (
+            f"Next Offering ({'Same Semester Next AY after ' + semester_ay if semester_ay else 'Upcoming Term'}; "
+            f"Weeks 1–8 Formative Calibration, Week 16 Evaluation & 1-Year CQI Revisit)"
+        )
+        resources_parts = [
+            f"Current SA/FA instruments ({weakest_names})",
+            "Enrichment case studies, exemplar student outputs & updated Part X references",
+            f"Rubrics aligned to {co_id}{(' / ' + ', '.join(cdio_tags[:3])) if cdio_tags else ''}",
+        ]
+        if up_refs_short:
+            resources_parts.append(f"Archived evidence: {'; '.join(up_refs_short)}")
+        if miss_labels:
+            resources_parts.append(f"Pending uploads to archive: {', '.join(miss_labels)}")
+        verification = (
+            f"Track {co_id} attainment stability and weakest-component ({weakest_names}) scores in the next offering's "
+            f"FM-USeP-MID-10 report and Course Exit Survey, validated during the 1-Year CQI Revisit against the "
+            f"{pass_pct:.1f}% ({passed}/{total}) baseline."
+        )
+
+    return {
+        "observed_result_evidence": observed,
+        "concrete_actions": actions,
+        "target_metric": target,
+        "responsible_person": resp_person,
+        "timeline": timeline,
+        "required_resources": "; ".join(resources_parts) + ".",
+        "verification_method": verification,
+    }
+
+
+def _build_deterministic_action_plans(
+    clo_metrics: List[Dict[str, Any]],
+    course_meta: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Dict[str, str]]:
+    """Builds a dict mapping each co_id -> 7-field structured Action Plan dict."""
+    plans: Dict[str, Dict[str, str]] = {}
+    for m in clo_metrics:
+        co_id = str(m.get("co_id") or "").strip()
+        if not co_id:
+            continue
+        plans[co_id] = _build_deterministic_action_plan_for_clo(m, course_meta=course_meta)
+    return plans
+
+
 def _build_deterministic_narratives(
     clo_metrics: List[Dict[str, Any]],
+    course_meta: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, str], Dict[str, str], Dict[str, str], str]:
     """Generates concrete, data-driven per-CLO remarks, actions needed, failed-CLO action taken, and general remarks."""
     remarks_by_clo: Dict[str, str] = {}
@@ -737,16 +1137,20 @@ def _call_gemini_for_clo_narratives(
             "description": m["description"],
             "pgo_code": m["pgo_code"],
             "performance_indicator": m["performance_indicator"],
+            "cdio_tags": m.get("cdio_tags") or [],
+            "iga_tags": m.get("iga_tags") or [],
             "total_students": m["total_students"],
             "scored_students": m["scored_students"],
             "passed_count": m["passed_count"],
             "failed_count": m["failed_count"],
             "pass_pct": m["pass_pct"],
+            "gap_pct": m.get("gap_pct", 0.0),
             "weighted_avg_pct": m["weighted_avg_pct"],
             "target_class_pass_pct": m["target_class_pass_pct"],
             "target_score_pct": m["target_score_pct"],
             "attained": m["attained"],
             "weakest_sa_components": m["weakest_sa_components"],
+            "sa_breakdown": m.get("sa_breakdown") or {},
             "uploaded_evidence": [
                 {
                     "assessment_code": u.get("assessment_code", ""),
@@ -772,23 +1176,33 @@ def _call_gemini_for_clo_narratives(
     prompt = (
         "You are an Outcome-Based Education (OBE) assessment specialist at the University of Southeastern Philippines (USeP).\n"
         "Based strictly on the verified Class Record attainment metrics below, write concise, evidence-based "
-        "CLO Evaluation Remarks, concrete Actions Needed, Action Taken for any failed CLO, and Overall General Remarks.\n"
+        "CLO Evaluation Remarks, concrete Actions Needed, Action Taken for any failed CLO, Overall General Remarks, "
+        "AND a deeply data-grounded 7-field structured Action Plan per CLO.\n"
         "Rules:\n"
         "- Cite the exact attainment status (ATTAINED or NOT ATTAINED), pass_pct%, passed/total student counts, "
-        "target_class_pass_pct%, weighted_avg_pct%, and weakest summative component when applicable.\n"
+        "target_class_pass_pct%, gap_pct%, weighted_avg_pct%, and weakest summative component when applicable.\n"
+        "- Cite PGO/PI/CDIO/IGA tags when present.\n"
         "- When uploaded_evidence is non-empty for a CLO, explicitly cite the specific uploaded FA/SA assessment instrument(s) "
-        "(and relevant context_snippet if present); if missing_evidence is listed, add a brief non-blocking note that no file is uploaded yet.\n"
+        "(filename and relevant context_snippet if present); if missing_evidence is listed, add a brief non-blocking note that no file is uploaded yet.\n"
         "- For every CLO with attained == false and scored_students > 0, populate action_taken_by_clo[co_id] with a "
         "concrete, course-specific Action Taken intervention (1-2 sentences referencing the CLO outcome, actual vs. "
         "target attainment, failed/total count, and weakest summative component). For attained or unscored CLOs, set "
         "action_taken_by_clo[co_id] to \"\".\n"
-        "- Keep each remark and action concise (1-2 clear academic sentences).\n"
-        "- Return ONLY valid JSON with exact keys: remarks_by_clo (object keyed by co_id), "
-        "actions_needed_by_clo (object keyed by co_id), action_taken_by_clo (object keyed by co_id), general_remarks (string).\n\n"
+        "- For EVERY CLO in action_plans_by_clo[co_id], return ALL 7 exact non-empty string keys:\n"
+        "  1. observed_result_evidence (exact CLO/metric figures, gap %, passing/failing counts, weakest FA/SA item scores, uploaded evidence context)\n"
+        "  2. concrete_actions (step-by-step instructional, assessment-design, lab, tutorial, scaffolding, or prerequisite interventions tailored to the course/outcome)\n"
+        "  3. target_metric (quantified next-offering target, e.g. 'Raise CLO2 attainment from 45.0% to >= 75.0% on Exam 1 & Quiz 3')\n"
+        "  4. responsible_person (e.g. 'Course Instructor / Program Head')\n"
+        "  5. timeline (specific term/weeks milestone, e.g. 'Next Offering (Weeks 1-8; Mid-Semester Check-In)')\n"
+        "  6. required_resources (linked FA/SA instruments, handouts, tools, rubrics, or lab resources)\n"
+        "  7. verification_method (how implementation will be measured including 1-Year CQI Revisit comparison)\n"
+        "- Return ONLY valid JSON with exact top-level keys: remarks_by_clo, actions_needed_by_clo, action_taken_by_clo, "
+        "action_plans_by_clo, general_remarks.\n\n"
         f"Course Context & Metrics JSON:\n{json.dumps({'course': course_meta, 'clo_metrics': compact_metrics}, ensure_ascii=False)}"
     )
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={api_key}"
+    model_name = _get_gemini_model()
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -840,15 +1254,25 @@ def generate_clo_narratives(
     existing_remarks = existing_rep.get("remarks_by_clo") if isinstance(existing_rep.get("remarks_by_clo"), dict) else {}
     existing_actions = existing_rep.get("actions_needed_by_clo") if isinstance(existing_rep.get("actions_needed_by_clo"), dict) else {}
     existing_action_taken = existing_rep.get("action_taken_by_clo") if isinstance(existing_rep.get("action_taken_by_clo"), dict) else {}
+    existing_action_plans = existing_rep.get("action_plans_by_clo") if isinstance(existing_rep.get("action_plans_by_clo"), dict) else {}
     existing_auto = existing_rep.get("auto_generated_by_clo") if isinstance(existing_rep.get("auto_generated_by_clo"), dict) else {}
     existing_general = str(existing_rep.get("general_remarks") or "")
     manual_general = bool(existing_rep.get("manual_general_remarks", False))
+
+    course_meta = {
+        "course_code": (doc_or_bp.get("course_code") if isinstance(doc_or_bp, dict) else None) or meta.get("course_code") or "",
+        "course_title": (doc_or_bp.get("course_title") if isinstance(doc_or_bp, dict) else None) or meta.get("course_title") or "",
+        "section": (doc_or_bp.get("section") if isinstance(doc_or_bp, dict) else None) or meta.get("section") or "",
+        "semester_ay": (doc_or_bp.get("semester_ay") if isinstance(doc_or_bp, dict) else None) or meta.get("semester_ay") or "",
+        "faculty_name": (doc_or_bp.get("faculty_name") if isinstance(doc_or_bp, dict) else None) or meta.get("faculty_name") or "",
+    }
 
     score_sig = compute_score_signature(bp)
     clo_metrics, sa_rows, overall_weighted = compute_clo_metrics(
         doc_or_bp, assessment_uploads=assessment_uploads
     )
-    det_remarks, det_actions, det_action_taken, det_general = _build_deterministic_narratives(clo_metrics)
+    det_remarks, det_actions, det_action_taken, det_general = _build_deterministic_narratives(clo_metrics, course_meta=course_meta)
+    det_action_plans = _build_deterministic_action_plans(clo_metrics, course_meta=course_meta)
     metrics_by_id = {m["co_id"]: m for m in clo_metrics}
 
     # Decide which CLOs are eligible for auto-update
@@ -859,10 +1283,14 @@ def generate_clo_narratives(
             eligible_clos[co_id] = True
         else:
             flag = existing_auto.get(co_id)
+            has_existing_plan = isinstance(existing_action_plans.get(co_id), dict) and any(
+                str(existing_action_plans[co_id].get(k) or "").strip() for k in ACTION_PLAN_FIELDS
+            )
             has_existing_text = bool(
                 str(existing_remarks.get(co_id) or "").strip()
                 or str(existing_actions.get(co_id) or "").strip()
                 or str(existing_action_taken.get(co_id) or "").strip()
+                or has_existing_plan
             )
             eligible_clos[co_id] = (flag is not False) or (not has_existing_text)
 
@@ -874,37 +1302,40 @@ def generate_clo_narratives(
     api_key = str(gemini_api_key or os.environ.get("GEMINI_API_KEY") or "").strip()
     ai_payload: Optional[Dict[str, Any]] = None
     if use_ai and api_key and (any(eligible_clos.values()) or eligible_general):
-        course_meta = {
-            "course_code": (doc_or_bp.get("course_code") if isinstance(doc_or_bp, dict) else None) or meta.get("course_code") or "",
-            "course_title": (doc_or_bp.get("course_title") if isinstance(doc_or_bp, dict) else None) or meta.get("course_title") or "",
-            "section": (doc_or_bp.get("section") if isinstance(doc_or_bp, dict) else None) or meta.get("section") or "",
-            "semester_ay": (doc_or_bp.get("semester_ay") if isinstance(doc_or_bp, dict) else None) or meta.get("semester_ay") or "",
-        }
         ai_payload = _call_gemini_for_clo_narratives(course_meta, clo_metrics, api_key)
 
     ai_remarks = ai_payload.get("remarks_by_clo") if isinstance(ai_payload, dict) and isinstance(ai_payload.get("remarks_by_clo"), dict) else {}
     ai_actions = ai_payload.get("actions_needed_by_clo") if isinstance(ai_payload, dict) and isinstance(ai_payload.get("actions_needed_by_clo"), dict) else {}
     ai_action_taken = ai_payload.get("action_taken_by_clo") if isinstance(ai_payload, dict) and isinstance(ai_payload.get("action_taken_by_clo"), dict) else {}
+    ai_action_plans = ai_payload.get("action_plans_by_clo") if isinstance(ai_payload, dict) and isinstance(ai_payload.get("action_plans_by_clo"), dict) else {}
     ai_general = str(ai_payload.get("general_remarks") or "").strip() if isinstance(ai_payload, dict) else ""
 
     final_remarks: Dict[str, str] = {}
     final_actions: Dict[str, str] = {}
     final_action_taken: Dict[str, str] = {}
+    final_action_plans: Dict[str, Dict[str, str]] = {}
     final_auto: Dict[str, bool] = {}
     used_ai_anywhere = False
 
     for co_id in co_ids:
         m = metrics_by_id.get(co_id, {})
         is_failed = bool(m.get("has_scores") and not m.get("attained"))
+        det_plan = det_action_plans.get(co_id, _build_deterministic_action_plan_for_clo(m, course_meta=course_meta))
         if eligible_clos.get(co_id, True):
             ai_r = str(ai_remarks.get(co_id) or "").strip()
             ai_a = str(ai_actions.get(co_id) or "").strip()
             ai_at = str(ai_action_taken.get(co_id) or "").strip() if is_failed else ""
-            if ai_r or ai_a or ai_at:
+            raw_ai_plan = ai_action_plans.get(co_id)
+            has_ai_plan_text = isinstance(raw_ai_plan, dict) and any(
+                str(raw_ai_plan.get(k) or "").strip() for k in ACTION_PLAN_FIELDS
+            )
+            if ai_r or ai_a or ai_at or has_ai_plan_text:
                 used_ai_anywhere = True
+            plan_merged = _normalize_action_plan(raw_ai_plan, det_plan)
+            final_action_plans[co_id] = plan_merged
             final_remarks[co_id] = ai_r or det_remarks.get(co_id, "")
-            final_actions[co_id] = ai_a or det_actions.get(co_id, "")
-            final_action_taken[co_id] = (ai_at or det_action_taken.get(co_id, "")) if is_failed else ""
+            final_actions[co_id] = ai_a or det_actions.get(co_id, "") or format_action_plan_text(plan_merged)
+            final_action_taken[co_id] = (ai_at or det_action_taken.get(co_id, "") or plan_merged.get("concrete_actions", "")) if is_failed else ""
             final_auto[co_id] = True
         else:
             final_remarks[co_id] = str(existing_remarks.get(co_id) or det_remarks.get(co_id, ""))
@@ -913,6 +1344,8 @@ def generate_clo_narratives(
                 final_action_taken[co_id] = str(existing_action_taken.get(co_id) or "")
             else:
                 final_action_taken[co_id] = det_action_taken.get(co_id, "") if is_failed else ""
+            existing_plan = existing_action_plans.get(co_id)
+            final_action_plans[co_id] = _normalize_action_plan(existing_plan, det_plan)
             final_auto[co_id] = False
 
     # Preserve any extra keys in existing_auto/existing_remarks if outside current outcomes
@@ -933,6 +1366,7 @@ def generate_clo_narratives(
         "remarks_by_clo": final_remarks,
         "actions_needed_by_clo": final_actions,
         "action_taken_by_clo": final_action_taken,
+        "action_plans_by_clo": final_action_plans,
         "general_remarks": final_general,
         "auto_generated_by_clo": final_auto,
         "auto_generated_general_remarks": final_auto_general,
@@ -1018,7 +1452,11 @@ def refresh_clo_narratives_on_score_change(
 
     existing_rep = bp.get("clo_report") if isinstance(bp.get("clo_report"), dict) else {}
     current_sig = compute_score_signature(bp)
-    has_any_text = bool(existing_rep.get("remarks_by_clo")) and bool(existing_rep.get("actions_needed_by_clo"))
+    has_any_text = (
+        bool(existing_rep.get("remarks_by_clo"))
+        and bool(existing_rep.get("actions_needed_by_clo"))
+        and bool(existing_rep.get("action_plans_by_clo"))
+    )
 
     if not force_regenerate and existing_rep.get("score_signature") == current_sig and has_any_text:
         return False
@@ -1030,6 +1468,7 @@ def refresh_clo_narratives_on_score_change(
     clo_rep["remarks_by_clo"] = generated["remarks_by_clo"]
     clo_rep["actions_needed_by_clo"] = generated["actions_needed_by_clo"]
     clo_rep["action_taken_by_clo"] = generated["action_taken_by_clo"]
+    clo_rep["action_plans_by_clo"] = generated.get("action_plans_by_clo") or {}
     clo_rep["general_remarks"] = generated["general_remarks"]
     clo_rep["auto_generated_by_clo"] = generated["auto_generated_by_clo"]
     clo_rep["auto_generated_general_remarks"] = generated["auto_generated_general_remarks"]

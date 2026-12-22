@@ -70,4 +70,29 @@
       &larr; Back to Faculty Portal
     </a>
   </div>
+  <script src="/static/auth_session_cleanup.js"></script>
+  <script>
+    (function () {
+      function runCleanup() {
+        if (window.UsepAuthSession && typeof window.UsepAuthSession.clearClientAuthState === "function") {
+          window.UsepAuthSession.clearClientAuthState({ preserveTheme: true });
+        }
+      }
+      try {
+        var params = new URLSearchParams(window.location.search);
+        if (params.has("signed_out") || params.has("reason")) {
+          runCleanup();
+          document.addEventListener("DOMContentLoaded", function () {
+            if (window.UsepGoogleAuth && typeof window.UsepGoogleAuth.signOutFirebase === "function") {
+              window.UsepGoogleAuth.signOutFirebase();
+            }
+          });
+        }
+      } catch (_) {}
+      var form = document.querySelector('form[action*="login"]');
+      if (form) {
+        form.addEventListener("submit", runCleanup);
+      }
+    })();
+  </script>
 {% endblock %}

@@ -428,7 +428,10 @@ class TestGoogleAuthAndSessions(unittest.TestCase):
 
                 removed = session_tracker.remove_session("faculty:faculty_tano", "fs-sid-2")
                 self.assertTrue(removed)
-                self.assertIsNone(firebase_persistence.get_active_session("faculty:faculty_tano", "fs-sid-2"))
+                tombstone = firebase_persistence.get_active_session("faculty:faculty_tano", "fs-sid-2")
+                self.assertIsNotNone(tombstone)
+                self.assertTrue(tombstone.get("revoked"))
+                self.assertTrue(session_tracker.is_session_revoked("faculty:faculty_tano", "fs-sid-2"))
         finally:
             firebase_persistence.set_firestore_client_for_tests(None)
 

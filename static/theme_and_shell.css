@@ -471,6 +471,949 @@
 }
 
 /* --------------------------------------------------------------------------
+   4B. Two-Part Syllabus Inspection & FM-USeP-MID-02 Modal (Light Base)
+   -------------------------------------------------------------------------- */
+.eval-modal-box {
+  max-width: 1520px !important;
+  width: 97vw !important;
+  height: 94vh;
+  max-height: 94vh !important;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0 !important;
+}
+
+.eval-modal-header {
+  background: linear-gradient(135deg, #1e3a8a 0%, #0f172a 100%);
+  color: #ffffff;
+  padding: 12px 20px;
+  border-radius: 10px 10px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.eval-modal-subtitle {
+  font-size: 0.74rem;
+  color: rgba(226, 232, 240, 0.88);
+  margin-top: 2px;
+}
+
+.eval-mobile-tabs {
+  display: none;
+  gap: 0;
+  border-bottom: 1px solid #cbd5e1;
+  background: #f1f5f9;
+  flex-shrink: 0;
+}
+
+.eval-mobile-tab {
+  flex: 1 1 50%;
+  border: none;
+  border-bottom: 3px solid transparent;
+  background: transparent;
+  color: #475569;
+  font-size: 0.8rem;
+  font-weight: 700;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+
+.eval-mobile-tab.active {
+  background: #ffffff;
+  color: #1e3a8a;
+  border-bottom-color: #1d4ed8;
+}
+
+.eval-split-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background: #f8fafc;
+}
+
+.eval-split-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+#evalSyllabusReaderPane {
+  background: #f1f5f9;
+  border-right: 1px solid #cbd5e1;
+}
+
+#evalReviewFormPane {
+  background: #ffffff;
+}
+
+.eval-pane-header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 14px;
+  background: #e2e8f0;
+  border-bottom: 1px solid #cbd5e1;
+  color: #0f172a;
+  font-size: 0.8rem;
+}
+
+.eval-pane-header-sub {
+  font-size: 0.72rem;
+  color: #475569;
+  margin-left: 8px;
+  font-weight: 500;
+}
+
+.eval-mobile-jump-btn {
+  display: none;
+}
+
+.eval-syllabus-reader-content {
+  padding: 14px;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: #0f172a;
+}
+
+.eval-reader-loading,
+.eval-reader-empty {
+  padding: 18px;
+  text-align: center;
+  color: #64748b;
+  font-style: italic;
+}
+
+.eval-reader-doc {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.eval-reader-hero {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-left: 4px solid #7f1d1d;
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+
+.eval-reader-code {
+  display: inline-block;
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: #7f1d1d;
+  background: #fee2e2;
+  padding: 2px 8px;
+  border-radius: 999px;
+  margin-bottom: 4px;
+}
+
+.eval-reader-title {
+  margin: 2px 0 6px;
+  font-size: 0.96rem;
+  color: #0f172a;
+}
+
+.eval-reader-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 0.74rem;
+  color: #475569;
+}
+
+.eval-reader-section {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.eval-reader-section h5 {
+  margin: 0 0 6px;
+  font-size: 0.79rem;
+  font-weight: 800;
+  color: #1e3a8a;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.eval-reader-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.eval-reader-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.74rem;
+}
+
+.eval-reader-table th,
+.eval-reader-table td {
+  border: 1px solid #cbd5e1;
+  padding: 5px 7px;
+  vertical-align: top;
+}
+
+.eval-reader-table th {
+  background: #f1f5f9;
+  color: #0f172a;
+  font-weight: 700;
+  text-align: left;
+}
+
+.eval-lock-notice {
+  margin: 12px 16px 8px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  font-size: 0.79rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+#evalCompletionMeter,
+.eval-completion-meter {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  margin: 0 16px 10px;
+  padding: 9px 12px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-left: 4px solid #f59e0b;
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+}
+
+.eval-completion-meter.is-complete {
+  background: #f0fdf4;
+  border-color: #86efac;
+  border-left-color: #16a34a;
+}
+
+.eval-meter-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.eval-meter-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.77rem;
+  color: #0f172a;
+}
+
+.eval-meter-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.eval-meter-pill {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+
+.eval-meter-pill.ok {
+  background: #dcfce7;
+  color: #166534;
+  border-color: #86efac;
+}
+
+.eval-meter-pill.warn {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #fcd34d;
+}
+
+.eval-meter-pill.danger {
+  background: #fee2e2;
+  color: #991b1b;
+  border-color: #fca5a5;
+}
+
+.eval-meter-bar {
+  height: 6px;
+  background: #e2e8f0;
+  border-radius: 999px;
+  margin-top: 6px;
+  overflow: hidden;
+}
+
+.eval-meter-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #f59e0b 0%, #2563eb 65%, #16a34a 100%);
+  transition: width 180ms ease;
+}
+
+.eval-completion-meter.is-complete .eval-meter-bar-fill {
+  background: #16a34a;
+}
+
+.eval-meter-detail {
+  margin-top: 5px;
+  font-size: 0.71rem;
+  color: #991b1b;
+}
+
+.eval-form-scroll-inner {
+  padding: 4px 16px 20px;
+}
+
+.eval-paper-doc,
+.eval-doc-header-box {
+  border: 1px solid #0f172a;
+  margin-bottom: 14px;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.eval-doc-header-grid {
+  display: grid;
+  grid-template-columns: 82px 1fr 205px;
+  border-bottom: 1px solid #0f172a;
+}
+
+.eval-doc-logo-cell {
+  padding: 6px;
+  text-align: center;
+  border-right: 1px solid #0f172a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.eval-doc-title-cell {
+  padding: 6px 10px;
+  text-align: center;
+  border-right: 1px solid #0f172a;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.eval-doc-univ-name {
+  font-size: 0.88rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.eval-doc-meta-sub {
+  font-size: 0.69rem;
+  color: #475569;
+}
+
+.eval-doc-ctrl-cell {
+  font-size: 0.69rem;
+  line-height: 1.3;
+}
+
+.eval-doc-ctrl-row {
+  display: grid;
+  grid-template-columns: 88px 1fr;
+  border-bottom: 1px solid #0f172a;
+}
+
+.eval-doc-ctrl-row:last-child {
+  border-bottom: none;
+}
+
+.eval-doc-ctrl-row > div {
+  padding: 2px 5px;
+}
+
+.eval-doc-ctrl-row > div:first-child {
+  font-weight: 700;
+  border-right: 1px solid #0f172a;
+}
+
+.eval-doc-banner-title {
+  padding: 5px;
+  text-align: center;
+  font-weight: 800;
+  font-size: 0.92rem;
+  letter-spacing: 0.04em;
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+.eval-controlled-table {
+  border: 1px solid #0f172a;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.eval-controlled-table th,
+.eval-controlled-table td {
+  border: 1px solid #94a3b8;
+  padding: 5px 7px;
+  vertical-align: top;
+}
+
+.eval-cell-label {
+  font-weight: 700;
+  padding: 5px 8px;
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+.eval-thead-row th {
+  background: #0f172a;
+  color: #ffffff;
+  border-color: #334155;
+}
+
+.eval-sig-head-row th {
+  background: #f1f5f9;
+  color: #0f172a;
+  border-color: #0f172a;
+}
+
+.eval-annex-cat-row td {
+  background: #f1f5f9;
+  color: #0f172a;
+  font-weight: 800;
+  font-size: 0.77rem;
+  padding: 7px 9px;
+}
+
+.eval-instructions-box {
+  font-size: 0.75rem;
+  color: #1e293b;
+  background: #f8fafc;
+  border-left: 3.5px solid #1e3a8a;
+  padding: 8px 12px;
+  margin-bottom: 14px;
+  line-height: 1.45;
+}
+
+.eval-section-heading {
+  font-weight: 800;
+  font-size: 0.85rem;
+  color: #0f172a;
+  margin-bottom: 6px;
+}
+
+.eval-req-star {
+  color: #b91c1c;
+}
+
+.eval-textarea-box {
+  border: 1px solid #0f172a;
+  padding: 8px;
+  background: #ffffff;
+  border-radius: 4px;
+}
+
+.eval-text-input {
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  padding: 4px 6px;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.eval-sig-name {
+  color: #0f172a;
+  font-weight: 700;
+}
+
+.eval-sig-role {
+  font-size: 0.72rem;
+  color: #475569;
+  margin-top: 4px;
+}
+
+.eval-comm-sig-img {
+  max-height: 36px;
+  max-width: 120px;
+  object-fit: contain;
+  vertical-align: middle;
+  margin-left: 6px;
+  background: #ffffff;
+  border-radius: 4px;
+  padding: 2px;
+}
+
+/* Immutable Author Signature Snapshot */
+.eval-author-sig-block,
+#evalAuthorSignatureBlock {
+  min-height: 54px;
+}
+
+.eval-author-sig-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.eval-author-sig-img-wrap {
+  display: inline-block;
+  margin-bottom: 2px;
+}
+
+.eval-author-sig-img {
+  max-height: 44px;
+  max-width: 180px;
+  object-fit: contain;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 4px;
+  padding: 2px 6px;
+}
+
+.eval-author-sig-italic {
+  font-family: Georgia, "Times New Roman", serif;
+  font-style: italic;
+  font-size: 1rem;
+  color: #1e3a8a;
+  padding: 4px 0;
+}
+
+.eval-author-sig-name {
+  font-weight: 800;
+  font-size: 0.8rem;
+  color: #0f172a;
+  border-top: 1px solid #334155;
+  padding-top: 3px;
+  display: inline-block;
+  min-width: 160px;
+}
+
+.eval-author-sig-meta {
+  font-size: 0.7rem;
+  color: #475569;
+}
+
+.eval-author-sig-warn {
+  margin-top: 4px;
+  display: inline-block;
+  font-size: 0.68rem;
+  color: #92400e;
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+  border-radius: 4px;
+  padding: 2px 6px;
+}
+
+.eval-author-sig-empty {
+  font-size: 0.74rem;
+  color: #64748b;
+  font-style: italic;
+}
+
+.eval-overall-action-box {
+  background: #f8fafc;
+  padding: 12px 16px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  margin-bottom: 14px;
+}
+
+.eval-row-missing td {
+  background: rgba(254, 243, 199, 0.5) !important;
+}
+
+.eval-input-missing {
+  border: 1.5px solid #dc2626 !important;
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.14) !important;
+}
+
+.eval-confirm-gate-box {
+  margin-top: 10px;
+  margin-bottom: 10px;
+  padding: 12px 14px;
+  background: #eff6ff;
+  border: 1.5px solid #3b82f6;
+  border-radius: 8px;
+}
+
+.eval-confirm-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #1e3a8a;
+  cursor: pointer;
+}
+
+.eval-confirm-label input[type="checkbox"] {
+  margin-top: 2px;
+  width: 16px;
+  height: 16px;
+  accent-color: #1d4ed8;
+}
+
+.eval-gate-blocker-hint {
+  margin-top: 6px;
+  font-size: 0.73rem;
+  color: #b45309;
+  font-weight: 600;
+}
+
+.eval-gate-blocker-hint.is-ready {
+  color: #15803d;
+}
+
+.eval-modal-footer {
+  padding: 10px 20px;
+  background: #f8fafc;
+  border-top: 1px solid #cbd5e1;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+#evalLastSavedStatus {
+  color: #64748b;
+}
+
+@media (max-width: 1023.98px) {
+  .eval-mobile-tabs {
+    display: flex;
+  }
+
+  .eval-mobile-jump-btn {
+    display: inline-flex;
+  }
+
+  .eval-split-workspace {
+    display: block;
+    overflow: hidden;
+    position: relative;
+  }
+
+  .eval-split-pane {
+    height: 100%;
+    border-right: none !important;
+  }
+
+  .eval-split-workspace[data-active-pane="syllabus"] #evalReviewFormPane {
+    display: none;
+  }
+
+  .eval-split-workspace[data-active-pane="form"] #evalSyllabusReaderPane {
+    display: none;
+  }
+
+  .eval-doc-header-grid {
+    grid-template-columns: 64px 1fr;
+  }
+
+  .eval-doc-ctrl-cell {
+    grid-column: 1 / -1;
+    border-top: 1px solid #0f172a;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   4C. Semestral Report per Program Ribbon & Preview Modal (Light Base)
+   -------------------------------------------------------------------------- */
+#semestralReportRibbon,
+.semestral-report-ribbon {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-bottom: 14px;
+  padding: 11px 16px;
+  background: linear-gradient(135deg, #f8fafc 0%, #eff6ff 100%);
+  border: 1px solid #bfdbfe;
+  border-left: 4px solid #7f1d1d;
+  border-radius: 10px;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+}
+
+#semestralReportRibbon:empty {
+  display: none;
+}
+
+.srr-brand,
+.srr-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 190px;
+}
+
+.srr-title {
+  font-size: 0.92rem;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.srr-subtitle {
+  font-size: 0.72rem;
+  color: #475569;
+}
+
+.srr-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.srr-controls label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #334155;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.srr-controls select,
+.srr-select {
+  height: 32px;
+  padding: 4px 8px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #0f172a;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+}
+
+.srr-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, 0.62);
+  backdrop-filter: blur(3px);
+}
+
+.srr-modal-dialog,
+.srr-modal-card {
+  width: min(1240px, 96vw);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.35);
+}
+
+.srr-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 20px;
+  background: linear-gradient(135deg, #7f1d1d 0%, #1e3a8a 100%);
+  color: #ffffff;
+}
+
+.srr-modal-body {
+  padding: 16px 20px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+}
+
+.srr-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.srr-kpi-card {
+  padding: 10px 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+}
+
+.srr-kpi-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #475569;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.srr-kpi-value {
+  font-size: 1.25rem;
+  font-weight: 800;
+  color: #0f172a;
+  margin-top: 2px;
+}
+
+.srr-section {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+}
+
+.srr-section h4 {
+  margin: 0 0 8px;
+  font-size: 0.88rem;
+  font-weight: 800;
+  color: #1e3a8a;
+}
+
+.srr-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.76rem;
+}
+
+.srr-table th,
+.srr-table td {
+  border: 1px solid #cbd5e1;
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.srr-table th {
+  background: #f1f5f9;
+  color: #0f172a;
+  font-weight: 700;
+}
+
+.srr-pending-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+  white-space: nowrap;
+}
+
+.srr-export-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* --------------------------------------------------------------------------
+   4D. 7-Field Structured CLO Action Plan Cards (Light Base)
+   -------------------------------------------------------------------------- */
+.clo-action-plan-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.clo-ap-card {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-left: 4px solid #1d4ed8;
+  border-radius: 10px;
+  padding: 12px 14px;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.clo-ap-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.clo-ap-badge {
+  display: inline-block;
+  font-size: 0.68rem;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.clo-ap-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.clo-ap-field label {
+  font-size: 0.71rem;
+  font-weight: 800;
+  color: #334155;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.clo-ap-field textarea,
+.clo-ap-field input {
+  width: 100%;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  padding: 6px 8px;
+  background: #f8fafc;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  font-family: inherit;
+  resize: vertical;
+}
+
+.clo-ap-field textarea:focus,
+.clo-ap-field input:focus {
+  outline: none;
+  border-color: #2563eb;
+  background: #ffffff;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
+}
+
+/* --------------------------------------------------------------------------
    5. Comprehensive Night / Dark Mode Overrides (@media screen only)
    -------------------------------------------------------------------------- */
 @media screen {
@@ -2678,6 +3621,357 @@
     background: rgba(148, 163, 184, 0.16) !important;
     color: #cbd5e1 !important;
     border-color: #334155 !important;
+  }
+
+  /* Two-Part Syllabus Inspection & FM-USeP-MID-02 Modal Dark Mode */
+  html[data-theme="dark"] .eval-modal-box {
+    background: #0f172a !important;
+    border-color: #334155 !important;
+    color: #e2e8f0 !important;
+  }
+
+  html[data-theme="dark"] .eval-mobile-tabs {
+    background: #0b1120 !important;
+    border-bottom-color: #334155 !important;
+  }
+
+  html[data-theme="dark"] .eval-mobile-tab {
+    color: #94a3b8 !important;
+  }
+
+  html[data-theme="dark"] .eval-mobile-tab.active {
+    background: #162032 !important;
+    color: #93c5fd !important;
+    border-bottom-color: #38bdf8 !important;
+  }
+
+  html[data-theme="dark"] .eval-split-workspace {
+    background: #0b1120 !important;
+  }
+
+  html[data-theme="dark"] #evalSyllabusReaderPane {
+    background: #0b1120 !important;
+    border-right-color: #334155 !important;
+  }
+
+  html[data-theme="dark"] #evalReviewFormPane {
+    background: #0f172a !important;
+    color: #e2e8f0 !important;
+  }
+
+  html[data-theme="dark"] .eval-pane-header {
+    background: #162032 !important;
+    border-bottom-color: #334155 !important;
+    color: #f1f5f9 !important;
+  }
+
+  html[data-theme="dark"] .eval-pane-header-sub {
+    color: #94a3b8 !important;
+  }
+
+  html[data-theme="dark"] .eval-syllabus-reader-content {
+    color: #e2e8f0 !important;
+  }
+
+  html[data-theme="dark"] .eval-reader-hero,
+  html[data-theme="dark"] .eval-reader-section {
+    background: #162032 !important;
+    border-color: #334155 !important;
+    color: #e2e8f0 !important;
+  }
+
+  html[data-theme="dark"] .eval-reader-title {
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .eval-reader-meta,
+  html[data-theme="dark"] .eval-reader-loading,
+  html[data-theme="dark"] .eval-reader-empty {
+    color: #94a3b8 !important;
+  }
+
+  html[data-theme="dark"] .eval-reader-code {
+    background: rgba(244, 63, 94, 0.2) !important;
+    color: #fda4af !important;
+  }
+
+  html[data-theme="dark"] .eval-reader-section h5 {
+    color: #7dd3fc !important;
+  }
+
+  html[data-theme="dark"] .eval-reader-table th,
+  html[data-theme="dark"] .eval-reader-table td {
+    border-color: #334155 !important;
+  }
+
+  html[data-theme="dark"] .eval-reader-table th {
+    background: #1e293b !important;
+    color: #f1f5f9 !important;
+  }
+
+  html[data-theme="dark"] #evalCompletionMeter,
+  html[data-theme="dark"] .eval-completion-meter {
+    background: #162032 !important;
+    border-color: #334155 !important;
+    border-left-color: #f59e0b !important;
+    color: #f1f5f9 !important;
+  }
+
+  html[data-theme="dark"] #evalCompletionMeter.is-complete,
+  html[data-theme="dark"] .eval-completion-meter.is-complete {
+    background: rgba(16, 185, 129, 0.14) !important;
+    border-color: rgba(16, 185, 129, 0.45) !important;
+    border-left-color: #10b981 !important;
+  }
+
+  html[data-theme="dark"] .eval-meter-title {
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .eval-meter-bar {
+    background: #273549 !important;
+  }
+
+  html[data-theme="dark"] .eval-meter-pill.ok {
+    background: rgba(16, 185, 129, 0.2) !important;
+    color: #6ee7b7 !important;
+    border-color: rgba(16, 185, 129, 0.42) !important;
+  }
+
+  html[data-theme="dark"] .eval-meter-pill.warn {
+    background: rgba(245, 158, 11, 0.2) !important;
+    color: #fcd34d !important;
+    border-color: rgba(245, 158, 11, 0.42) !important;
+  }
+
+  html[data-theme="dark"] .eval-meter-pill.danger {
+    background: rgba(244, 63, 94, 0.2) !important;
+    color: #fda4af !important;
+    border-color: rgba(244, 63, 94, 0.42) !important;
+  }
+
+  html[data-theme="dark"] .eval-meter-detail {
+    color: #fda4af !important;
+  }
+
+  html[data-theme="dark"] .eval-paper-doc,
+  html[data-theme="dark"] .eval-doc-header-box,
+  html[data-theme="dark"] .eval-controlled-table,
+  html[data-theme="dark"] .eval-textarea-box {
+    background: #162032 !important;
+    border-color: #475569 !important;
+    color: #e2e8f0 !important;
+  }
+
+  html[data-theme="dark"] .eval-doc-header-grid,
+  html[data-theme="dark"] .eval-doc-logo-cell,
+  html[data-theme="dark"] .eval-doc-title-cell,
+  html[data-theme="dark"] .eval-doc-ctrl-row,
+  html[data-theme="dark"] .eval-doc-ctrl-row > div:first-child {
+    border-color: #475569 !important;
+  }
+
+  html[data-theme="dark"] .eval-doc-univ-name,
+  html[data-theme="dark"] .eval-section-heading,
+  html[data-theme="dark"] .eval-sig-name {
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .eval-doc-meta-sub,
+  html[data-theme="dark"] .eval-sig-role,
+  html[data-theme="dark"] .eval-author-sig-meta,
+  html[data-theme="dark"] .eval-author-sig-empty,
+  html[data-theme="dark"] #evalLastSavedStatus {
+    color: #94a3b8 !important;
+  }
+
+  html[data-theme="dark"] .eval-doc-banner-title,
+  html[data-theme="dark"] .eval-cell-label,
+  html[data-theme="dark"] .eval-sig-head-row th,
+  html[data-theme="dark"] .eval-annex-cat-row td {
+    background: #1e293b !important;
+    color: #f1f5f9 !important;
+    border-color: #475569 !important;
+  }
+
+  html[data-theme="dark"] .eval-controlled-table th,
+  html[data-theme="dark"] .eval-controlled-table td {
+    border-color: #334155 !important;
+  }
+
+  html[data-theme="dark"] .eval-thead-row th {
+    background: #0b1120 !important;
+    color: #f8fafc !important;
+    border-color: #334155 !important;
+  }
+
+  html[data-theme="dark"] .eval-instructions-box,
+  html[data-theme="dark"] .eval-overall-action-box {
+    background: #162032 !important;
+    border-color: #334155 !important;
+    color: #cbd5e1 !important;
+  }
+
+  html[data-theme="dark"] .eval-text-input,
+  html[data-theme="dark"] #evalReviewFormPane textarea {
+    background: #0f172a !important;
+    color: #f1f5f9 !important;
+    border-color: #475569 !important;
+  }
+
+  html[data-theme="dark"] .eval-author-sig-img,
+  html[data-theme="dark"] .eval-comm-sig-img {
+    background: var(--usep-sig-surface, #e2e8f0) !important;
+    border-color: #475569 !important;
+  }
+
+  html[data-theme="dark"] .eval-author-sig-italic {
+    color: #93c5fd !important;
+  }
+
+  html[data-theme="dark"] .eval-author-sig-name {
+    color: #f8fafc !important;
+    border-top-color: #64748b !important;
+  }
+
+  html[data-theme="dark"] .eval-author-sig-warn {
+    background: rgba(245, 158, 11, 0.2) !important;
+    border-color: rgba(245, 158, 11, 0.45) !important;
+    color: #fcd34d !important;
+  }
+
+  html[data-theme="dark"] .eval-row-missing td {
+    background: rgba(245, 158, 11, 0.14) !important;
+  }
+
+  html[data-theme="dark"] .eval-input-missing {
+    border-color: #f87171 !important;
+    box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.22) !important;
+  }
+
+  html[data-theme="dark"] .eval-confirm-gate-box {
+    background: rgba(30, 58, 138, 0.26) !important;
+    border-color: #3b82f6 !important;
+  }
+
+  html[data-theme="dark"] .eval-confirm-label {
+    color: #bfdbfe !important;
+  }
+
+  html[data-theme="dark"] .eval-gate-blocker-hint {
+    color: #fcd34d !important;
+  }
+
+  html[data-theme="dark"] .eval-gate-blocker-hint.is-ready {
+    color: #6ee7b7 !important;
+  }
+
+  html[data-theme="dark"] .eval-modal-footer {
+    background: #162032 !important;
+    border-top-color: #334155 !important;
+  }
+
+  /* Semestral Report per Program Ribbon & Preview Modal Dark Mode */
+  html[data-theme="dark"] #semestralReportRibbon,
+  html[data-theme="dark"] .semestral-report-ribbon {
+    background: linear-gradient(135deg, #162032 0%, #1e293b 100%) !important;
+    border-color: #334155 !important;
+    border-left-color: #ef4444 !important;
+    color: #e2e8f0 !important;
+  }
+
+  html[data-theme="dark"] .srr-title {
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .srr-subtitle,
+  html[data-theme="dark"] .srr-controls label {
+    color: #cbd5e1 !important;
+  }
+
+  html[data-theme="dark"] .srr-controls select,
+  html[data-theme="dark"] .srr-select {
+    background: #0f172a !important;
+    color: #f1f5f9 !important;
+    border-color: #475569 !important;
+  }
+
+  html[data-theme="dark"] .srr-modal-dialog,
+  html[data-theme="dark"] .srr-modal-card {
+    background: #0f172a !important;
+    border-color: #334155 !important;
+    color: #e2e8f0 !important;
+  }
+
+  html[data-theme="dark"] .srr-kpi-card,
+  html[data-theme="dark"] .srr-section {
+    background: #162032 !important;
+    border-color: #334155 !important;
+    color: #e2e8f0 !important;
+  }
+
+  html[data-theme="dark"] .srr-kpi-label {
+    color: #94a3b8 !important;
+  }
+
+  html[data-theme="dark"] .srr-kpi-value {
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .srr-section h4 {
+    color: #7dd3fc !important;
+  }
+
+  html[data-theme="dark"] .srr-table th,
+  html[data-theme="dark"] .srr-table td {
+    border-color: #334155 !important;
+    color: #e2e8f0 !important;
+  }
+
+  html[data-theme="dark"] .srr-table th {
+    background: #1e293b !important;
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .srr-pending-pill {
+    background: rgba(245, 158, 11, 0.2) !important;
+    color: #fcd34d !important;
+    border-color: rgba(245, 158, 11, 0.42) !important;
+  }
+
+  /* 7-Field Structured CLO Action Plan Cards Dark Mode */
+  html[data-theme="dark"] .clo-ap-card {
+    background: #162032 !important;
+    border-color: #334155 !important;
+    border-left-color: #38bdf8 !important;
+    color: #e2e8f0 !important;
+  }
+
+  html[data-theme="dark"] .clo-ap-card-header {
+    border-bottom-color: #334155 !important;
+  }
+
+  html[data-theme="dark"] .clo-ap-badge {
+    background: rgba(56, 189, 248, 0.18) !important;
+    color: #7dd3fc !important;
+  }
+
+  html[data-theme="dark"] .clo-ap-field label {
+    color: #cbd5e1 !important;
+  }
+
+  html[data-theme="dark"] .clo-ap-field textarea,
+  html[data-theme="dark"] .clo-ap-field input {
+    background: #0f172a !important;
+    color: #f1f5f9 !important;
+    border-color: #475569 !important;
+  }
+
+  html[data-theme="dark"] .clo-ap-field textarea:focus,
+  html[data-theme="dark"] .clo-ap-field input:focus {
+    background: #0b1120 !important;
+    border-color: #38bdf8 !important;
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22) !important;
   }
 }
 

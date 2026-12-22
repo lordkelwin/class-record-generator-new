@@ -980,8 +980,192 @@ def generate_clo_report_pdf_bytes(
             pdf.set_xy(left_m + 1.5, box_y + 5.2)
             pdf.multi_cell(left_box_w - 3.0, line_h, left_body, border=0, align="L")
         if right_body:
-            pdf.set_xy(left_m + left_box_w + 1.5, box_y + 5.2)
+            pdf.set_xy(right_m := left_m + left_box_w + 1.5, box_y + 5.2)
             pdf.multi_cell(right_box_w - 3.0, line_h, right_body, border=0, align="L")
+
+        # 8. Structured 7-Field Action Plans (White-paper annex when action_plans_by_clo is present)
+        doc_bp = (doc.get("blueprint") if isinstance(doc, dict) and isinstance(doc.get("blueprint"), dict) else None)
+        bp_dict = doc_bp if doc_bp is not None else blueprint.to_dict()
+        clo_rep_data = bp_dict.get("clo_report") if isinstance(bp_dict.get("clo_report"), dict) else {}
+        raw_action_plans = clo_rep_data.get("action_plans_by_clo") if isinstance(clo_rep_data.get("action_plans_by_clo"), dict) else {}
+        saved_action_taken = clo_rep_data.get("action_taken_by_clo") if isinstance(clo_rep_data.get("action_taken_by_clo"), dict) else {}
+        saved_actions_needed = clo_rep_data.get("actions_needed_by_clo") if isinstance(clo_rep_data.get("actions_needed_by_clo"), dict) else {}
+
+        ap_fields = getattr(
+            clo_narrative_engine,
+            "ACTION_PLAN_FIELDS",
+            (
+                "observed_result_evidence",
+                "concrete_actions",
+                "target_metric",
+                "responsible_person",
+                "timeline",
+                "required_resources",
+                "verification_method",
+            ),
+        )
+        ap_labels = getattr(
+            clo_narrative_engine,
+            "ACTION_PLAN_FIELD_LABELS",
+            {
+                "observed_result_evidence": "Observed Result & Evidence",
+                "concrete_actions": "Concrete Actions",
+                "target_metric": "Target Metric",
+                "responsible_person": "Responsible Person",
+                "timeline": "Timeline",
+                "required_resources": "Required Resources",
+                "verification_method": "Verification Method",
+            },
+        )
+
+        # Build ordered list of CLO cards to render if action_plans_by_clo has any populated entry
+        has_structured_plans = any(
+            isinstance(v, dict) and any(str(v.get(fk) or "").strip() for fk in ap_fields)
+            for v in raw_action_plans.values()
+        )
+        if has_structured_plans:
+            clo_metrics_list, _, _ = clo_narrative_engine.compute_clo_metrics(doc or bp_dict)
+            metrics_map = {str(m.get("co_id") or "").strip().upper(): m for m in clo_metrics_list}
+            plan_entries: List[Tuple[str, Dict[str, str], Dict[str, Any]]] = []
+            seen_plan_ids = set()
+
+            ordered_ids = [co.co_id for co in outcomes if str(co.co_id or "").strip()]
+            for rk in raw_action_plans.keys():
+                rk_s = str(rk or "").strip()
+                if rk_s and rk_s.upper() not in {x.upper() for x in ordered_ids}:
+                    ordered_ids.append(rk_s)
+
+            for co_id in ordered_ids:
+                co_up = co_id.upper()
+                if co_up in seen_plan_ids:
+                    continue
+                seen_plan_ids.add(co_up)
+                raw_p = None
+                for pk, pv in raw_action_plans.items():
+                    if str(pk or "").strip().upper() == co_up and isinstance(pv, dict):
+                        raw_p = pv
+                        break
+                legacy_action = (
+                    clo_narrative_engine._lookup_clo_text(saved_action_taken, co_id)
+                    or clo_narrative_engine._lookup_clo_text(saved_actions_needed, co_id)
+                )
+                if raw_p is None and not legacy_action:
+                    continue
+                resolved_p: Dict[str, str] = {}
+                for fk in ap_fields:
+                    val = str((raw_p or {}).get(fk) or "").strip()
+                    if not val and fk == "concrete_actions" and legacy_action:
+                        val = legacy_action
+                    resolved_p[fk] = val or "N/A"
+                if any(v != "N/A" for v in resolved_p.values()):
+                    plan_entries.append((co_id, resolved_p, metrics_map.get(co_up, {})))
+
+            if plan_entries:
+                pdf.add_page()
+                pdf.set_y(14.0)
+                pdf.set_text_color(0, 0, 0)
+                pdf.set_font(fn, "B", 10.5)
+                pdf.cell(usable_w, 5.5, "STRUCTURED ACTION PLAN (7-FIELD CQI MATRIX)", align="C", new_x="LMARGIN", new_y="NEXT")
+                pdf.set_font(fn, "", 7.6)
+                pdf.set_text_color(60, 60, 60)
+                pdf.cell(
+                    usable_w,
+                    4.0,
+                    _clean_pdf_text(f"{course_full_info} | {semester_ay}", has_ttf),
+                    align="C",
+                    new_x="LMARGIN",
+                    new_y="NEXT",
+                )
+                pdf.set_text_color(0, 0, 0)
+                pdf.ln(2.5)
+
+                ap_lbl_w = 46.0
+                ap_val_w = usable_w - ap_lbl_w
+                ap_line_h = 3.45
+
+                for co_id, plan_dict, m_info in plan_entries:
+                    has_sc = bool(m_info.get("has_scores"))
+                    is_att = bool(m_info.get("attained"))
+                    pass_p = float(m_info.get("pass_pct") or 0.0)
+                    tgt_p = float(m_info.get("target_class_pass_pct") or 50.0)
+                    gap_p = float(m_info.get("gap_pct") or 0.0)
+                    if has_sc:
+                        st_text = f"ATTAINED ({pass_p:.1f}% vs {tgt_p:.1f}% target)" if is_att else f"NOT ATTAINED ({pass_p:.1f}% vs {tgt_p:.1f}% target | Gap: {gap_p:.1f}%)"
+                    else:
+                        st_text = "PENDING SCORES"
+                    hdr_tags: List[str] = []
+                    if m_info.get("pgo_code"):
+                        hdr_tags.append(f"PGO: {m_info['pgo_code']}")
+                    if m_info.get("cdio_tags"):
+                        hdr_tags.append(f"CDIO: {', '.join(m_info['cdio_tags'][:4])}")
+                    if m_info.get("iga_tags"):
+                        hdr_tags.append(f"IGA: {', '.join(m_info['iga_tags'][:4])}")
+                    tag_suffix = f"  |  {' | '.join(hdr_tags)}" if hdr_tags else ""
+                    card_header_text = f"{co_id} — {st_text}{tag_suffix}"
+
+                    def _draw_plan_card_header(title_str: str, att_ok: bool, scored_ok: bool) -> None:
+                        hy = pdf.get_y()
+                        if scored_ok and not att_ok:
+                            pdf.set_fill_color(254, 226, 226)
+                        elif scored_ok and att_ok:
+                            pdf.set_fill_color(217, 234, 211)
+                        else:
+                            pdf.set_fill_color(241, 245, 249)
+                        pdf.set_draw_color(0, 0, 0)
+                        pdf.set_line_width(0.25)
+                        pdf.set_font(fn, "B", 8.0)
+                        h_lines = _wrap_pdf_text_lines(pdf, title_str, usable_w - 4.0, has_ttf)
+                        hh = max(6.2, len(h_lines) * 3.7 + 2.0)
+                        pdf.rect(left_m, hy, usable_w, hh, style="DF")
+                        for hi, ht in enumerate(h_lines):
+                            pdf.set_xy(left_m + 2.0, hy + 1.1 + hi * 3.7)
+                            pdf.cell(usable_w - 4.0, 3.7, ht, border=0, align="L")
+                        pdf.set_y(hy + hh)
+
+                    # Ensure header + first row fit before starting a new card
+                    if pdf.get_y() + 24.0 > y_max:
+                        pdf.add_page()
+                        pdf.set_y(14.0)
+
+                    _draw_plan_card_header(card_header_text, is_att, has_sc)
+
+                    for fk in ap_fields:
+                        lbl_txt = ap_labels.get(fk, fk.replace("_", " ").title())
+                        val_txt = str(plan_dict.get(fk) or "N/A").strip() or "N/A"
+                        pdf.set_font(fn, "B", 7.4)
+                        lbl_lines = _wrap_pdf_text_lines(pdf, lbl_txt, ap_lbl_w - 3.0, has_ttf)
+                        pdf.set_font(fn, "", 7.3)
+                        val_lines = _wrap_pdf_text_lines(pdf, val_txt, ap_val_w - 3.4, has_ttf)
+                        rh = max(6.0, max(len(lbl_lines), len(val_lines)) * ap_line_h + 2.2)
+
+                        if pdf.get_y() + rh > y_max:
+                            pdf.add_page()
+                            pdf.set_y(14.0)
+                            _draw_plan_card_header(f"{card_header_text} (cont.)", is_att, has_sc)
+
+                        ry = pdf.get_y()
+                        pdf.set_draw_color(0, 0, 0)
+                        pdf.set_line_width(0.2)
+                        pdf.set_fill_color(248, 250, 252)
+                        pdf.rect(left_m, ry, ap_lbl_w, rh, style="DF")
+                        pdf.set_fill_color(255, 255, 255)
+                        pdf.rect(left_m + ap_lbl_w, ry, ap_val_w, rh, style="DF")
+
+                        pdf.set_font(fn, "B", 7.4)
+                        pdf.set_text_color(15, 23, 42)
+                        for li, lt in enumerate(lbl_lines):
+                            pdf.set_xy(left_m + 1.5, ry + 1.2 + li * ap_line_h)
+                            pdf.cell(ap_lbl_w - 3.0, ap_line_h, lt, border=0, align="L")
+
+                        pdf.set_font(fn, "", 7.3)
+                        pdf.set_text_color(0, 0, 0)
+                        for vi, vt in enumerate(val_lines):
+                            pdf.set_xy(left_m + ap_lbl_w + 1.7, ry + 1.2 + vi * ap_line_h)
+                            pdf.cell(ap_val_w - 3.4, ap_line_h, vt, border=0, align="L")
+
+                        pdf.set_y(ry + rh)
+
+                    pdf.ln(3.5)
 
         return bytes(pdf.output())
     finally:

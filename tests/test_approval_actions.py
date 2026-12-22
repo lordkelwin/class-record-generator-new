@@ -107,18 +107,34 @@ print("STATUS:", res.status_code, res.get_json())
 assert res.status_code == 200
 print("Verified Faculty successfully resubmitted course after revision!")
 
-# 6. Committee Signs & Approves
+# 6. Committee Signs & Approves (requires complete FM-USeP-MID-02 + inspection_confirmed)
 print("\n--- 6. Test Sign & Approve through Workflow ---")
 # Member 1: Arenga
 with client.session_transaction() as sess:
     sess["username"] = "faculty_arenga"
 
+import syllabus_evaluation_form as _sef
+_full_resp = {it["id"]: "FULLY" for it in _sef.CORE_EVALUATION_STATEMENTS}
+_full_resp.update({it["id"]: "FULLY" for it in _sef.FRAMEWORK_INTEGRATION_AREAS})
+for _sec in _sef.ANNEX_A_SECTIONS:
+    for _it in _sec.get("items", []):
+        _full_resp[_it["id"]] = "YES"
+
+_res_cl = client.put(f"/api/courses/{c_id}/evaluation-form", json={
+    "responses": _full_resp,
+    "comments": {"core_1": "All criteria verified after revision."},
+    "recommendations": "Approved after laboratory rubric revision.",
+    "overall_recommendation": "Approved",
+})
+assert _res_cl.status_code == 200, f"Full checklist save failed: {_res_cl.get_json()}"
+
 res = client.post(f"/api/courses/{c_id}/workflow/sign", json={
     "decision": "approve",
+    "inspection_confirmed": True,
     "remarks": "Member 1 approved.",
     "signature_data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 })
-assert res.status_code == 200
+assert res.status_code == 200, f"Member 1 sign failed: {res.get_json()}"
 
 # Member 2: Basan
 with client.session_transaction() as sess:
@@ -126,10 +142,11 @@ with client.session_transaction() as sess:
 
 res = client.post(f"/api/courses/{c_id}/workflow/sign", json={
     "decision": "approve",
+    "inspection_confirmed": True,
     "remarks": "Member 2 approved.",
     "signature_data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 })
-assert res.status_code == 200
+assert res.status_code == 200, f"Member 2 sign failed: {res.get_json()}"
 wf = res.get_json()["workflow"]
 assert wf["status"] == "for_committee_chair"
 
@@ -139,10 +156,11 @@ with client.session_transaction() as sess:
 
 res = client.post(f"/api/courses/{c_id}/workflow/sign", json={
     "decision": "approve",
+    "inspection_confirmed": True,
     "remarks": "All revisions satisfactory. Approved.",
     "signature_data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 })
-assert res.status_code == 200
+assert res.status_code == 200, f"Chair sign failed: {res.get_json()}"
 wf = res.get_json()["workflow"]
 assert wf["status"] == "for_program_head"
 print("Verified Committee Sign & Approve forwarded to Program Head!")

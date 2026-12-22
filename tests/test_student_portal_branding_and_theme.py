@@ -185,27 +185,29 @@ class TestStudentPortalBrandingAndTheme(unittest.TestCase):
         self.assertLess(csrf_idx, theme_js_idx)
         self.assertLess(csrf_idx, idle_js_idx)
 
-        # Verify sign-out onsubmit preserves usep_theme across localStorage.clear()
-        onsubmit_match = re.search(
-            r'action="/student/logout"\s+onsubmit="([^"]+)"',
-            dash_html,
-        )
-        self.assertIsNotNone(onsubmit_match, "Sign out form onsubmit handler not found")
-        onsubmit_js = onsubmit_match.group(1)
-        self.assertIn("usep_theme", onsubmit_js)
-        self.assertIn("localStorage.clear()", onsubmit_js)
+        # Verify sign-out control uses UsepAuthSession.performLogout (which preserves usep_theme)
+        self.assertIn("auth_session_cleanup.js", dash_html)
+        self.assertIn("UsepAuthSession.performLogout('/student/logout'", dash_html)
+        cleanup_js = (ROOT_DIR / "static" / "auth_session_cleanup.js").read_text(encoding="utf-8")
+        self.assertIn("usep_theme", cleanup_js)
+        self.assertIn("ls.clear()", cleanup_js)
 
         node_bin = shutil.which("node")
         if node_bin:
+            cleanup_path = (ROOT_DIR / "static" / "auth_session_cleanup.js").as_posix()
             node_test = f"""
 const store = {{ usep_theme: 'dark', other_key: 'drop_me' }};
 global.localStorage = {{
   getItem: (k) => (k in store ? store[k] : null),
   setItem: (k, v) => {{ store[k] = String(v); }},
+  removeItem: (k) => {{ delete store[k]; }},
   clear: () => {{ for (const k of Object.keys(store)) delete store[k]; }},
+  key: (i) => Object.keys(store)[i] || null,
+  get length() {{ return Object.keys(store).length; }},
 }};
-global.sessionStorage = {{ clear: () => {{}} }};
-{onsubmit_js}
+global.sessionStorage = {{ clear: () => {{}}, removeItem: () => {{}} }};
+const mod = require('{cleanup_path}');
+mod.clearClientAuthState({{ preserveTheme: true }});
 if (store.usep_theme !== 'dark' || 'other_key' in store) {{
   process.exit(1);
 }}

@@ -367,22 +367,60 @@ def revoke_other_sessions(account_key: str, keep_session_id: str) -> int:
     return revoked_count
 
 
-def remove_session(account_key: str, session_id: str) -> bool:
-    """Delete a session record (e.g., on explicit logout)."""
+def revoke_session(account_key: str, session_id: str) -> bool:
+    """
+    Mark a session record as revoked (`revoked=True`, `revoked_at=now_iso`),
+    persisting a revoked tombstone even if the session was not previously found
+    so replaying a stale `__session` cookie is always caught by `is_session_revoked`.
+    """
     ak = str(account_key or "").strip()
     sid = str(session_id or "").strip()
     if not ak or not sid:
         return False
 
+    now_dt = time_utils.now_manila()
+    now_iso = now_dt.isoformat(timespec="seconds")
+    now_ts = int(now_dt.timestamp())
+    inferred_portal = ak.split(":", 1)[0] if ":" in ak else "faculty"
+    inferred_user = ak.split(":", 1)[1] if ":" in ak else ""
+
+    def _build_tombstone(existing: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        rec = copy.deepcopy(existing) if isinstance(existing, dict) else {}
+        try:
+            existing_ts = int(rec.get("last_seen_ts") or 0)
+        except (TypeError, ValueError):
+            existing_ts = 0
+        rec.update({
+            "session_id": sid,
+            "account_key": ak,
+            "portal": str(rec.get("portal") or inferred_portal).strip().lower(),
+            "username": str(rec.get("username") or inferred_user).strip(),
+            "last_seen_at": rec.get("last_seen_at") or now_iso,
+            "last_seen_ts": max(existing_ts, now_ts),
+            "revoked": True,
+            "revoked_at": rec.get("revoked_at") or now_iso,
+        })
+        return rec
+
     if _is_firebase_enabled():
         import firebase_persistence
-        return firebase_persistence.delete_active_session(ak, sid)
+        existing = None
+        try:
+            existing = firebase_persistence.get_active_session(ak, sid)
+        except Exception:
+            existing = None
+        firebase_persistence.save_active_session(_build_tombstone(existing))
+        return True
 
     with _LOCK:
         store = _load_json_store()
+        _prune_stale_from_store(store, now_ts, DEFAULT_ACTIVE_WINDOW_SEC)
         key = _record_key(ak, sid)
-        existed = key in store
-        if existed:
-            store.pop(key, None)
-            _save_json_store(store)
-        return existed
+        store[key] = _build_tombstone(store.get(key))
+        _save_json_store(store)
+        return True
+
+
+def remove_session(account_key: str, session_id: str) -> bool:
+    """Revoke a session record (leaving a replay-blocking tombstone on logout)."""
+    return revoke_session(account_key, session_id)

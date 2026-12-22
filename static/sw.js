@@ -1,5 +1,5 @@
 /* USeP CoE OBE Studio — Auth-Safe Service Worker */
-const STATIC_CACHE = 'usep-obe-static-v2';
+const STATIC_CACHE = 'usep-obe-static-v3';
 
 const PRECACHE_ASSETS = [
   '/offline.html',
@@ -113,7 +113,7 @@ self.addEventListener('fetch', (event) => {
 
   // Strictly Network-Only for API calls and health checks (never cache, never fallback to HTML)
   if (url.pathname.startsWith('/api/') || url.pathname === '/healthz') {
-    event.respondWith(fetch(request));
+    event.respondWith(fetch(request, { cache: 'no-store' }));
     return;
   }
 
@@ -121,7 +121,7 @@ self.addEventListener('fetch', (event) => {
   // falling back ONLY to /offline.html when network is unreachable.
   if (isHtmlNavigationRequest(request)) {
     event.respondWith(
-      fetch(request).catch(() =>
+      fetch(request, { cache: 'no-store' }).catch(() =>
         caches.match('/offline.html').then(
           (cachedOffline) =>
             cachedOffline ||
@@ -138,7 +138,7 @@ self.addEventListener('fetch', (event) => {
 
   // Strictly Network-Only for auth, session/CSRF, admin, dashboard, and root dynamic routes
   if (isNetworkOnlyPath(url.pathname)) {
-    event.respondWith(fetch(request));
+    event.respondWith(fetch(request, { cache: 'no-store' }));
     return;
   }
 

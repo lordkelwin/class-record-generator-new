@@ -218,13 +218,28 @@ class TestTasks1To4Verification(unittest.TestCase):
         courses_store.save_course_doc(doc)
         self.assertEqual(doc["workflow"]["status"], "for_committee_review")
 
+        # Complete FM-USeP-MID-02 evaluation checklist required before committee signing
+        import syllabus_evaluation_form as _sef
+        _full_resp = {it["id"]: "FULLY" for it in _sef.CORE_EVALUATION_STATEMENTS}
+        _full_resp.update({it["id"]: "FULLY" for it in _sef.FRAMEWORK_INTEGRATION_AREAS})
+        for _sec in _sef.ANNEX_A_SECTIONS:
+            for _it in _sec.get("items", []):
+                _full_resp[_it["id"]] = "YES"
+        syllabus_workflow.save_checklist(doc, all_users[member_user1], {
+            "responses": _full_resp,
+            "comments": {"core_1": "Complete and compliant."},
+            "overall_recommendation": "Approved",
+            "general_remarks": "Reviewed and approved by committee.",
+        })
+
         # Member 1 signs
         syllabus_workflow.sign(
             doc,
             all_users[member_user1],
             decision="approve",
             remarks="Member 1 reviewed and recommended",
-            required_item_ids=[]
+            required_item_ids=[],
+            inspection_confirmed=True,
         )
         courses_store.save_course_doc(doc)
         self.assertEqual(doc["workflow"]["status"], "for_committee_review")
@@ -235,7 +250,8 @@ class TestTasks1To4Verification(unittest.TestCase):
             all_users[member_user2],
             decision="approve",
             remarks="Member 2 reviewed and recommended",
-            required_item_ids=[]
+            required_item_ids=[],
+            inspection_confirmed=True,
         )
         courses_store.save_course_doc(doc)
 
@@ -248,8 +264,8 @@ class TestTasks1To4Verification(unittest.TestCase):
 
         # Chairperson updates / saves checklist
         checklist_payload = {
-            "responses": {"CS1": "FULLY", "CS2": "FULLY"},
-            "comments": {"CS1": "Well structured"},
+            "responses": dict(_full_resp),
+            "comments": {"core_1": "Well structured"},
             "overall_recommendation": "Approved",
             "general_remarks": "Endorsed by Chair without revisions"
         }
@@ -263,7 +279,8 @@ class TestTasks1To4Verification(unittest.TestCase):
             all_users[chair_user],
             decision="approve",
             remarks="Chairperson endorsed",
-            required_item_ids=[]
+            required_item_ids=[],
+            inspection_confirmed=True,
         )
         courses_store.save_course_doc(doc)
 

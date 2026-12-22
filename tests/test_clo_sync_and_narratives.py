@@ -542,7 +542,7 @@ class TestCloSyncAndNarratives(unittest.TestCase):
         with patch.dict(sys.modules, {"session_tracker": fake_tracker}):
             r_out = self.client.get("/student/logout")
             self.assertEqual(r_out.status_code, 302)
-            fake_tracker.remove_session.assert_called_once_with("student:2024-00001", "mock-sess-id-1")
+            fake_tracker.revoke_session.assert_called_once_with("student:2024-00001", "mock-sess-id-1")
 
         r_elsewhere = self.client.get("/student/login?reason=signed_out_elsewhere")
         self.assertEqual(r_elsewhere.status_code, 200)

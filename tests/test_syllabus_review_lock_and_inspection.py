@@ -800,11 +800,17 @@ class TestSyllabusReviewLockAndInspection(unittest.TestCase, _IsolatedHarnessMix
             )
 
         # 6. Subsequent approval succeeds (200 OK)
+        import syllabus_evaluation_form as _sef
+        _full_resp = {it["id"]: "FULLY" for it in _sef.CORE_EVALUATION_STATEMENTS}
+        _full_resp.update({it["id"]: "FULLY" for it in _sef.FRAMEWORK_INTEGRATION_AREAS})
+        for _sec in _sef.ANNEX_A_SECTIONS:
+            for _it in _sec.get("items", []):
+                _full_resp[_it["id"]] = "YES"
         with self._auth_ctx(member1), patch("notification_service.notify_syllabus_decision"):
             res_eval = self.client.put(
                 f"/api/courses/{cid}/evaluation-form",
                 json={
-                    "responses": {"core_1": "FULLY"},
+                    "responses": _full_resp,
                     "overall_recommendation": "Approved",
                     "recommendations": "Approved after bypass.",
                 },
@@ -814,6 +820,7 @@ class TestSyllabusReviewLockAndInspection(unittest.TestCase, _IsolatedHarnessMix
                 f"/api/courses/{cid}/workflow/sign",
                 json={
                     "decision": "approve",
+                    "inspection_confirmed": True,
                     "remarks": "Reviewed and approved after bypassing change.",
                     "signature_data": _SIG_DATA,
                     "expected_hash": new_hash,

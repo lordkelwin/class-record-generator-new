@@ -569,10 +569,7 @@
           <div class="meta">ID: <strong>{{ student.student_id }}</strong> &bull; {{ student.program_year or 'Engineering' }}</div>
         </div>
       </div>
-      <form method="post" action="{{ url_for('student_logout') }}" onsubmit="try{var t=localStorage.getItem('usep_theme');sessionStorage.clear();localStorage.clear();if(t)localStorage.setItem('usep_theme',t);}catch(e){}" style="margin:0;">
-        <input type="hidden" name="_csrf" value="{{ csrf_token() }}" />
-        <button type="submit" class="btn-sp btn-sp-outline" style="font-size:0.78rem;">Sign Out</button>
-      </form>
+      <a href="/student/logout" class="btn-sp btn-sp-outline" style="font-size:0.78rem; text-decoration:none;" onclick="if(window.UsepAuthSession&&typeof window.UsepAuthSession.performLogout==='function'){event.preventDefault();window.UsepAuthSession.performLogout('/student/logout',{redirectTo:'/student/login?signed_out=1'});}">Sign Out</a>
     </div>
   </header>
 
@@ -2844,6 +2841,7 @@
 
 {% include "_firebase_web_sdk.html" %}
 <script>window.CSRF_TOKEN = "{{ csrf_token() }}";</script>
+<script src="/static/auth_session_cleanup.js"></script>
 <script src="{{ url_for('static', filename='theme_toggle.js') }}" defer></script>
 <script src="{{ url_for('static', filename='idle_timeout.js') }}" defer></script>
 <script src="{{ url_for('static', filename='session_monitor.js') }}" defer></script>

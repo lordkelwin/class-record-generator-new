@@ -78,8 +78,15 @@ class SyllabusWorkflowSequentialTestCase(unittest.TestCase):
         with self.client.session_transaction() as sess:
             sess["username"] = "faculty_arenga"
 
+        import syllabus_evaluation_form as sef
+        full_responses = {it["id"]: "FULLY" for it in sef.CORE_EVALUATION_STATEMENTS}
+        full_responses.update({it["id"]: "FULLY" for it in sef.FRAMEWORK_INTEGRATION_AREAS})
+        for _sec in sef.ANNEX_A_SECTIONS:
+            for _it in _sec.get("items", []):
+                full_responses[_it["id"]] = "YES"
+
         res = self.client.put(f"/api/courses/{c_id}/evaluation-form", json={
-            "responses": {"core_1": "FULLY", "int_cdio": "FULLY"},
+            "responses": full_responses,
             "comments": {"core_1": "Complete and compliant."},
             "overall_recommendation": "Approved",
             "recommendations": "Syllabus meets all OBE and CMO standards.",
@@ -88,6 +95,7 @@ class SyllabusWorkflowSequentialTestCase(unittest.TestCase):
 
         res = self.client.post(f"/api/courses/{c_id}/workflow/sign", json={
             "decision": "approve",
+            "inspection_confirmed": True,
             "remarks": "Reviewed and fully endorsed by Member 1.",
             "signature_data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
         })
@@ -98,6 +106,7 @@ class SyllabusWorkflowSequentialTestCase(unittest.TestCase):
             sess["username"] = "faculty_ravida"
         res = self.client.post(f"/api/courses/{c_id}/workflow/sign", json={
             "decision": "approve",
+            "inspection_confirmed": True,
             "remarks": "Reviewed and fully endorsed by Member 2.",
             "signature_data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
         })
@@ -108,6 +117,7 @@ class SyllabusWorkflowSequentialTestCase(unittest.TestCase):
             sess["username"] = "faculty_basan"
         res = self.client.post(f"/api/courses/{c_id}/workflow/sign", json={
             "decision": "approve",
+            "inspection_confirmed": True,
             "remarks": "Chair endorsement.",
             "signature_data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
         })
