@@ -3500,11 +3500,14 @@
           📊 Dashboard <span id="dashLockIcon" class="tab-lock-indicator" style="display:none;">🔒</span>
         </button>
         {% if current_user and not current_user.can_access_faculty_tools %}
-          <button type="button" class="ribbon-tab{% if default_tab == 'approvals' or default_tab not in ['curriculum', 'pgo-assessment', 'dashboard'] %} active{% endif %}" id="tabBtnApprovals" onclick="switchRibbon('ribbon-approvals', 'tab-approvals')">
+          <button type="button" class="ribbon-tab{% if default_tab == 'approvals' or default_tab not in ['curriculum', 'pgo-assessment', 'student-monitoring', 'dashboard'] %} active{% endif %}" id="tabBtnApprovals" onclick="switchRibbon('ribbon-approvals', 'tab-approvals')">
             📥 Requests for Approval &amp; Institutional Oversight <span id="approvalsBadge" class="badge ribbon-badge" style="display:none;">0</span>
           </button>
           <button type="button" class="ribbon-tab{% if default_tab == 'pgo-assessment' %} active{% endif %}" id="ribbonTabPgoAssessment" onclick="switchRibbon('ribbon-pgo-assessment', 'tab-pgo-assessment')">
             🎯 PGO Assessment
+          </button>
+          <button type="button" class="ribbon-tab{% if default_tab == 'student-monitoring' %} active{% endif %}" id="ribbonTabStudentMonitoring" onclick="switchRibbon('ribbon-student-monitoring', 'tab-student-monitoring')">
+            🎓 Student Monitoring
           </button>
           <button type="button" class="ribbon-tab{% if default_tab == 'curriculum' %} active{% endif %}" id="ribbonTabCurriculum" onclick="switchRibbon('ribbon-curriculum', 'tab-curriculum')">
             🗺️ Prerequisite Flowchart &amp; Curriculum Map
@@ -3515,6 +3518,9 @@
           </button>
           <button type="button" class="ribbon-tab{% if default_tab == 'pgo-assessment' %} active{% endif %}" id="ribbonTabPgoAssessment" onclick="switchRibbon('ribbon-pgo-assessment', 'tab-pgo-assessment')">
             🎯 PGO Assessment
+          </button>
+          <button type="button" class="ribbon-tab{% if default_tab == 'student-monitoring' %} active{% endif %}" id="ribbonTabStudentMonitoring" onclick="switchRibbon('ribbon-student-monitoring', 'tab-student-monitoring')">
+            🎓 Student Monitoring
           </button>
           <button type="button" class="ribbon-tab{% if default_tab == 'curriculum' %} active{% endif %}" id="ribbonTabCurriculum" onclick="switchRibbon('ribbon-curriculum', 'tab-curriculum')">
             🗺️ Prerequisite Flowchart &amp; Curriculum Map
@@ -3861,6 +3867,18 @@
           <button type="button" class="btn btn-primary btn-sm" onclick="loadPgoAssessmentData(true)" style="font-weight:700;">🔄 Refresh Consolidation</button>
           <button type="button" class="btn btn-light btn-sm" onclick="document.getElementById('pgoFlowchartCard')?.scrollIntoView({behavior:'smooth'});" style="font-weight:600;">🗺️ Flowchart</button>
           <button type="button" class="btn btn-light btn-sm" onclick="document.getElementById('pgoStudentMatrixCard')?.scrollIntoView({behavior:'smooth'});" style="font-weight:600;">📋 ID # Matrix</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 6. STUDENT MONITORING RIBBON BAND -->
+    <div class="ribbon-band{% if default_tab == 'student-monitoring' %} active{% endif %}" id="ribbonBandStudentMonitoring">
+      <div class="ribbon-group">
+        <span class="ribbon-group-title">Student Monitoring Actions</span>
+        <div class="ribbon-group-content" style="gap:6px;">
+          <button type="button" class="btn btn-primary btn-sm" onclick="window.StudentMonitoring?.refresh()" style="font-weight:700;">🔄 Refresh Roster</button>
+          <button type="button" class="btn btn-light btn-sm" onclick="window.StudentMonitoring?.openPolicyModal()" style="font-weight:600;">⚙️ Delinquency Policy</button>
+          <button type="button" class="btn btn-light btn-sm" onclick="window.StudentMonitoring?.exportSummaryXlsx()" style="font-weight:600;">📊 Export Summary (.xlsx)</button>
         </div>
       </div>
     </div>
@@ -6305,7 +6323,9 @@
     </div>
   </div>
 
-  <div id="tab-approvals" class="tab-panel{% if default_tab == 'approvals' or (current_user and not current_user.can_access_faculty_tools and default_tab not in ['curriculum', 'pgo-assessment']) %} active{% endif %}">
+  <div id="tab-student-monitoring" class="tab-panel{% if default_tab == 'student-monitoring' %} active{% endif %}"><div id="studentMonitoringRoot"></div></div>
+
+  <div id="tab-approvals" class="tab-panel{% if default_tab == 'approvals' or (current_user and not current_user.can_access_faculty_tools and default_tab not in ['curriculum', 'pgo-assessment', 'student-monitoring']) %} active{% endif %}">
     <!-- Header Card -->
     <div class="card" style="background:linear-gradient(135deg, #1e3a8a 0%, #1d4ed8 100%); color:#ffffff; padding:18px 22px; border-radius:12px; margin-bottom:16px; box-shadow:0 4px 12px rgba(30,58,138,0.18);">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
@@ -7853,6 +7873,8 @@
         switchRibbon("ribbon-dashboard", "tab-dashboard");
       } else if (reqTab === "pgo-assessment") {
         switchRibbon("ribbon-pgo-assessment", "tab-pgo-assessment");
+      } else if (reqTab === "student-monitoring") {
+        switchRibbon("ribbon-student-monitoring", "tab-student-monitoring");
       } else if (reqTab === "curriculum") {
         switchRibbon("ribbon-curriculum", "tab-curriculum");
       } else {
@@ -7876,6 +7898,8 @@
       switchRibbon("ribbon-curriculum", "tab-curriculum");
     } else if (reqTab === "pgo-assessment") {
       switchRibbon("ribbon-pgo-assessment", "tab-pgo-assessment");
+    } else if (reqTab === "student-monitoring") {
+      switchRibbon("ribbon-student-monitoring", "tab-student-monitoring");
     }
     syncActiveSubjectBarVisibility();
     updateSyllabusStepUI(currentSyllabusStep || 'tab-syllabus');
@@ -9547,7 +9571,7 @@
   }
 
   const SERVER_DEFAULT_TAB = {{ (default_tab or 'syllabus')|tojson }};
-  let currentRibbon = SERVER_DEFAULT_TAB === 'dashboard' ? 'ribbon-dashboard' : (SERVER_DEFAULT_TAB === 'approvals' ? 'ribbon-approvals' : (SERVER_DEFAULT_TAB === 'curriculum' ? 'ribbon-curriculum' : (SERVER_DEFAULT_TAB === 'pgo-assessment' ? 'ribbon-pgo-assessment' : 'ribbon-syllabus')));
+  let currentRibbon = SERVER_DEFAULT_TAB === 'dashboard' ? 'ribbon-dashboard' : (SERVER_DEFAULT_TAB === 'approvals' ? 'ribbon-approvals' : (SERVER_DEFAULT_TAB === 'curriculum' ? 'ribbon-curriculum' : (SERVER_DEFAULT_TAB === 'pgo-assessment' ? 'ribbon-pgo-assessment' : (SERVER_DEFAULT_TAB === 'student-monitoring' ? 'ribbon-student-monitoring' : 'ribbon-syllabus'))));
   let currentSyllabusStep = 'tab-syllabus';
 
   function hasActiveCourseRecordedScores() {
@@ -9671,7 +9695,7 @@
   }
 
   function switchRibbon(ribbonId, targetTabId) {
-    if (window.CURRENT_USER && !window.CURRENT_USER.can_access_faculty_tools && ribbonId !== 'ribbon-approvals' && ribbonId !== 'ribbon-curriculum' && ribbonId !== 'ribbon-pgo-assessment' && ribbonId !== 'ribbon-dashboard') {
+    if (window.CURRENT_USER && !window.CURRENT_USER.can_access_faculty_tools && ribbonId !== 'ribbon-approvals' && ribbonId !== 'ribbon-curriculum' && ribbonId !== 'ribbon-pgo-assessment' && ribbonId !== 'ribbon-student-monitoring' && ribbonId !== 'ribbon-dashboard') {
       ribbonId = 'ribbon-approvals';
       targetTabId = 'tab-approvals';
     }
@@ -9738,6 +9762,7 @@
       'ribbon-dashboard': 'ribbonTabDashboard',
       'ribbon-syllabus': 'ribbonTabSyllabus',
       'ribbon-pgo-assessment': 'ribbonTabPgoAssessment',
+      'ribbon-student-monitoring': 'ribbonTabStudentMonitoring',
       'ribbon-curriculum': 'ribbonTabCurriculum',
       'ribbon-approvals': 'tabBtnApprovals'
     };
@@ -9750,6 +9775,7 @@
       'ribbon-dashboard': 'ribbonBandDashboard',
       'ribbon-syllabus': 'ribbonBandSyllabus',
       'ribbon-pgo-assessment': 'ribbonBandPgoAssessment',
+      'ribbon-student-monitoring': 'ribbonBandStudentMonitoring',
       'ribbon-curriculum': 'ribbonBandCurriculum',
       'ribbon-approvals': 'ribbonBandApprovals'
     };
@@ -9762,6 +9788,7 @@
       if (ribbonId === 'ribbon-dashboard') tabToShow = 'tab-dashboard';
       else if (ribbonId === 'ribbon-syllabus') tabToShow = currentSyllabusStep || 'tab-syllabus';
       else if (ribbonId === 'ribbon-pgo-assessment') tabToShow = 'tab-pgo-assessment';
+      else if (ribbonId === 'ribbon-student-monitoring') tabToShow = 'tab-student-monitoring';
       else if (ribbonId === 'ribbon-curriculum') tabToShow = 'tab-curriculum';
       else if (ribbonId === 'ribbon-approvals') tabToShow = 'tab-approvals';
     }
@@ -10054,6 +10081,9 @@
     } else if (tabId === "tab-pgo-assessment") {
       stopReceiptAckPolling();
       if (typeof initPgoAssessmentTab === 'function') initPgoAssessmentTab();
+    } else if (tabId === "tab-student-monitoring") {
+      stopReceiptAckPolling();
+      if (window.StudentMonitoring && typeof window.StudentMonitoring.init === 'function') window.StudentMonitoring.init();
     } else if (tabId === "tab-curriculum") {
       stopReceiptAckPolling();
       if (typeof initCurriculumFlowchart === 'function') initCurriculumFlowchart();
@@ -10135,6 +10165,8 @@
       return;
     } else if (tabId === "tab-pgo-assessment") {
       switchRibbon("ribbon-pgo-assessment", "tab-pgo-assessment");
+    } else if (tabId === "tab-student-monitoring") {
+      switchRibbon("ribbon-student-monitoring", "tab-student-monitoring");
     } else if (tabId === "tab-curriculum") {
       stopReceiptAckPolling();
       if (typeof initCurriculumFlowchart === 'function') initCurriculumFlowchart();
@@ -34144,6 +34176,7 @@ bindGridKeyboardNavigation(document);
 <script src="{{ url_for('static', filename='notifications_drawer.js') }}" defer></script>
 <script src="{{ url_for('static', filename='pwa-register.js') }}" defer></script>
 <script src="/static/semestral_report_ribbon.js" defer></script>
+<script src="/static/student_monitoring.js" defer></script>
 {% include "_firebase_web_sdk.html" %}
 </body>
 </html>

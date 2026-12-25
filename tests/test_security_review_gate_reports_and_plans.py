@@ -388,7 +388,7 @@ class TestSecurityReviewGateReportsAndPlans(unittest.TestCase):
             self.assertEqual(chk.returncode, 0, f"{js_name} failed node --check: {chk.stderr}")
 
         sw_text = (REPO_ROOT / "static" / "sw.js").read_text(encoding="utf-8")
-        self.assertIn("usep-obe-static-v3", sw_text)
+        self.assertIn("usep-obe-static-v4", sw_text)
         self.assertIn("cache: 'no-store'", sw_text)
 
         cleanup_text = (REPO_ROOT / "static" / "auth_session_cleanup.js").read_text(encoding="utf-8")

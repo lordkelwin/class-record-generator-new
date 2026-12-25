@@ -385,6 +385,16 @@ def init_db() -> None:
             )
         """)
 
+        # 15. Admin-configurable Academic Policies table
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS academic_policies (
+                policy_key TEXT PRIMARY KEY,
+                policy_json TEXT NOT NULL,
+                updated_at TEXT,
+                updated_by TEXT
+            )
+        """)
+
         # Create helpful indexes
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cr_owner ON course_records(owner);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cr_code ON course_records(course_code);")
@@ -2980,5 +2990,133 @@ def delete_assessment_upload_blob_db(upload_id: str) -> bool:
         cur = conn.execute("DELETE FROM assessment_upload_blobs WHERE upload_id = ?", (uid,))
         conn.commit()
         return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+# ==============================================================================
+# ACADEMIC POLICIES PERSISTENCE (SQLite + Firestore)
+# ==============================================================================
+
+def load_academic_policy_db(policy_key: str) -> Optional[Dict[str, Any]]:
+    """
+    Loads an academic policy override by policy_key in strictly READ-ONLY mode.
+    Returns None if not found. Never writes to the database during reads.
+    """
+    key = str(policy_key or "").strip()
+    if not key:
+        return None
+    if _use_firebase():
+        import firebase_persistence
+        db = firebase_persistence._get_db()
+        doc_id = firebase_persistence._safe_doc_id(key)
+        snap = db.collection("academic_policies").document(doc_id).get()
+        if not snap.exists:
+            return None
+        data = snap.to_dict() or {}
+        raw_json = data.get("policy_json")
+        if isinstance(data.get("policy_data"), dict):
+            result = dict(data["policy_data"])
+        elif isinstance(raw_json, str) and raw_json.strip():
+            try:
+                parsed = json.loads(raw_json)
+                result = dict(parsed) if isinstance(parsed, dict) else {}
+            except Exception:
+                result = {}
+        else:
+            result = {k: v for k, v in data.items() if k not in ("policy_key", "policy_json")}
+        if data.get("updated_at") is not None:
+            result["updated_at"] = data.get("updated_at")
+        if data.get("updated_by") is not None:
+            result["updated_by"] = data.get("updated_by")
+        return result
+
+    if not os.path.exists(DB_PATH):
+        return None
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=15.0)
+        conn.row_factory = sqlite3.Row
+    except Exception:
+        try:
+            conn = sqlite3.connect(DB_PATH, timeout=15.0)
+            conn.row_factory = sqlite3.Row
+        except Exception:
+            return None
+    try:
+        tbl = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='academic_policies'"
+        ).fetchone()
+        if not tbl:
+            return None
+        row = conn.execute(
+            "SELECT policy_key, policy_json, updated_at, updated_by FROM academic_policies WHERE policy_key = ?",
+            (key,),
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            parsed = json.loads(row["policy_json"] or "{}")
+            result = dict(parsed) if isinstance(parsed, dict) else {}
+        except Exception:
+            result = {}
+        if row["updated_at"] is not None:
+            result["updated_at"] = row["updated_at"]
+        if row["updated_by"] is not None:
+            result["updated_by"] = row["updated_by"]
+        return result
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def save_academic_policy_db(
+    policy_key: str,
+    policy_data: Dict[str, Any],
+    updated_by: str = "",
+) -> Dict[str, Any]:
+    """
+    Persists an academic policy configuration into SQLite (`academic_policies` table)
+    or Cloud Firestore (`academic_policies` collection, doc ID `policy_key`).
+    """
+    key = str(policy_key or "").strip()
+    if not key:
+        raise ValueError("policy_key is required to save an academic policy.")
+    actor = str(updated_by or "").strip() or "system"
+    now_ts = time_utils.now_iso()
+    payload = dict(policy_data or {})
+    payload["updated_at"] = now_ts
+    payload["updated_by"] = actor
+    policy_json = json.dumps(payload, ensure_ascii=False)
+
+    if _use_firebase():
+        import firebase_persistence
+        db = firebase_persistence._get_db()
+        doc_id = firebase_persistence._safe_doc_id(key)
+        db.collection("academic_policies").document(doc_id).set({
+            "policy_key": key,
+            "policy_data": payload,
+            "policy_json": policy_json,
+            "updated_at": now_ts,
+            "updated_by": actor,
+        })
+        return payload
+
+    init_db()
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO academic_policies (policy_key, policy_json, updated_at, updated_by)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(policy_key) DO UPDATE SET
+                policy_json = excluded.policy_json,
+                updated_at = excluded.updated_at,
+                updated_by = excluded.updated_by
+            """,
+            (key, policy_json, now_ts, actor),
+        )
+        conn.commit()
+        return payload
     finally:
         conn.close()

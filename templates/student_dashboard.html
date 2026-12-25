@@ -666,6 +666,9 @@
             <button type="button" id="btnViewPerformance" class="sp-term-tab" onclick="switchStudentCourseView('perf')">
               📊 Performance Dashboard
             </button>
+            <button type="button" id="btnViewTranscript" class="sp-term-tab" onclick="switchStudentCourseView('tor')">
+              🎓 Academic Standing &amp; Unofficial TOR
+            </button>
           </div>
         </div>
       </div>
@@ -1454,11 +1457,13 @@
       const termView = document.getElementById("studentCoursesByTermView");
       const statusView = document.getElementById("studentCoursesByStatusView");
       const perfView = document.getElementById("studentPerformanceInlineView");
+      const torView = document.getElementById("studentTranscriptInlineView");
       const btnTerm = document.getElementById("btnViewByTerm");
       const btnStatus = document.getElementById("btnViewByStatus");
       const btnPerf = document.getElementById("btnViewPerformance");
+      const btnTor = document.getElementById("btnViewTranscript");
 
-      [btnTerm, btnStatus, btnPerf].forEach(b => {
+      [btnTerm, btnStatus, btnPerf, btnTor].forEach(b => {
         if (b) b.classList.remove("is-active");
       });
 
@@ -1466,16 +1471,19 @@
         if (termView) termView.style.display = "block";
         if (statusView) statusView.style.display = "none";
         if (perfView) perfView.style.display = "none";
+        if (torView) torView.style.display = "none";
         if (btnTerm) btnTerm.classList.add("is-active");
       } else if (mode === "status") {
         if (termView) termView.style.display = "none";
         if (statusView) statusView.style.display = "block";
         if (perfView) perfView.style.display = "none";
+        if (torView) torView.style.display = "none";
         if (btnStatus) btnStatus.classList.add("is-active");
       } else if (mode === "perf") {
         if (termView) termView.style.display = "none";
         if (statusView) statusView.style.display = "none";
         if (perfView) perfView.style.display = "block";
+        if (torView) torView.style.display = "none";
         if (btnPerf) btnPerf.classList.add("is-active");
         if (!currentPerfCourseId) {
           const firstBtn = document.querySelector("[onclick*='openPerformanceDashboardModal']");
@@ -1484,8 +1492,311 @@
             if (m && m[1]) openPerformanceDashboardModal(m[1]);
           }
         }
+      } else if (mode === "tor") {
+        if (termView) termView.style.display = "none";
+        if (statusView) statusView.style.display = "none";
+        if (perfView) perfView.style.display = "none";
+        if (torView) torView.style.display = "block";
+        if (btnTor) btnTor.classList.add("is-active");
+        loadStudentUnofficialTor();
       }
-      if (mode !== "perf") applyAllCourseFilters();
+      if (mode !== "perf" && mode !== "tor") applyAllCourseFilters();
+    }
+
+    function _smStandingPillClass(val) {
+      const s = String(val || "").toLowerCase();
+      if (s.includes("irregular")) return "is-irregular";
+      if (s.includes("regular")) return "is-regular";
+      if (s.includes("dismiss")) return "is-dismissal";
+      if (s.includes("probation")) return "is-probation";
+      if (s.includes("warning")) return "is-warning";
+      if (s.includes("good")) return "is-good";
+      if (s.includes("residency")) return "is-residency";
+      if (s.includes("survey")) return "is-survey";
+      if (s.includes("not met") || s.includes("fail")) return "is-not-met";
+      if (s.includes("develop")) return "is-developing";
+      if (s.includes("met") || s.includes("pass")) return "is-met";
+      return "is-neutral";
+    }
+
+    function toggleStudentTorCloRow(rowId, btnEl) {
+      const row = document.getElementById(rowId);
+      if (!row) return;
+      const isHidden = row.style.display === "none";
+      row.style.display = isHidden ? "table-row" : "none";
+      if (btnEl) {
+        btnEl.setAttribute("aria-expanded", isHidden ? "true" : "false");
+        const label = btnEl.dataset.baseLabel || "CLO Details";
+        btnEl.textContent = (isHidden ? "▾ " : "▸ ") + label;
+      }
+    }
+
+    function _fmtNum(val, digits) {
+      if (val === null || val === undefined || val === "") return "—";
+      const n = Number(val);
+      if (Number.isNaN(n)) return escapeHtml(String(val));
+      return digits !== undefined ? n.toFixed(digits) : String(n);
+    }
+
+    async function loadStudentUnofficialTor() {
+      const body = document.getElementById("torInlineBody");
+      const subtitle = document.getElementById("torInlineSubtitle");
+      if (!body) return;
+      body.innerHTML = `<div class="srr-empty-note" style="text-align:center; padding:32px;">⏳ Loading your academic standing and unofficial transcript...</div>`;
+      try {
+        const res = await fetch("/api/student-monitoring/me", {
+          credentials: "same-origin",
+          cache: "no-store"
+        });
+        if (!res.ok) {
+          let errMsg = `HTTP ${res.status}`;
+          try {
+            const errData = await res.json();
+            if (errData && (errData.error || errData.message)) errMsg = errData.error || errData.message;
+          } catch (_) {}
+          throw new Error(errMsg);
+        }
+        const tor = await res.json();
+        const studentName = tor.full_name || tor.student_name || tor.name || "Student";
+        const studentId = tor.student_id || "—";
+        const program = tor.program_code || tor.program || "—";
+        const currVer = tor.curriculum_version || "—";
+        const entryTerm = tor.entry_term || "—";
+        const yearLevel = tor.current_year_level ?? tor.year_level ?? "—";
+        const standing = tor.current_standing || tor.standing || "Good Standing";
+        const standingReasons = Array.isArray(tor.standing_reasons) ? tor.standing_reasons : [];
+        const delinquency = tor.delinquency_status || "Good Standing";
+        const delinquencyBasis = tor.delinquency_basis || "";
+        const resYears = tor.residency_years;
+        const maxRes = tor.max_residency_years ?? 6;
+        const resAlert = Boolean(tor.residency_alert);
+        const unitsEarned = tor.total_units_earned ?? tor.units_earned ?? 0;
+        const unitsReq = tor.total_units_required ?? tor.units_required ?? "—";
+        const cgwa = tor.cgwa;
+        const genAt = tor.generated_at_pst || "";
+        const watermark = tor.watermark || "UNOFFICIAL TRANSCRIPT — FOR INTERNAL ACADEMIC MONITORING ONLY (NOT FOR OFFICIAL REGISTRAR ISSUANCE)";
+        const terms = Array.isArray(tor.terms) ? tor.terms : [];
+
+        if (subtitle) {
+          subtitle.textContent = `${studentName} (${studentId}) • ${program}${genAt ? " • Generated " + genAt : ""}`;
+        }
+
+        const standingReasonsHtml = standingReasons.length
+          ? `<div style="margin-top:4px; font-size:0.72rem; opacity:0.88;">${standingReasons.map(r => escapeHtml(r)).join(" • ")}</div>`
+          : "";
+
+        const basisTipHtml = delinquencyBasis
+          ? `<span class="sm-basis-tip" tabindex="0" role="note" aria-label="${escapeHtml(delinquencyBasis)}" data-tip="${escapeHtml(delinquencyBasis)}">?</span>`
+          : "";
+
+        const headerHtml = `
+          <div class="sm-unofficial-banner">${escapeHtml(watermark)}</div>
+          <div class="sm-student-header-grid">
+            <div class="sm-meta-box">
+              <span class="sm-meta-box-label">Student ID &amp; Full Name</span>
+              <span class="sm-meta-box-value">${escapeHtml(studentId)} — ${escapeHtml(studentName)}</span>
+            </div>
+            <div class="sm-meta-box">
+              <span class="sm-meta-box-label">Program &amp; Curriculum</span>
+              <span class="sm-meta-box-value">${escapeHtml(program)} (Rev. ${escapeHtml(currVer)})</span>
+            </div>
+            <div class="sm-meta-box">
+              <span class="sm-meta-box-label">Entry Term &amp; Year Level</span>
+              <span class="sm-meta-box-value">${escapeHtml(entryTerm)} • Year ${escapeHtml(String(yearLevel))}</span>
+            </div>
+            <div class="sm-meta-box">
+              <span class="sm-meta-box-label">Current Standing</span>
+              <span class="sm-meta-box-value"><span class="sm-pill ${_smStandingPillClass(standing)}">${escapeHtml(standing)}</span></span>
+              ${standingReasonsHtml}
+            </div>
+            <div class="sm-meta-box">
+              <span class="sm-meta-box-label">Delinquency Status</span>
+              <span class="sm-meta-box-value"><span class="sm-pill ${_smStandingPillClass(delinquency)}">${escapeHtml(delinquency)}</span>${basisTipHtml}</span>
+            </div>
+            <div class="sm-meta-box">
+              <span class="sm-meta-box-label">Residency Progress</span>
+              <span class="sm-meta-box-value">
+                ${resYears !== null && resYears !== undefined ? `Year ${_fmtNum(resYears, 1)} of ${_fmtNum(maxRes, 0)}` : "—"}
+                ${resAlert ? ` <span class="sm-pill is-residency">Residency Alert</span>` : ""}
+              </span>
+            </div>
+            <div class="sm-meta-box">
+              <span class="sm-meta-box-label">Total Units Earned / Required</span>
+              <span class="sm-meta-box-value usep-tabular-nums">${_fmtNum(unitsEarned, 1)} / ${escapeHtml(String(unitsReq))}</span>
+            </div>
+            <div class="sm-meta-box">
+              <span class="sm-meta-box-label">Cumulative GWA</span>
+              <span class="sm-meta-box-value usep-tabular-nums">${cgwa !== null && cgwa !== undefined ? _fmtNum(cgwa, 2) : "—"}</span>
+            </div>
+          </div>
+        `;
+
+        let termsHtml = "";
+        if (!terms.length) {
+          termsHtml = `<div class="sm-meta-box" style="text-align:center; padding:24px;"><span class="srr-empty-note">No recorded course enrollments found yet.</span></div>`;
+        } else {
+          termsHtml = terms.map((term, tIdx) => {
+            const termLabel = term.term_label || [term.semester, term.academic_year ? `A.Y. ${term.academic_year}` : ""].filter(Boolean).join(", ") || `Term ${tIdx + 1}`;
+            const tStanding = term.standing || "—";
+            const tDelinq = term.delinquency_status || "—";
+            const prev = term.previous_term_comparison || null;
+            let deltaHtml = "";
+            if (prev) {
+              const dir = String(prev.delinquency_direction || "").toLowerCase();
+              const gwaDelta = prev.gwa_delta;
+              let deltaCls = "sm-delta-bar";
+              if (dir === "improved" || (typeof gwaDelta === "number" && gwaDelta > 0 && dir !== "escalated")) {
+                deltaCls += " sm-delta-improved";
+              } else if (dir === "escalated" || (typeof gwaDelta === "number" && gwaDelta < 0)) {
+                deltaCls += " sm-delta-declined";
+              }
+              deltaHtml = `
+                <div class="${deltaCls}">
+                  <span><strong>Standing:</strong> ${escapeHtml(prev.standing_transition || "—")}</span>
+                  <span><strong>Delinquency:</strong> ${escapeHtml(prev.delinquency_transition || "—")}</span>
+                  <span><strong>GWA Trend:</strong> ${escapeHtml(prev.gwa_trend_label || "N/A")}</span>
+                </div>
+              `;
+            }
+
+            const enrollments = Array.isArray(term.enrollments) ? term.enrollments : (Array.isArray(term.courses) ? term.courses : []);
+            const rowsHtml = enrollments.length ? enrollments.map((enr, eIdx) => {
+              const isGated = Boolean(enr.survey_gated) || String(enr.remarks || "").toLowerCase() === "survey required";
+              const cidRaw = String(enr.course_id || "");
+              const cidEsc = escapeHtml(cidRaw);
+              const cloObj = (enr.clo_performance && typeof enr.clo_performance === "object" && !Array.isArray(enr.clo_performance)) ? enr.clo_performance : null;
+              const cloList = cloObj && Array.isArray(cloObj.clos) ? cloObj.clos : (Array.isArray(enr.clos) ? enr.clos : (Array.isArray(enr.clo_ratings) ? enr.clo_ratings : (Array.isArray(enr.clo_performance) ? enr.clo_performance : [])));
+              const cloSummary = (cloObj && cloObj.summary_label) || enr.clo_summary || "";
+              const cloRowId = `torCloRow_${tIdx}_${eIdx}`;
+
+              let remarksHtml = `<span class="sm-pill ${_smStandingPillClass(enr.remarks)}">${escapeHtml(enr.remarks || "—")}</span>`;
+              if (isGated) {
+                remarksHtml = `
+                  <div style="display:flex; flex-direction:column; gap:4px; align-items:flex-start;">
+                    <span class="sm-pill is-survey">Survey Required</span>
+                    ${cidRaw ? `<button type="button" class="sm-btn sm-btn-pos" style="height:24px; padding:0 8px; font-size:0.68rem;" data-course-id="${cidEsc}" onclick="openCourseExitSurveyModal(this.dataset.courseId)">Take Exit Survey</button>` : ""}
+                  </div>
+                `;
+              }
+
+              let cloCellHtml = `<span class="srr-empty-note">No CLO mapping recorded yet</span>`;
+              let cloExpandHtml = "";
+              if (cloList.length) {
+                const metCount = cloList.filter(c => String(c.rating || c.status || "").toLowerCase() === "met").length;
+                const avgScores = cloList.map(c => Number(c.student_score_pct ?? c.score_pct)).filter(n => !Number.isNaN(n));
+                const avgStr = avgScores.length ? (avgScores.reduce((a, b) => a + b, 0) / avgScores.length).toFixed(1) + "%" : "—";
+                const baseLabel = cloSummary || `${metCount}/${cloList.length} CLOs Met • Avg ${avgStr}`;
+                cloCellHtml = `<button type="button" class="sm-clo-badge" aria-expanded="false" data-base-label="${escapeHtml(baseLabel)}" onclick="toggleStudentTorCloRow('${escapeHtml(cloRowId)}', this)">▸ ${escapeHtml(baseLabel)}</button>`;
+                const cloSubRows = cloList.map(c => {
+                  const tagArr = []
+                    .concat(Array.isArray(c.tags) ? c.tags : [])
+                    .concat(Array.isArray(c.pi_tags) ? c.pi_tags : [])
+                    .concat(Array.isArray(c.pgo_tags) ? c.pgo_tags : [])
+                    .concat(Array.isArray(c.iga_tags) ? c.iga_tags : [])
+                    .concat(Array.isArray(c.cdio_tags) ? c.cdio_tags : []);
+                  const tagsHtml = tagArr.length ? tagArr.map(t => `<span class="sm-tag">${escapeHtml(String(t))}</span>`).join("") : `<span class="srr-empty-note">—</span>`;
+                  return `
+                    <tr>
+                      <td><strong>${escapeHtml(c.clo_code || c.co_id || "—")}</strong></td>
+                      <td>${escapeHtml(c.short_description || c.description || "")}</td>
+                      <td class="usep-tabular-nums">${(c.student_score_pct ?? c.score_pct) !== null && (c.student_score_pct ?? c.score_pct) !== undefined ? _fmtNum(c.student_score_pct ?? c.score_pct, 1) + "%" : "—"}</td>
+                      <td class="usep-tabular-nums">${c.target_pct !== null && c.target_pct !== undefined ? _fmtNum(c.target_pct, 1) + "%" : "—"}</td>
+                      <td><span class="sm-pill ${_smStandingPillClass(c.rating || c.status)}">${escapeHtml(c.rating || c.status || "—")}</span></td>
+                      <td>${tagsHtml}</td>
+                    </tr>
+                  `;
+                }).join("");
+                cloExpandHtml = `
+                  <tr id="${escapeHtml(cloRowId)}" class="sm-clo-expand-row" style="display:none;">
+                    <td colspan="11">
+                      <table class="sm-clo-subtable">
+                        <thead>
+                          <tr>
+                            <th>CLO</th>
+                            <th>Description</th>
+                            <th>Score %</th>
+                            <th>Target %</th>
+                            <th>Status</th>
+                            <th>PI / PGO / IGA / CDIO</th>
+                          </tr>
+                        </thead>
+                        <tbody>${cloSubRows}</tbody>
+                      </table>
+                    </td>
+                  </tr>
+                `;
+              }
+
+              return `
+                <tr>
+                  <td><strong>${escapeHtml(enr.course_code || "—")}</strong></td>
+                  <td>${escapeHtml(enr.course_title || "")}</td>
+                  <td class="usep-tabular-nums">${_fmtNum(enr.units, 1)}</td>
+                  <td class="usep-tabular-nums">${enr.midterm_grade !== null && enr.midterm_grade !== undefined ? _fmtNum(enr.midterm_grade, 1) : "—"}</td>
+                  <td class="usep-tabular-nums">${isGated ? "🔒" : (enr.final_grade !== null && enr.final_grade !== undefined ? _fmtNum(enr.final_grade, 1) : "—")}</td>
+                  <td class="usep-tabular-nums">${isGated ? "🔒" : (enr.afg !== null && enr.afg !== undefined ? _fmtNum(enr.afg, 2) : "—")}</td>
+                  <td class="usep-tabular-nums">${isGated ? "🔒" : (enr.afg_rounded !== null && enr.afg_rounded !== undefined ? _fmtNum(enr.afg_rounded, 0) : "—")}</td>
+                  <td class="usep-tabular-nums"><strong>${isGated ? "🔒" : escapeHtml(enr.transmuted_grade !== null && enr.transmuted_grade !== undefined ? String(enr.transmuted_grade) : "—")}</strong></td>
+                  <td>${remarksHtml}</td>
+                  <td><span class="sm-pill is-neutral">${escapeHtml(enr.record_status || "In Progress")}</span></td>
+                  <td>${cloCellHtml}</td>
+                </tr>
+                ${cloExpandHtml}
+              `;
+            }).join("") : `<tr><td colspan="11" class="srr-empty-note" style="text-align:center; padding:12px;">No courses enrolled for this term.</td></tr>`;
+
+            const pendingInc = Array.isArray(term.pending_inc_courses) ? term.pending_inc_courses : [];
+            const incHtml = pendingInc.length ? ` <span>(Pending INC: ${escapeHtml(pendingInc.join(", "))})</span>` : "";
+
+            return `
+              <div class="sm-term-card">
+                <div class="sm-term-head">
+                  <span>📅 ${escapeHtml(termLabel)}</span>
+                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                    <span class="sm-pill ${_smStandingPillClass(tStanding)}">${escapeHtml(tStanding)}</span>
+                    <span class="sm-pill ${_smStandingPillClass(tDelinq)}">${escapeHtml(tDelinq)}</span>
+                  </div>
+                </div>
+                ${deltaHtml}
+                <div class="sm-table-wrap" style="border:none; border-radius:0;">
+                  <table class="sm-table">
+                    <thead>
+                      <tr>
+                        <th>Code</th>
+                        <th>Title</th>
+                        <th>Units</th>
+                        <th>Midterm</th>
+                        <th>Final</th>
+                        <th>AFG</th>
+                        <th>AFG (Rnd)</th>
+                        <th>Transmuted</th>
+                        <th>Remarks</th>
+                        <th>Record Status</th>
+                        <th>CLO Performance</th>
+                      </tr>
+                    </thead>
+                    <tbody>${rowsHtml}</tbody>
+                  </table>
+                </div>
+                <div class="sm-term-footer">
+                  <div style="display:flex; gap:12px; flex-wrap:wrap;">
+                    <span>Enrolled: <strong>${_fmtNum(term.units_enrolled, 1)}</strong></span>
+                    <span>Earned: <strong>${_fmtNum(term.units_earned, 1)}</strong></span>
+                    <span>Failed: <strong>${_fmtNum(term.units_failed, 1)}</strong></span>
+                    <span>Dropped: <strong>${_fmtNum(term.units_dropped, 1)}</strong></span>
+                    <span>Unresolved INC: <strong>${_fmtNum(term.units_inc, 1)}</strong>${incHtml}</span>
+                  </div>
+                  <span>Term GWA: <strong class="usep-tabular-nums">${term.term_gwa !== null && term.term_gwa !== undefined ? _fmtNum(term.term_gwa, 2) : "—"}</strong></span>
+                </div>
+              </div>
+            `;
+          }).join("");
+        }
+
+        body.innerHTML = `<div class="sm-root">${headerHtml}${termsHtml}</div>`;
+      } catch (err) {
+        body.innerHTML = `<div class="sm-unofficial-banner" style="border-style:solid;">Failed to load your academic standing &amp; unofficial transcript: ${escapeHtml(err.message || "Unknown error")}</div>`;
+      }
     }
 
     function onTermFilterChange(term) {
@@ -2674,6 +2985,10 @@
         if (perfVisible || currentPerfCourseId === cid) {
           await loadCoursePerformance(cid);
         }
+        const torVisible = document.getElementById("studentTranscriptInlineView")?.style.display !== "none";
+        if (torVisible) {
+          await loadStudentUnofficialTor();
+        }
         setTimeout(() => {
           closeCourseExitSurveyModal();
         }, 300);
@@ -2815,6 +3130,29 @@
         <div style="text-align:center; padding:35px; color:var(--usep-slate-500);">
           <div style="font-size:1.8rem; margin-bottom:8px;">⏳</div>
           Select a subject above or choose "Performance" from any course card to view your live grades and CLO competency analytics.
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- VIEW 4: SELF-RECORD ACADEMIC STANDING & UNOFFICIAL TOR -->
+  <div id="studentTranscriptInlineView" class="sp-container" style="display:none; margin-top:0; margin-bottom:28px;">
+    <div class="sp-card" style="border:1.5px solid #1e3a8a; box-shadow:var(--usep-shadow-lg); border-radius:var(--usep-radius-lg); overflow:hidden;">
+      <div class="sm-modal-header">
+        <div class="sm-modal-title-wrap">
+          <h3 class="sm-modal-title">🎓 Academic Standing &amp; Unofficial Transcript (TOR)</h3>
+          <div class="srr-sub-meta" id="torInlineSubtitle">Self-record monitoring mirror • Course Exit Survey required to unlock Final Grades</div>
+        </div>
+        <div class="sm-modal-actions">
+          <button type="button" class="sm-btn sm-btn-secondary" onclick="loadStudentUnofficialTor()">🔄 Refresh</button>
+          <a href="/api/student-monitoring/me/export?format=pdf" class="sm-btn sm-btn-pdf" target="_blank" rel="noopener">Export PDF (.pdf)</a>
+          <a href="/api/student-monitoring/me/export?format=docx" class="sm-btn sm-btn-docx" target="_blank" rel="noopener">Export Word (.docx)</a>
+          <button type="button" class="sm-btn sm-btn-close" onclick="switchStudentCourseView('term')">← Back to Courses</button>
+        </div>
+      </div>
+      <div style="padding:20px;" id="torInlineBody">
+        <div class="srr-empty-note" style="text-align:center; padding:35px;">
+          Select the Academic Standing &amp; Unofficial TOR tab to load your chronological record.
         </div>
       </div>
     </div>

@@ -8,6 +8,8 @@ import clo_narrative_engine
 import cqi_archive
 import oversight_report_generator
 import semestral_program_report
+import student_monitoring_engine
+import student_monitoring_exporter
 
 from syllabus_evaluation_form import (
 
@@ -170,15 +172,30 @@ def faculty_tools_required(fn):
 
 @app.before_request
 def _block_student_grade_outcomes_dashboard():
+    path = request.path
+    if path in ("/api/student-monitoring/me", "/api/student-monitoring/me/export"):
+        return None
+    is_restricted_student_monitoring = (
+        path == "/api/student-monitoring/directory"
+        or path.startswith("/api/student-monitoring/students/")
+        or path == "/api/student-monitoring/policy"
+        or path == "/api/student-monitoring/export-summary"
+    )
     if (
-        request.path == "/api/dashboard/grade-outcomes"
-        or request.path.startswith("/api/cqi/archives")
-        or request.path.startswith("/api/reports/semestral-program")
+        path == "/api/dashboard/grade-outcomes"
+        or path.startswith("/api/cqi/archives")
+        or path.startswith("/api/reports/semestral-program")
+        or is_restricted_student_monitoring
     ):
         user = current_user()
         if user and str(user.get("role") or "").strip().lower() == "student":
             if not auth.is_session_idle_expired():
-                return jsonify({"error": "Forbidden: Academic analytics and CQI archives are for Faculty and Academic Leadership."}), 403
+                msg = (
+                    "Forbidden: Student monitoring records, policy, and summaries are for Faculty and Academic Leadership."
+                    if is_restricted_student_monitoring
+                    else "Forbidden: Academic analytics and CQI archives are for Faculty and Academic Leadership."
+                )
+                return jsonify({"error": msg}), 403
     return None
 
 
@@ -6897,6 +6914,242 @@ def api_export_semestral_program_report():
     except Exception as exc:
         app.logger.exception("Failed to export semestral program report (%s): %s", fmt, exc)
         return jsonify({"error": f"Failed to export semestral program report: {exc}"}), 500
+
+
+# =========================================================================
+# STUDENT MONITORING & UNOFFICIAL TRANSCRIPT OF RECORDS (TOR)
+# =========================================================================
+
+def _collect_student_monitoring_filters() -> Dict[str, str]:
+    return {
+        "search": (request.args.get("search") or "").strip(),
+        "program": (request.args.get("program") or "").strip(),
+        "year_level": (request.args.get("year_level") or "").strip(),
+        "academic_year": (request.args.get("academic_year") or "").strip(),
+        "semester": (request.args.get("semester") or "").strip(),
+        "standing": (request.args.get("standing") or "").strip(),
+        "delinquency": (request.args.get("delinquency") or "").strip(),
+    }
+
+
+def _export_student_tor_response(tor: Dict[str, Any], fmt: str):
+    safe_id = re.sub(r"[^A-Za-z0-9_-]+", "_", str(tor.get("student_id") or "student"))
+    if fmt == "pdf":
+        blob = student_monitoring_exporter.export_student_tor_pdf(tor)
+        mime = "application/pdf"
+        ext = "pdf"
+    else:
+        blob = student_monitoring_exporter.export_student_tor_docx(tor)
+        mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        ext = "docx"
+    filename = f"USeP_Unofficial_TOR_{safe_id}.{ext}"
+    return send_file(
+        io.BytesIO(blob),
+        as_attachment=True,
+        download_name=filename,
+        mimetype=mime,
+    )
+
+
+@app.route("/api/student-monitoring/directory", methods=["GET"])
+def api_student_monitoring_directory():
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    if str(user.get("role") or "").strip().lower() == "student":
+        return jsonify({"error": "Forbidden: Students cannot access the Student Monitoring directory."}), 403
+    try:
+        payload = student_monitoring_engine.get_student_monitoring_directory(
+            user,
+            filters=_collect_student_monitoring_filters(),
+        )
+        return jsonify(payload), 200
+    except PermissionError as pe:
+        return jsonify({"error": str(pe)}), 403
+    except KeyError as ke:
+        return jsonify({"error": str(ke)}), 404
+    except ValueError as ve:
+        return jsonify({"error": str(ve)}), 400
+    except Exception as exc:
+        app.logger.exception("Failed to load student monitoring directory: %s", exc)
+        return jsonify({"error": f"Failed to load student monitoring directory: {exc}"}), 500
+
+
+@app.route("/api/student-monitoring/students/<student_id>/tor", methods=["GET"])
+def api_student_monitoring_tor(student_id: str):
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    if str(user.get("role") or "").strip().lower() == "student":
+        return jsonify({"error": "Forbidden: Students cannot access other students' records."}), 403
+    try:
+        tor = student_monitoring_engine.get_student_tor_record(user, student_id)
+        return jsonify(tor), 200
+    except PermissionError as pe:
+        return jsonify({"error": str(pe)}), 403
+    except KeyError as ke:
+        return jsonify({"error": str(ke)}), 404
+    except ValueError as ve:
+        return jsonify({"error": str(ve)}), 400
+    except Exception as exc:
+        app.logger.exception("Failed to load unofficial TOR for %s: %s", student_id, exc)
+        return jsonify({"error": f"Failed to load student TOR record: {exc}"}), 500
+
+
+@app.route("/api/student-monitoring/students/<student_id>/export", methods=["GET"])
+def api_student_monitoring_export_tor(student_id: str):
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    if str(user.get("role") or "").strip().lower() == "student":
+        return jsonify({"error": "Forbidden: Students cannot export other students' records."}), 403
+    fmt = (request.args.get("format") or "pdf").strip().lower()
+    if fmt not in ("pdf", "docx"):
+        return jsonify({"error": f"Unsupported export format '{fmt}'. Expected pdf or docx."}), 400
+    try:
+        tor = student_monitoring_engine.get_student_tor_record(user, student_id)
+        return _export_student_tor_response(tor, fmt)
+    except PermissionError as pe:
+        return jsonify({"error": str(pe)}), 403
+    except KeyError as ke:
+        return jsonify({"error": str(ke)}), 404
+    except ValueError as ve:
+        return jsonify({"error": str(ve)}), 400
+    except Exception as exc:
+        app.logger.exception("Failed to export unofficial TOR for %s (%s): %s", student_id, fmt, exc)
+        return jsonify({"error": f"Failed to export student TOR: {exc}"}), 500
+
+
+@app.route("/api/student-monitoring/export-summary", methods=["GET"])
+def api_student_monitoring_export_summary():
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    if str(user.get("role") or "").strip().lower() == "student":
+        return jsonify({"error": "Forbidden: Students cannot export program monitoring summaries."}), 403
+    fmt = (request.args.get("format") or "xlsx").strip().lower()
+    if fmt != "xlsx":
+        return jsonify({"error": f"Unsupported export format '{fmt}'. Expected xlsx."}), 400
+    try:
+        payload = student_monitoring_engine.get_student_monitoring_directory(
+            user,
+            filters=_collect_student_monitoring_filters(),
+        )
+        if not payload.get("can_export_summary"):
+            return jsonify({"error": "Forbidden: Summary workbook export is restricted to Program Heads, QA, Dean, and Administrators."}), 403
+        blob = student_monitoring_exporter.export_program_monitoring_summary_xlsx(payload)
+        safe_scope = re.sub(r"[^A-Za-z0-9_-]+", "_", str(request.args.get("program") or payload.get("scope") or "ALL"))
+        filename = f"USeP_Student_Monitoring_Summary_{safe_scope}.xlsx"
+        return send_file(
+            io.BytesIO(blob),
+            as_attachment=True,
+            download_name=filename,
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+    except PermissionError as pe:
+        return jsonify({"error": str(pe)}), 403
+    except KeyError as ke:
+        return jsonify({"error": str(ke)}), 404
+    except ValueError as ve:
+        return jsonify({"error": str(ve)}), 400
+    except Exception as exc:
+        app.logger.exception("Failed to export student monitoring summary: %s", exc)
+        return jsonify({"error": f"Failed to export monitoring summary: {exc}"}), 500
+
+
+@app.route("/api/student-monitoring/policy", methods=["GET"])
+def api_student_monitoring_get_policy():
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    if str(user.get("role") or "").strip().lower() == "student":
+        return jsonify({"error": "Forbidden: Students cannot access delinquency policy configuration."}), 403
+    try:
+        return jsonify({
+            "policy": student_monitoring_engine.get_delinquency_policy(),
+            "can_edit_policy": bool(student_monitoring_engine.can_edit_delinquency_policy(user)),
+        }), 200
+    except PermissionError as pe:
+        return jsonify({"error": str(pe)}), 403
+    except KeyError as ke:
+        return jsonify({"error": str(ke)}), 404
+    except ValueError as ve:
+        return jsonify({"error": str(ve)}), 400
+    except Exception as exc:
+        app.logger.exception("Failed to load delinquency policy: %s", exc)
+        return jsonify({"error": f"Failed to load delinquency policy: {exc}"}), 500
+
+
+@app.route("/api/student-monitoring/policy", methods=["PUT"])
+def api_student_monitoring_update_policy():
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    if str(user.get("role") or "").strip().lower() == "student":
+        return jsonify({"error": "Forbidden: Students cannot modify delinquency policy."}), 403
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Invalid JSON object payload."}), 400
+    try:
+        updated = student_monitoring_engine.update_delinquency_policy(user, payload)
+        return jsonify({
+            "policy": updated,
+            "can_edit_policy": True,
+        }), 200
+    except PermissionError as pe:
+        return jsonify({"error": str(pe)}), 403
+    except KeyError as ke:
+        return jsonify({"error": str(ke)}), 404
+    except ValueError as ve:
+        return jsonify({"error": str(ve)}), 400
+    except Exception as exc:
+        app.logger.exception("Failed to update delinquency policy: %s", exc)
+        return jsonify({"error": f"Failed to update delinquency policy: {exc}"}), 500
+
+
+@app.route("/api/student-monitoring/me", methods=["GET"])
+def api_student_monitoring_me():
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    if str(user.get("role") or "").strip().lower() != "student":
+        return jsonify({"error": "Forbidden: Self-record TOR endpoint is restricted to logged-in students."}), 403
+    try:
+        tor = student_monitoring_engine.get_student_self_tor_record(user)
+        return jsonify(tor), 200
+    except PermissionError as pe:
+        return jsonify({"error": str(pe)}), 403
+    except KeyError as ke:
+        return jsonify({"error": str(ke)}), 404
+    except ValueError as ve:
+        return jsonify({"error": str(ve)}), 400
+    except Exception as exc:
+        app.logger.exception("Failed to load self-record TOR: %s", exc)
+        return jsonify({"error": f"Failed to load your academic record: {exc}"}), 500
+
+
+@app.route("/api/student-monitoring/me/export", methods=["GET"])
+def api_student_monitoring_me_export():
+    user = current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    if str(user.get("role") or "").strip().lower() != "student":
+        return jsonify({"error": "Forbidden: Self-record TOR export is restricted to logged-in students."}), 403
+    fmt = (request.args.get("format") or "pdf").strip().lower()
+    if fmt not in ("pdf", "docx"):
+        return jsonify({"error": f"Unsupported export format '{fmt}'. Expected pdf or docx."}), 400
+    try:
+        tor = student_monitoring_engine.get_student_self_tor_record(user)
+        return _export_student_tor_response(tor, fmt)
+    except PermissionError as pe:
+        return jsonify({"error": str(pe)}), 403
+    except KeyError as ke:
+        return jsonify({"error": str(ke)}), 404
+    except ValueError as ve:
+        return jsonify({"error": str(ve)}), 400
+    except Exception as exc:
+        app.logger.exception("Failed to export self-record TOR (%s): %s", fmt, exc)
+        return jsonify({"error": f"Failed to export your academic record: {exc}"}), 500
 
 
 # =========================================================================

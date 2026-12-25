@@ -1,0 +1,1770 @@
+"""
+Student Academic Standing, Unofficial Transcript (TOR) & Delinquency Monitoring Engine.
+
+Strictly READ-ONLY against courses, students, and grades (never mutates course/student/grade
+records during reads). Only `update_delinquency_policy` writes to `academic_policies`.
+
+Enforces strict 3-tier RBAC scoping:
+  - student / unauthenticated -> PermissionError on directory / other-student endpoints
+  - faculty                   -> scope="faculty" (owned/co-authored courses ONLY; zero cross-section exposure)
+  - program_head              -> scope="program_head" (assigned program_codes ONLY)
+  - college oversight         -> scope="college" (qa_head, associate_dean, dean, admin, staff)
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import math
+import os
+import re
+from collections import Counter, defaultdict
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+import cdio_iga_engine
+import courses_store
+import curriculum_flowchart
+import db_persistence
+import models
+import plan_of_study_engine
+import semestral_program_report
+import student_store
+import time_utils
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Constants & Delinquency Policy Defaults
+# ---------------------------------------------------------------------------
+
+POLICY_KEY = "delinquency_policy"
+
+DEFAULT_DELINQUENCY_POLICY: Dict[str, Any] = {
+    "policy_name": "USeP CoE Default Academic Standing & Delinquency Policy",
+    "policy_reference": "Editable defaults — align with current USeP Student Handbook & Board Resolution",
+    "warning_min_failed_pct": 25.0,
+    "warning_min_failed_units": 3.0,
+    "probation_min_failed_pct": 50.0,
+    "probation_consecutive_warnings": 2,
+    "dismissal_min_failed_pct": 75.0,
+    "dismissal_max_subject_repeats": 3,
+    "dismissal_consecutive_probations": 2,
+    "max_residency_years": 6.0,
+    "residency_alert_years": 5.0,
+    "updated_at": None,
+    "updated_by": "system_default",
+}
+
+POLICY_EDIT_ROLES: Set[str] = {"program_head", "qa_head", "associate_dean", "dean", "admin"}
+COLLEGE_OVERSIGHT_ROLES: Set[str] = {"qa_head", "associate_dean", "dean", "admin", "staff"}
+
+SEMESTER_ORDER_MAP: Dict[str, int] = {
+    "1st Semester": 0,
+    "2nd Semester": 1,
+    "Midyear Term": 2,
+    "3rd Trimester": 2,
+}
+
+DELINQUENCY_TIERS: List[str] = [
+    "Good Standing",
+    "Warning",
+    "Probation",
+    "Dismissal / Under Advisement",
+]
+
+DELINQUENCY_SEVERITY: Dict[str, int] = {
+    "Good Standing": 0,
+    "Warning": 1,
+    "Probation": 2,
+    "Dismissal / Under Advisement": 3,
+}
+
+STANDING_OPTIONS: List[str] = ["Regular", "Irregular"]
+
+FINALIZED_STATUS_VALUES: Set[str] = {"approved", "locked", "finalized"}
+
+
+# ---------------------------------------------------------------------------
+# Internal Policy & Role Helpers
+# ---------------------------------------------------------------------------
+
+def _user_merged_roles(user: Optional[Dict[str, Any]]) -> Set[str]:
+    if not isinstance(user, dict):
+        return set()
+    base_role = str(user.get("role") or "").strip().lower()
+    wf_roles = [
+        str(r).strip().lower()
+        for r in (user.get("workflow_roles") or [])
+        if str(r).strip()
+    ]
+    merged = set(wf_roles)
+    if base_role:
+        merged.add(base_role)
+    if user.get("is_staff") or user.get("is_pure_staff"):
+        merged.add("staff")
+    return merged
+
+
+def _is_pure_staff(user: Optional[Dict[str, Any]]) -> bool:
+    if not isinstance(user, dict):
+        return False
+    if user.get("is_pure_staff"):
+        return True
+    merged = _user_merged_roles(user)
+    return ("staff" in merged) and not bool(merged.intersection(POLICY_EDIT_ROLES))
+
+
+def _coerce_float(val: Any, field_name: str) -> float:
+    if isinstance(val, bool) or val is None or str(val).strip() == "":
+        raise ValueError(f"Field '{field_name}' must be a valid number.")
+    try:
+        num = float(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Field '{field_name}' must be a valid number.") from exc
+    if math.isnan(num) or math.isinf(num):
+        raise ValueError(f"Field '{field_name}' must be a finite number.")
+    return num
+
+
+def _coerce_int(val: Any, field_name: str) -> int:
+    if isinstance(val, bool) or val is None or str(val).strip() == "":
+        raise ValueError(f"Field '{field_name}' must be a valid integer.")
+    try:
+        f_val = float(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Field '{field_name}' must be a valid integer.") from exc
+    if math.isnan(f_val) or math.isinf(f_val) or f_val != int(f_val):
+        raise ValueError(f"Field '{field_name}' must be a whole integer.")
+    return int(f_val)
+
+
+def _merge_policy_dict(override: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    merged = copy.deepcopy(DEFAULT_DELINQUENCY_POLICY)
+    if isinstance(override, dict):
+        for k in DEFAULT_DELINQUENCY_POLICY:
+            if k in override and override[k] is not None:
+                merged[k] = override[k]
+        # Keep explicit updated_at=None if not set
+        if "updated_at" in override:
+            merged["updated_at"] = override.get("updated_at")
+    return merged
+
+
+# ---------------------------------------------------------------------------
+# Task 2.1: Admin-Configurable Delinquency Policy API
+# ---------------------------------------------------------------------------
+
+def get_delinquency_policy() -> Dict[str, Any]:
+    """Returns the effective delinquency policy (read-only merge of DB override onto defaults)."""
+    override = None
+    try:
+        override = db_persistence.load_academic_policy_db(POLICY_KEY)
+    except Exception as exc:
+        logger.debug("Falling back to default delinquency policy: %s", exc)
+    return _merge_policy_dict(override)
+
+
+def can_edit_delinquency_policy(user: Optional[Dict[str, Any]]) -> bool:
+    """
+    Returns True only for authorized academic leadership roles:
+      program_head, qa_head, associate_dean, dean, admin.
+    Returns False for faculty, pure staff, students, or unauthenticated users.
+    """
+    if not isinstance(user, dict) or not user.get("username"):
+        return False
+    base_role = str(user.get("role") or "").strip().lower()
+    if base_role == "student":
+        return False
+    if user.get("is_pure_staff"):
+        return False
+    merged = _user_merged_roles(user)
+    return bool(merged.intersection(POLICY_EDIT_ROLES))
+
+
+def update_delinquency_policy(
+    user: Dict[str, Any],
+    updates: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    Validates authorization and numeric bounds, then persists updated delinquency policy
+    thresholds via `db_persistence.save_academic_policy_db`.
+    """
+    if not can_edit_delinquency_policy(user):
+        raise PermissionError(
+            "Forbidden: Only Program Heads, QA Head, Associate Dean, Dean, or Admin can edit delinquency policy thresholds."
+        )
+    if not isinstance(updates, dict):
+        raise ValueError("Policy updates must be provided as a dictionary.")
+
+    current = get_delinquency_policy()
+    candidate = copy.deepcopy(current)
+
+    for str_key in ("policy_name", "policy_reference"):
+        if str_key in updates and updates[str_key] is not None:
+            candidate[str_key] = str(updates[str_key]).strip()
+
+    float_keys = (
+        "warning_min_failed_pct",
+        "warning_min_failed_units",
+        "probation_min_failed_pct",
+        "dismissal_min_failed_pct",
+        "max_residency_years",
+        "residency_alert_years",
+    )
+    for fk in float_keys:
+        if fk in updates and updates[fk] is not None:
+            candidate[fk] = _coerce_float(updates[fk], fk)
+        else:
+            candidate[fk] = _coerce_float(candidate[fk], fk)
+
+    int_keys = (
+        "probation_consecutive_warnings",
+        "dismissal_max_subject_repeats",
+        "dismissal_consecutive_probations",
+    )
+    for ik in int_keys:
+        if ik in updates and updates[ik] is not None:
+            candidate[ik] = _coerce_int(updates[ik], ik)
+        else:
+            candidate[ik] = _coerce_int(candidate[ik], ik)
+
+    w_pct = candidate["warning_min_failed_pct"]
+    p_pct = candidate["probation_min_failed_pct"]
+    d_pct = candidate["dismissal_min_failed_pct"]
+    if not (0.0 < w_pct <= p_pct <= d_pct <= 100.0):
+        raise ValueError(
+            "Failed percentage thresholds must satisfy: "
+            "0 < warning_min_failed_pct <= probation_min_failed_pct <= dismissal_min_failed_pct <= 100."
+        )
+
+    if candidate["warning_min_failed_units"] < 0.0:
+        raise ValueError("warning_min_failed_units must be >= 0.")
+
+    if candidate["probation_consecutive_warnings"] < 1:
+        raise ValueError("probation_consecutive_warnings must be >= 1.")
+
+    if candidate["dismissal_max_subject_repeats"] < 2:
+        raise ValueError("dismissal_max_subject_repeats must be >= 2.")
+
+    if candidate["dismissal_consecutive_probations"] < 1:
+        raise ValueError("dismissal_consecutive_probations must be >= 1.")
+
+    r_alert = candidate["residency_alert_years"]
+    r_max = candidate["max_residency_years"]
+    if not (0.0 < r_alert <= r_max <= 12.0):
+        raise ValueError(
+            "Residency thresholds must satisfy: 0 < residency_alert_years <= max_residency_years <= 12."
+        )
+
+    actor = str(user.get("username") or user.get("full_name") or "admin").strip()
+    saved = db_persistence.save_academic_policy_db(POLICY_KEY, candidate, updated_by=actor)
+    return _merge_policy_dict(saved)
+
+
+# ---------------------------------------------------------------------------
+# Task 2.2: RBAC Scoping
+# ---------------------------------------------------------------------------
+
+def resolve_monitoring_scope(
+    user: Optional[Dict[str, Any]],
+    all_courses: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """
+    Resolves RBAC visibility scope for student monitoring endpoints:
+      - unauthenticated / student -> PermissionError
+      - college oversight (qa_head, associate_dean, dean, admin, staff) -> scope="college"
+      - program_head -> scope="program_head" (strictly assigned program_codes)
+      - faculty -> scope="faculty" (owned/co-authored courses ONLY)
+    """
+    if not isinstance(user, dict) or not str(user.get("username") or "").strip():
+        raise PermissionError("Authentication required to access student academic monitoring.")
+
+    merged_roles = _user_merged_roles(user)
+    base_role = str(user.get("role") or "").strip().lower()
+    if base_role == "student" or (
+        "student" in merged_roles
+        and not merged_roles.intersection(COLLEGE_OVERSIGHT_ROLES | {"program_head", "faculty"})
+    ):
+        raise PermissionError("Forbidden: Students cannot access other students' academic monitoring records.")
+
+    courses_list = [d for d in (all_courses or []) if isinstance(d, dict)]
+
+    # College-wide oversight
+    if merged_roles.intersection(COLLEGE_OVERSIGHT_ROLES):
+        prog_set: Set[str] = set()
+        for doc in courses_list:
+            for pc in semestral_program_report._extract_course_programs(doc):
+                if pc and pc != "ALL":
+                    prog_set.add(pc)
+        pure_staff = _is_pure_staff(user)
+        return {
+            "scope": "college",
+            "scope_label": "College-Wide Oversight (All CoE Programs)",
+            "allowed_programs": sorted(prog_set),
+            "accessible_courses": list(courses_list),
+            "can_export_summary": True,
+            "can_edit_policy": (not pure_staff) and can_edit_delinquency_policy(user),
+        }
+
+    # Program Head
+    if "program_head" in merged_roles:
+        raw_progs = [
+            p for p in (user.get("program_codes") or [])
+            if str(p).strip() and str(p).strip() != "*"
+        ]
+        allowed_progs: List[str] = []
+        for p in raw_progs:
+            cp = cdio_iga_engine.normalize_program_bs(p)
+            if cp and cp != "ALL" and cp not in allowed_progs:
+                allowed_progs.append(cp)
+        accessible = [
+            doc for doc in courses_list
+            if any(pc in allowed_progs for pc in semestral_program_report._extract_course_programs(doc))
+        ]
+        label_progs = ", ".join(allowed_progs) if allowed_progs else "No Assigned Program"
+        return {
+            "scope": "program_head",
+            "scope_label": f"Program Head Scope ({label_progs})",
+            "allowed_programs": allowed_progs,
+            "accessible_courses": accessible,
+            "can_export_summary": True,
+            "can_edit_policy": True,
+        }
+
+    # Faculty (strict course/section isolation)
+    accessible = [
+        doc for doc in courses_list
+        if semestral_program_report._faculty_owns_or_authors(user, doc)
+    ]
+    prog_set = set()
+    for doc in accessible:
+        for pc in semestral_program_report._extract_course_programs(doc):
+            if pc and pc != "ALL":
+                prog_set.add(pc)
+    uname = user.get("full_name") or user.get("username")
+    return {
+        "scope": "faculty",
+        "scope_label": f"Faculty Scope ({uname} — Owned/Co-Authored Sections Only)",
+        "allowed_programs": sorted(prog_set),
+        "accessible_courses": accessible,
+        "can_export_summary": False,
+        "can_edit_policy": False,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Strictly Read-Only Data Loaders
+# ---------------------------------------------------------------------------
+
+def _load_all_courses_readonly(
+    courses_override: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Loads all course docs strictly READ-ONLY without triggering workflow transitions or DB writes.
+    Uses `courses_override` when supplied (for isolated unit tests).
+    """
+    if courses_override is not None:
+        return [d for d in courses_override if isinstance(d, dict)]
+
+    # Prefer courses_store.list_all_courses if present (matches prompt contract)
+    list_all_fn = getattr(courses_store, "list_all_courses", None)
+    if callable(list_all_fn):
+        try:
+            loaded = list_all_fn()
+            return [d for d in (loaded or []) if isinstance(d, dict)]
+        except Exception as exc:
+            logger.debug("courses_store.list_all_courses failed: %s", exc)
+
+    docs_by_id: Dict[str, Dict[str, Any]] = {}
+    try:
+        for db_doc in (db_persistence.list_all_courses_from_db() or []):
+            if isinstance(db_doc, dict):
+                cid = str(db_doc.get("id") or db_doc.get("course_id") or "").strip()
+                if cid:
+                    docs_by_id[cid] = db_doc
+    except Exception as exc:
+        logger.debug("Read-only DB course scan failed: %s", exc)
+
+    base_dir = getattr(courses_store, "COURSES_BASE_DIR", "")
+    if base_dir and os.path.exists(base_dir):
+        for root, _, files in os.walk(base_dir):
+            for fn in files:
+                if not fn.endswith(".json"):
+                    continue
+                fp = os.path.join(root, fn)
+                try:
+                    with open(fp, "r", encoding="utf-8") as f:
+                        doc = json.load(f)
+                    if not isinstance(doc, dict):
+                        continue
+                    cid = str(doc.get("id") or doc.get("course_id") or fn[:-5]).strip()
+                    if not cid:
+                        continue
+                    if cid not in docs_by_id:
+                        docs_by_id[cid] = doc
+                    else:
+                        docs_by_id[cid] = courses_store._prefer_fresher_course_doc(docs_by_id[cid], doc) or doc
+                except Exception:
+                    continue
+
+    return list(docs_by_id.values())
+
+
+def _load_all_students_readonly(
+    students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Loads student profiles strictly READ-ONLY."""
+    raw = students_override if students_override is not None else student_store._load_students()
+    if not isinstance(raw, dict):
+        return {}
+    normalized: Dict[str, Dict[str, Any]] = {}
+    for k, prof in raw.items():
+        if not isinstance(prof, dict):
+            continue
+        sid = student_store.normalize_student_id(str(prof.get("student_id") or k or ""))
+        if not sid:
+            continue
+        if sid not in normalized:
+            normalized[sid] = dict(prof)
+            normalized[sid]["student_id"] = sid
+        else:
+            for fk, fv in prof.items():
+                if fv not in (None, "") and not normalized[sid].get(fk):
+                    normalized[sid][fk] = fv
+    return normalized
+
+
+# ---------------------------------------------------------------------------
+# Internal Formatting & Tag Extraction Helpers
+# ---------------------------------------------------------------------------
+
+def _parse_ay_start_year(academic_year: str) -> int:
+    m = re.search(r"(\d{4})", str(academic_year or ""))
+    if m:
+        return int(m.group(1))
+    return 2026
+
+
+def _term_sort_key(academic_year: str, semester: str) -> Tuple[int, int, str]:
+    ay_yr = _parse_ay_start_year(academic_year)
+    sem_ord = SEMESTER_ORDER_MAP.get(semester, 3)
+    return (ay_yr, sem_ord, f"{academic_year}__{semester}")
+
+
+def _extract_year_level_label(raw_py: Any, section: Any = "") -> str:
+    combined = f"{raw_py or ''} {section or ''}".strip()
+    m_yr = re.search(r"\b([1-5])(?:st|nd|rd|th)?\s*(?:year|yr)?\b", combined, re.I)
+    if not m_yr:
+        # Match compact section tokens like "EE 2A", "BSEE 3B"
+        m_yr = re.search(r"\b[A-Za-z]{2,6}\s*([1-5])[A-Za-z]\b", combined)
+    if m_yr:
+        n = int(m_yr.group(1))
+        mapping = {1: "1st Year", 2: "2nd Year", 3: "3rd Year", 4: "4th Year", 5: "5th Year"}
+        return mapping.get(n, f"{n}th Year")
+    low = combined.lower()
+    if "first" in low:
+        return "1st Year"
+    if "second" in low:
+        return "2nd Year"
+    if "third" in low:
+        return "3rd Year"
+    if "fourth" in low:
+        return "4th Year"
+    return "Unspecified"
+
+
+def _infer_student_program(
+    profile: Optional[Dict[str, Any]],
+    enrollments: List[Dict[str, Any]],
+) -> str:
+    py = str((profile or {}).get("program_year") or "").strip()
+    if py:
+        # Check for BS program code prefix (e.g. "BSEE 2A", "BSCE-3B", "EE 2A")
+        m = re.match(r"^\s*(BS[A-Za-z]+|EE|CE|ECE|ME|SE|ABE|GEOL|GEO|GE|MINE)\b", py, re.I)
+        if m:
+            norm = cdio_iga_engine.normalize_program_bs(m.group(1))
+            if norm and norm != "ALL":
+                return norm
+    # Fallback: most frequent program_code across enrollments
+    prog_counts: Counter[str] = Counter()
+    for e in enrollments:
+        pc = str(e.get("program_code") or "").strip()
+        if pc and pc != "ALL":
+            norm = cdio_iga_engine.normalize_program_bs(pc)
+            if norm and norm != "ALL":
+                prog_counts[norm] += 1
+    if prog_counts:
+        return prog_counts.most_common(1)[0][0]
+    return "BSEE"
+
+
+def _format_student_name(st_roster: Dict[str, Any], profile: Optional[Dict[str, Any]], sid: str) -> str:
+    for src in (profile or {}, st_roster or {}):
+        full = str(src.get("full_name") or "").strip()
+        if full:
+            return full
+        name = str(src.get("name") or "").strip()
+        if name:
+            return name
+        last_n = str(src.get("last_name") or "").strip()
+        first_n = str(src.get("first_name") or "").strip()
+        mi = str(src.get("middle_initial") or src.get("middle_name") or "").strip()
+        if last_n or first_n:
+            given = f"{first_n} {mi}".strip() if mi else first_n
+            return f"{last_n}, {given}".strip(", ")
+    return sid
+
+
+def _extract_course_instructor(doc: Dict[str, Any]) -> str:
+    bp = doc.get("blueprint") if isinstance(doc.get("blueprint"), dict) else {}
+    meta = bp.get("metadata") if isinstance(bp.get("metadata"), dict) else {}
+    inst = str(meta.get("faculty_name") or doc.get("instructor") or "").strip()
+    if inst:
+        return inst
+    try:
+        authors = courses_store.get_doc_authors(doc) or []
+        names = [str(a.get("name") or "").strip() for a in authors if a.get("name")]
+        if names:
+            return ", ".join(names)
+    except Exception:
+        pass
+    return str(doc.get("owner") or "Unassigned").strip()
+
+
+def _extract_record_finalization(doc: Dict[str, Any]) -> Tuple[str, bool]:
+    cr_wf = doc.get("class_record_workflow") if isinstance(doc.get("class_record_workflow"), dict) else {}
+    syl_wf = doc.get("workflow") if isinstance(doc.get("workflow"), dict) else {}
+    clo_wf = doc.get("clo_report_workflow") if isinstance(doc.get("clo_report_workflow"), dict) else {}
+    cr_status = str(cr_wf.get("status") or "").strip().lower()
+    syl_status = str(syl_wf.get("status") or doc.get("workflow_status") or "").strip().lower()
+    clo_status = str(clo_wf.get("status") or "").strip().lower()
+    if (
+        cr_status in FINALIZED_STATUS_VALUES
+        or clo_status in FINALIZED_STATUS_VALUES
+        or (not cr_status and syl_status in FINALIZED_STATUS_VALUES)
+    ):
+        return ("Approved / Finalized", True)
+    return ("In Progress / Pending Approval", False)
+
+
+def _split_clean_tags(raw: Any) -> List[str]:
+    if raw is None:
+        return []
+    out: List[str] = []
+    seen: Set[str] = set()
+    if isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, str):
+        items = re.split(r"[,;\n]+", raw)
+    else:
+        items = [raw]
+    for item in items:
+        s = str(item or "").strip()
+        if not s or s.lower() in ("none", "n/a", "-"):
+            continue
+        if s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+def _extract_clo_tags(co: Dict[str, Any], program_code: str = "BSEE") -> Dict[str, List[str]]:
+    pi_tags = _split_clean_tags(co.get("pi_tags")) or _split_clean_tags(co.get("performance_indicator")) or _split_clean_tags(co.get("pi"))
+    pgo_tags = _split_clean_tags(co.get("pgo_tags")) or _split_clean_tags(co.get("program_outcomes")) or _split_clean_tags(co.get("pgo"))
+    iga_tags = _split_clean_tags(co.get("iga_tags")) or _split_clean_tags(co.get("iga_aligned")) or _split_clean_tags(co.get("iga"))
+    cdio_tags = (
+        _split_clean_tags(co.get("cdio_tags"))
+        or _split_clean_tags(co.get("cdio_skills"))
+        or _split_clean_tags(co.get("cdio_standards"))
+        or _split_clean_tags(co.get("cdio"))
+    )
+    if not cdio_tags:
+        desc_text = str(co.get("description") or "")
+        m_cdio = re.search(r"CDIO\s*(?:Skills?)?\s*:\s*([^)\]]+)", desc_text, re.I)
+        if m_cdio:
+            cdio_tags = _split_clean_tags(m_cdio.group(1))
+    if not cdio_tags and pgo_tags:
+        try:
+            pgo_keys = cdio_iga_engine._extract_pgo_keys_from_text(
+                " ".join(pgo_tags),
+                " ".join(pi_tags),
+                program_code,
+            )
+            derived: List[str] = []
+            for pk in pgo_keys:
+                for std in cdio_iga_engine._pgo_key_to_cdio_standards(pk, program_code):
+                    if std not in derived:
+                        derived.append(std)
+            cdio_tags = derived
+        except Exception:
+            pass
+    return {
+        "pi_tags": pi_tags,
+        "pgo_tags": pgo_tags,
+        "iga_tags": iga_tags,
+        "cdio_tags": cdio_tags,
+    }
+
+
+def _parse_item_aligned_clos_raw(it: Dict[str, Any]) -> List[str]:
+    """Strictly parses raw aligned CLO identifiers from an assessment item without defaulting."""
+    raw = it.get("co_id")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raw = it.get("aligned_clos")
+    if raw is None:
+        return []
+    out: List[str] = []
+    if isinstance(raw, str):
+        for part in re.split(r"[,;/]+", raw):
+            token = part.split(":")[0].strip().upper()
+            if token and token not in out:
+                out.append(token)
+    elif isinstance(raw, list):
+        for part in raw:
+            token = str(part or "").split(":")[0].strip().upper()
+            if token and token not in out:
+                out.append(token)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Task 2.3: Per-Course Individual Student CLO Performance
+# ---------------------------------------------------------------------------
+
+def _compute_student_clo_performance(
+    st: Dict[str, Any],
+    categories: List[Dict[str, Any]],
+    course_outcomes: List[Dict[str, Any]],
+    program_code: str = "BSEE",
+) -> Dict[str, Any]:
+    """
+    Computes per-student CLO scores using the exact Base-50 formula matching `app.py`:
+      `round((clo_num / clo_den * 50.0 + 50.0), 2)`
+    Handles `clo_points` split and legacy `item_N` keys.
+    Returns explicit fallback dict when no CLO mapping exists.
+    """
+    fallback = {
+        "has_clo_mapping": False,
+        "clos": [],
+        "met_count": 0,
+        "total_clos": 0,
+        "avg_score_pct": None,
+        "summary_label": "No CLO mapping recorded yet",
+        "fallback_message": "No CLO mapping recorded yet",
+    }
+    if not isinstance(course_outcomes, list) or not course_outcomes:
+        return fallback
+    if not isinstance(categories, list) or not categories:
+        return fallback
+
+    # Verify whether ANY assessment item maps to ANY CLO
+    any_item_mapped = False
+    for cat in categories:
+        if not isinstance(cat, dict):
+            continue
+        for it in (cat.get("items") or []):
+            if not isinstance(it, dict):
+                continue
+            if _parse_item_aligned_clos_raw(it):
+                any_item_mapped = True
+                break
+        if any_item_mapped:
+            break
+
+    if not any_item_mapped:
+        return fallback
+
+    st_scores = st.get("scores") if isinstance(st.get("scores"), dict) else {}
+    st_clo_scores = st.get("clo_scores") if isinstance(st.get("clo_scores"), dict) else st_scores
+
+    clo_rows: List[Dict[str, Any]] = []
+    met_count = 0
+    scores_list: List[float] = []
+
+    for co in course_outcomes:
+        if not isinstance(co, dict):
+            continue
+        cid = str(co.get("co_id") or "").strip().upper()
+        if not cid:
+            continue
+
+        matching_cols: List[Dict[str, Any]] = []
+        points_earned = 0.0
+        points_possible = 0.0
+
+        for cat in categories:
+            if not isinstance(cat, dict):
+                continue
+            a_type = str(cat.get("assessment_type") or "SA").strip().upper()
+            try:
+                cat_wt = float(cat.get("weight_pct") or 0.0)
+            except (TypeError, ValueError):
+                cat_wt = 0.0
+            is_summative = (a_type in ("SA", "SUMMATIVE") or (a_type not in ("FA", "FORMATIVE") and cat_wt > 0))
+            items = [x for x in (cat.get("items") or []) if isinstance(x, dict)]
+            n_items = max(1, len(items))
+            def_item_wt = cat_wt / n_items if is_summative else 0.0
+
+            for it in items:
+                aligned = _parse_item_aligned_clos_raw(it)
+                if cid not in aligned:
+                    continue
+                it_id = str(it.get("item_id") or "").strip()
+                pts_map_raw = it.get("clo_points") if isinstance(it.get("clo_points"), dict) else {}
+                pts_map = {str(k).strip().upper(): float(v) for k, v in pts_map_raw.items() if v not in (None, "")}
+
+                try:
+                    raw_max = float(it.get("max_score") or 30.0)
+                except (TypeError, ValueError):
+                    raw_max = 30.0
+                tot_max = sum(float(pts_map.get(c, 0.0)) for c in aligned) if pts_map else raw_max
+                if tot_max <= 0:
+                    tot_max = raw_max if raw_max > 0 else 30.0
+                clo_max = float(pts_map.get(cid, 0.0)) if pts_map else (tot_max / max(1, len(aligned)))
+                if clo_max <= 0:
+                    clo_max = tot_max / max(1, len(aligned))
+
+                try:
+                    it_wt = float(it.get("weight_pct") or 0.0) if is_summative else 0.0
+                except (TypeError, ValueError):
+                    it_wt = 0.0
+                if it_wt <= 0 and is_summative:
+                    it_wt = def_item_wt
+
+                c_key = f"{it_id}__{cid}"
+                st_sc = 0.0
+                if c_key in st_clo_scores and st_clo_scores[c_key] not in (None, ""):
+                    st_sc = float(st_clo_scores[c_key])
+                elif c_key in st_scores and st_scores[c_key] not in (None, ""):
+                    st_sc = float(st_scores[c_key])
+                else:
+                    m_num = re.search(r"(\d+)$", cid)
+                    legacy_key = f"{it_id}_{m_num.group(1)}" if m_num else None
+                    if legacy_key and legacy_key in st_clo_scores and st_clo_scores[legacy_key] not in (None, ""):
+                        st_sc = float(st_clo_scores[legacy_key])
+                    elif legacy_key and legacy_key in st_scores and st_scores[legacy_key] not in (None, ""):
+                        st_sc = float(st_scores[legacy_key])
+                    elif it_id in st_scores and st_scores[it_id] not in (None, ""):
+                        st_sc = float(st_scores[it_id]) * (clo_max / tot_max if tot_max > 0 else 1.0)
+
+                points_earned += st_sc
+                points_possible += clo_max
+                matching_cols.append({
+                    "a_type": "SA" if is_summative else "FA",
+                    "weight": it_wt,
+                    "score": st_sc,
+                    "max_score": clo_max,
+                })
+
+        if not matching_cols:
+            continue
+
+        sa_matching = [m for m in matching_cols if m["a_type"] == "SA"]
+        calc_matching = sa_matching if sa_matching else matching_cols
+
+        clo_num = 0.0
+        clo_den = 0.0
+        for m in calc_matching:
+            eff_w = float(m["weight"] or 0.0)
+            if eff_w <= 0 and not sa_matching:
+                eff_w = 1.0
+            if m["max_score"] > 0:
+                clo_num += (m["score"] / m["max_score"]) * eff_w
+                clo_den += eff_w
+
+        student_score_pct = round((clo_num / clo_den * 50.0 + 50.0), 2) if clo_den > 0 else 50.0
+        try:
+            target_pct = float(co.get("target_score_pct") or 75.0)
+        except (TypeError, ValueError):
+            target_pct = 75.0
+
+        if student_score_pct >= target_pct:
+            status = "Met"
+            met_count += 1
+        elif student_score_pct >= target_pct - 10.0:
+            status = "Developing"
+        else:
+            status = "Not Met"
+
+        scores_list.append(student_score_pct)
+        tags = _extract_clo_tags(co, program_code=program_code)
+        clo_rows.append({
+            "co_id": cid,
+            "description": str(co.get("description") or "").strip(),
+            "student_score_pct": student_score_pct,
+            "target_pct": round(target_pct, 2),
+            "status": status,
+            "points_earned": round(points_earned, 2),
+            "points_possible": round(points_possible, 2),
+            "mapped_items_count": len(matching_cols),
+            "pi_tags": tags["pi_tags"],
+            "pgo_tags": tags["pgo_tags"],
+            "iga_tags": tags["iga_tags"],
+            "cdio_tags": tags["cdio_tags"],
+        })
+
+    if not clo_rows:
+        return fallback
+
+    total_clos = len(clo_rows)
+    avg_pct = round(sum(scores_list) / len(scores_list), 2) if scores_list else None
+    summary_label = f"{met_count}/{total_clos} CLOs Met • Avg {avg_pct:.1f}%" if avg_pct is not None else f"{met_count}/{total_clos} CLOs Met"
+    return {
+        "has_clo_mapping": True,
+        "clos": clo_rows,
+        "met_count": met_count,
+        "total_clos": total_clos,
+        "avg_score_pct": avg_pct,
+        "summary_label": summary_label,
+        "fallback_message": None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Survey Completion Helper (Self-TOR Gating)
+# ---------------------------------------------------------------------------
+
+def _is_survey_completed(student_id: str, course_id: str) -> bool:
+    if not student_id or not course_id:
+        return False
+    # Support repository's canonical function name `get_student_survey_response_db`,
+    # plus graceful fallback to `get_survey_response_db` if mocked.
+    fn = getattr(db_persistence, "get_student_survey_response_db", None)
+    if not callable(fn):
+        fn = getattr(db_persistence, "get_survey_response_db", None)
+    if not callable(fn):
+        return False
+    try:
+        resp = fn(student_id, course_id)
+        if isinstance(resp, dict):
+            return bool(resp.get("is_completed", False))
+        return False
+    except Exception as exc:
+        logger.debug("Survey lookup failed for %s / %s: %s", student_id, course_id, exc)
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Curriculum Graph Cache Helper (Read-Only)
+# ---------------------------------------------------------------------------
+
+def _load_curriculum_graph_safe(
+    program_code: str,
+    cache: Dict[str, Optional[Dict[str, Any]]],
+) -> Optional[Dict[str, Any]]:
+    norm = cdio_iga_engine.normalize_program_bs(program_code) or "BSEE"
+    if norm in cache:
+        return cache[norm]
+    try:
+        graph = curriculum_flowchart.build_curriculum_graph(norm)
+        if graph and graph.get("courses_by_code"):
+            cache[norm] = graph
+            return graph
+    except Exception as exc:
+        logger.debug("Could not build curriculum graph for %s: %s", norm, exc)
+    cache[norm] = None
+    return None
+
+
+def _resolve_canonical_code(code: str, graph: Optional[Dict[str, Any]]) -> str:
+    raw = str(code or "").strip()
+    if not raw:
+        return ""
+    if graph:
+        resolved = curriculum_flowchart.resolve_course_code(raw, graph)
+        if resolved:
+            return resolved
+    return re.sub(r"\s+", " ", raw.upper()).strip()
+
+
+def _compute_curriculum_required_units(graph: Optional[Dict[str, Any]]) -> float:
+    if not graph:
+        return 0.0
+    courses_map = graph.get("courses_by_code") or {}
+    total = 0.0
+    for c in courses_map.values():
+        if isinstance(c, dict):
+            total += plan_of_study_engine._safe_float_units(c)
+    return round(total, 1)
+
+
+def _compute_residency_years(
+    entry_ay_start: int,
+    entry_sem_ord: int,
+    latest_ay_start: int,
+    latest_sem_ord: int,
+) -> float:
+    entry_frac = 0.0 if entry_sem_ord == 0 else 0.5
+    latest_frac = 0.0 if latest_sem_ord == 0 else 0.5
+    span = (latest_ay_start - entry_ay_start) + (latest_frac - entry_frac) + 0.5
+    return round(max(0.5, span), 2)
+
+
+# ---------------------------------------------------------------------------
+# Enrollment Extraction & Chronological TOR Builder
+# ---------------------------------------------------------------------------
+
+def _build_enrollment_dict(
+    st: Dict[str, Any],
+    doc: Dict[str, Any],
+    student_id: str,
+    apply_survey_gate: bool = False,
+) -> Dict[str, Any]:
+    bp = doc.get("blueprint") if isinstance(doc.get("blueprint"), dict) else {}
+    meta = bp.get("metadata") if isinstance(bp.get("metadata"), dict) else {}
+    categories = bp.get("categories") if isinstance(bp.get("categories"), list) else []
+    raw_outcomes = bp.get("course_outcomes")
+    if not isinstance(raw_outcomes, list) or not raw_outcomes:
+        raw_outcomes = bp.get("clos")
+    course_outcomes = raw_outcomes if isinstance(raw_outcomes, list) else []
+
+    cid = str(doc.get("id") or doc.get("course_id") or "").strip()
+    course_code = str(meta.get("course_code") or doc.get("course_code") or "").strip()
+    course_title = str(meta.get("course_title") or doc.get("course_title") or "").strip()
+    section = str(meta.get("section") or doc.get("section") or "").strip()
+    instructor = _extract_course_instructor(doc)
+
+    units_source = {
+        "units_numeric": meta.get("units_numeric") if meta.get("units_numeric") is not None else doc.get("units_numeric"),
+        "units": meta.get("units") if meta.get("units") is not None else doc.get("units"),
+        "credit_units": meta.get("credit_units") if meta.get("credit_units") is not None else doc.get("credit_units"),
+    }
+    units = plan_of_study_engine._safe_float_units(units_source)
+    if units <= 0:
+        units = 3.0 if (units_source["units_numeric"] is None and units_source["units"] is None and units_source["credit_units"] is None) else 0.0
+
+    progs = semestral_program_report._extract_course_programs(doc)
+    program_code = progs[0] if progs else "BSEE"
+    academic_year, semester = semestral_program_report._extract_course_ay_sem(doc)
+
+    try:
+        passing_pct = float(meta.get("passing_percentage") or 75.0)
+    except (TypeError, ValueError):
+        passing_pct = 75.0
+    ttable = models.build_transmutation_table(passing_pct)
+    grade_res = models.compute_student_afg_fields(st, categories, meta, ttable=ttable)
+
+    outcome_cat = str(grade_res.get("outcome_category") or "failed").lower()
+    if outcome_cat == "passed":
+        remarks = "Passed"
+    elif outcome_cat == "incomplete":
+        remarks = "INC"
+    elif outcome_cat == "dropped":
+        remarks = "DRP"
+    else:
+        remarks = "Failed"
+
+    record_status, is_finalized = _extract_record_finalization(doc)
+    clo_perf = _compute_student_clo_performance(st, categories, course_outcomes, program_code=program_code)
+
+    midterm_grade = grade_res.get("midterm_grade")
+    final_grade = grade_res.get("finals_grade")
+    afg = grade_res.get("afg")
+    afg_rounded = grade_res.get("afg_rounded")
+    transmuted_grade = grade_res.get("transmuted_grade")
+
+    survey_completed = True
+    survey_gated = False
+    if apply_survey_gate:
+        survey_completed = _is_survey_completed(student_id, cid)
+        if not survey_completed:
+            survey_gated = True
+            final_grade = None
+            afg = None
+            afg_rounded = None
+            transmuted_grade = None
+            remarks = "Survey Required"
+
+    return {
+        "course_id": cid,
+        "course_code": course_code,
+        "course_title": course_title,
+        "units": round(float(units), 1),
+        "section": section,
+        "instructor": instructor,
+        "program_code": program_code,
+        "academic_year": academic_year,
+        "semester": semester,
+        "midterm_grade": midterm_grade,
+        "final_grade": final_grade,
+        "afg": afg,
+        "afg_rounded": afg_rounded,
+        "transmuted_grade": transmuted_grade,
+        "remarks": remarks,
+        "outcome_category": outcome_cat,
+        "record_status": record_status,
+        "is_finalized": is_finalized,
+        "survey_completed": survey_completed,
+        "survey_gated": survey_gated,
+        "clo_performance": clo_perf,
+    }
+
+
+def _try_numeric_grade(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    s = str(val).strip().upper()
+    if not s or s in ("INC", "DRP", "UW", "N/A", "NONE", "SURVEY REQUIRED"):
+        return None
+    try:
+        num = float(s)
+    except (TypeError, ValueError):
+        return None
+    if 1.0 <= num <= 5.0:
+        return num
+    return None
+
+
+def _build_prior_term_comparison(
+    prev_term: Dict[str, Any],
+    curr_term: Dict[str, Any],
+) -> Dict[str, Any]:
+    standing_prev = str(prev_term.get("standing") or "Regular")
+    standing_curr = str(curr_term.get("standing") or "Regular")
+    if standing_prev == standing_curr:
+        standing_transition = f"{standing_curr} (Unchanged)"
+    elif standing_prev == "Irregular" and standing_curr == "Regular":
+        standing_transition = "Irregular \u2192 Regular [Restored]"
+    else:
+        standing_transition = f"{standing_prev} \u2192 {standing_curr}"
+
+    del_prev = str(prev_term.get("delinquency_tier") or "Good Standing")
+    del_curr = str(curr_term.get("delinquency_tier") or "Good Standing")
+    sev_prev = DELINQUENCY_SEVERITY.get(del_prev, 0)
+    sev_curr = DELINQUENCY_SEVERITY.get(del_curr, 0)
+    if sev_curr < sev_prev:
+        del_direction = "improved"
+        del_transition = f"{del_prev} \u2192 {del_curr} [Improved]"
+    elif sev_curr > sev_prev:
+        del_direction = "escalated"
+        del_transition = f"{del_prev} \u2192 {del_curr} [Escalated]"
+    else:
+        del_direction = "unchanged"
+        del_transition = f"{del_curr} (Unchanged)"
+
+    gwa_prev = prev_term.get("term_gwa")
+    gwa_curr = curr_term.get("term_gwa")
+    gwa_delta: Optional[float] = None
+    if gwa_prev is not None and gwa_curr is not None:
+        gwa_delta = round(float(gwa_prev) - float(gwa_curr), 2)
+        if gwa_delta > 0:
+            gwa_trend_label = f"{gwa_prev:.2f} \u2192 {gwa_curr:.2f} (\u25b2 improved by {gwa_delta:.2f})"
+        elif gwa_delta < 0:
+            gwa_trend_label = f"{gwa_prev:.2f} \u2192 {gwa_curr:.2f} (\u25bc declined by {abs(gwa_delta):.2f})"
+        else:
+            gwa_trend_label = f"{gwa_prev:.2f} \u2192 {gwa_curr:.2f} (unchanged)"
+    else:
+        gwa_trend_label = "N/A"
+
+    return {
+        "standing_prev": standing_prev,
+        "standing_curr": standing_curr,
+        "standing_transition": standing_transition,
+        "delinquency_prev": del_prev,
+        "delinquency_curr": del_curr,
+        "delinquency_transition": del_transition,
+        "delinquency_direction": del_direction,
+        "gwa_prev": gwa_prev,
+        "gwa_curr": gwa_curr,
+        "gwa_delta": gwa_delta,
+        "gwa_trend_label": gwa_trend_label,
+    }
+
+
+def _evaluate_student_tor(
+    student_id: str,
+    profile: Optional[Dict[str, Any]],
+    roster_entry: Dict[str, Any],
+    enrollments: List[Dict[str, Any]],
+    policy: Dict[str, Any],
+    graph_cache: Dict[str, Optional[Dict[str, Any]]],
+    apply_survey_gate: bool = False,
+    offered_canon_codes: Optional[Set[str]] = None,
+) -> Dict[str, Any]:
+    student_name = _format_student_name(roster_entry, profile, student_id)
+    program_code = _infer_student_program(profile, enrollments)
+    latest_section = enrollments[-1].get("section", "") if enrollments else ""
+    year_level = _extract_year_level_label((profile or {}).get("program_year") or roster_entry.get("program_year"), latest_section)
+    email = str((profile or {}).get("email") or roster_entry.get("email") or f"{student_id.lower()}@usep.edu.ph").strip()
+
+    graph = _load_curriculum_graph_safe(program_code, graph_cache)
+    required_units = _compute_curriculum_required_units(graph)
+
+    # Group enrollments by term chronologically
+    term_buckets: Dict[Tuple[int, int, str], List[Dict[str, Any]]] = defaultdict(list)
+    for enr in enrollments:
+        tk = _term_sort_key(enr["academic_year"], enr["semester"])
+        term_buckets[tk].append(enr)
+
+    ordered_keys = sorted(term_buckets.keys())
+
+    # Cumulative trackers
+    passed_codes: Set[str] = set()
+    active_failed_codes: Dict[str, str] = {}
+    unresolved_inc_codes: Dict[str, str] = {}
+    unrecovered_drp_codes: Dict[str, str] = {}
+    failed_attempt_counts: Counter[str] = Counter()
+    ever_passed_units_by_code: Dict[str, float] = {}
+
+    cum_gwa_num = 0.0
+    cum_gwa_den = 0.0
+    cum_units_failed = 0.0
+    cum_units_dropped = 0.0
+    cum_units_inc = 0.0
+
+    consecutive_warnings = 0
+    consecutive_probations = 0
+
+    entry_ay_start = ordered_keys[0][0] if ordered_keys else 2026
+    entry_sem_ord = ordered_keys[0][1] if ordered_keys else 0
+    max_res_years = float(policy.get("max_residency_years") or 6.0)
+    alert_res_years = float(policy.get("residency_alert_years") or 5.0)
+    max_res_disp = int(max_res_years) if float(max_res_years).is_integer() else max_res_years
+
+    terms_out: List[Dict[str, Any]] = []
+    prev_term_obj: Optional[Dict[str, Any]] = None
+
+    for term_idx, tk in enumerate(ordered_keys):
+        ay_start, sem_ord, term_key = tk
+        t_enrs = sorted(term_buckets[tk], key=lambda x: str(x.get("course_code") or ""))
+        ay = t_enrs[0]["academic_year"]
+        sem = t_enrs[0]["semester"]
+        term_label = f"{sem}, A.Y. {ay}"
+
+        units_enrolled = 0.0
+        units_earned = 0.0
+        units_failed = 0.0
+        units_dropped = 0.0
+        units_inc = 0.0
+        units_survey_gated = 0.0
+        pending_inc_courses: List[str] = []
+        term_gwa_num = 0.0
+        term_gwa_den = 0.0
+        term_enrolled_canon_codes: Set[str] = set()
+
+        for enr in t_enrs:
+            u = float(enr.get("units") or 0.0)
+            units_enrolled += u
+            canon = _resolve_canonical_code(enr.get("course_code") or "", graph)
+            if canon:
+                term_enrolled_canon_codes.add(canon)
+
+            if enr.get("survey_gated"):
+                units_survey_gated += u
+                continue
+
+            outcome = enr.get("outcome_category")
+            t_grade = enr.get("transmuted_grade")
+            num_grade = _try_numeric_grade(t_grade)
+
+            if outcome == "passed":
+                units_earned += u
+                if canon:
+                    passed_codes.add(canon)
+                    ever_passed_units_by_code[canon] = max(ever_passed_units_by_code.get(canon, 0.0), u)
+                    active_failed_codes.pop(canon, None)
+                    unresolved_inc_codes.pop(canon, None)
+                    unrecovered_drp_codes.pop(canon, None)
+            elif outcome == "incomplete":
+                units_inc += u
+                cum_units_inc += u
+                code_lbl = canon or enr.get("course_code") or ""
+                if code_lbl:
+                    pending_inc_courses.append(code_lbl)
+                    unresolved_inc_codes[code_lbl] = term_label
+            elif outcome == "dropped":
+                units_dropped += u
+                cum_units_dropped += u
+                code_lbl = canon or enr.get("course_code") or ""
+                if code_lbl and code_lbl not in passed_codes:
+                    unrecovered_drp_codes[code_lbl] = term_label
+            else:
+                # failed
+                units_failed += u
+                cum_units_failed += u
+                code_lbl = canon or enr.get("course_code") or ""
+                if code_lbl:
+                    active_failed_codes[code_lbl] = term_label
+                    failed_attempt_counts[code_lbl] += 1
+
+            # Term & cumulative GWA exclude INC, DRP, UW, and survey-gated
+            if outcome not in ("incomplete", "dropped") and num_grade is not None and u > 0:
+                term_gwa_num += num_grade * u
+                term_gwa_den += u
+                cum_gwa_num += num_grade * u
+                cum_gwa_den += u
+
+        term_gwa = round(term_gwa_num / term_gwa_den, 2) if term_gwa_den > 0 else None
+        non_drp_units = max(0.0, units_enrolled - units_dropped - units_survey_gated)
+        failed_pct = round((units_failed / non_drp_units) * 100.0, 2) if non_drp_units > 0 else 0.0
+
+        # Standing determination (Regular vs Irregular)
+        standing_reasons: List[str] = []
+        for fc in sorted(active_failed_codes.keys()):
+            standing_reasons.append(f"Failed {fc} (5.00)")
+        for ic in sorted(unresolved_inc_codes.keys()):
+            standing_reasons.append(f"Unresolved INC in {ic}")
+        for dc in sorted(unrecovered_drp_codes.keys()):
+            standing_reasons.append(f"Dropped {dc} (DRP)")
+
+        # Blocked downstream prerequisites in curriculum graph
+        if graph:
+            postreq_map = graph.get("postreq_map") or {}
+            blocked_seen: Set[str] = set()
+            blocking_sources = set(active_failed_codes.keys()) | set(unresolved_inc_codes.keys()) | set(unrecovered_drp_codes.keys())
+            for src_code in sorted(blocking_sources):
+                for nxt_code in (postreq_map.get(src_code) or []):
+                    if nxt_code not in passed_codes and nxt_code not in blocked_seen:
+                        blocked_seen.add(nxt_code)
+                        standing_reasons.append(f"Delayed prerequisite for {nxt_code}")
+
+            # Off-cycle / missing prior-term prescribed course (only check when >=2 terms recorded
+            # and only flag courses actually present in the offered/tracked course catalog to avoid
+            # false Irregular flags when earlier-year Class Records have not been uploaded yet).
+            if term_idx >= 1 and term_enrolled_canon_codes and offered_canon_codes:
+                rank_map = graph.get("course_term_rank") or {}
+                enrolled_ranks = [rank_map[c] for c in term_enrolled_canon_codes if c in rank_map and rank_map[c] < 999]
+                if enrolled_ranks:
+                    max_rank = max(enrolled_ranks)
+                    for c_code, c_rank in sorted(rank_map.items(), key=lambda x: (x[1], x[0])):
+                        if (
+                            c_rank < max_rank
+                            and c_code in offered_canon_codes
+                            and c_code not in passed_codes
+                            and c_code not in term_enrolled_canon_codes
+                        ):
+                            if c_code not in active_failed_codes and c_code not in unresolved_inc_codes and c_code not in unrecovered_drp_codes:
+                                reason = f"Missing prior-term course {c_code}"
+                                if reason not in standing_reasons:
+                                    standing_reasons.append(reason)
+                                    # Keep reason list concise while still flagging Irregular
+                                    if len([r for r in standing_reasons if r.startswith("Missing prior-term")]) >= 3:
+                                        break
+
+        standing = "Irregular" if standing_reasons else "Regular"
+
+        # Delinquency policy evaluation
+        w_pct = float(policy["warning_min_failed_pct"])
+        w_units = float(policy["warning_min_failed_units"])
+        p_pct = float(policy["probation_min_failed_pct"])
+        p_consec_w = int(policy["probation_consecutive_warnings"])
+        d_pct = float(policy["dismissal_min_failed_pct"])
+        d_max_rep = int(policy["dismissal_max_subject_repeats"])
+        d_consec_p = int(policy["dismissal_consecutive_probations"])
+
+        max_repeats_hit = [
+            f"{code} ({cnt} failed attempts)"
+            for code, cnt in sorted(failed_attempt_counts.items())
+            if cnt >= d_max_rep
+        ]
+
+        # Determine base rule triggered by current term metrics
+        del_reasons: List[str] = []
+        raw_tier = "Good Standing"
+        if failed_pct >= d_pct:
+            raw_tier = "Dismissal / Under Advisement"
+            del_reasons.append(f"failed {failed_pct:.1f}% >= {d_pct:.1f}% dismissal threshold")
+        elif failed_pct >= p_pct:
+            raw_tier = "Probation"
+            del_reasons.append(f"failed {failed_pct:.1f}% >= {p_pct:.1f}% probation threshold")
+        elif failed_pct >= w_pct or (units_failed >= w_units and units_failed > 0):
+            raw_tier = "Warning"
+            if failed_pct >= w_pct:
+                del_reasons.append(f"failed {failed_pct:.1f}% >= {w_pct:.1f}% warning threshold")
+            else:
+                del_reasons.append(f"failed {units_failed:.1f} units >= {w_units:.1f} warning unit threshold")
+
+        # Update consecutive streaks & check escalation rules
+        if raw_tier == "Warning":
+            consecutive_warnings += 1
+            consecutive_probations = 0
+        elif raw_tier == "Probation":
+            consecutive_warnings = 0
+            consecutive_probations += 1
+        elif raw_tier == "Dismissal / Under Advisement":
+            consecutive_warnings = 0
+            consecutive_probations += 1
+        else:
+            consecutive_warnings = 0
+            consecutive_probations = 0
+
+        delinquency_tier = raw_tier
+        if max_repeats_hit:
+            delinquency_tier = "Dismissal / Under Advisement"
+            del_reasons.append(f"repeat limit reached: {', '.join(max_repeats_hit)}")
+        if consecutive_probations >= d_consec_p:
+            delinquency_tier = "Dismissal / Under Advisement"
+            del_reasons.append(f"{consecutive_probations} consecutive probations >= {d_consec_p}")
+        elif delinquency_tier != "Dismissal / Under Advisement" and consecutive_warnings >= p_consec_w:
+            delinquency_tier = "Probation"
+            consecutive_probations = max(consecutive_probations, 1)
+            del_reasons.append(f"{consecutive_warnings} consecutive warnings >= {p_consec_w}")
+
+        if del_reasons:
+            basis_detail = "; ".join(del_reasons)
+            delinquency_basis = (
+                f"Failed {units_failed:.1f} of {non_drp_units:.1f} units ({failed_pct:.1f}%) "
+                f"in {term_label} ({basis_detail}) \u2192 {delinquency_tier} under current policy rules."
+            )
+        else:
+            delinquency_basis = (
+                f"Failed {units_failed:.1f} of {non_drp_units:.1f} units ({failed_pct:.1f}%) "
+                f"in {term_label} \u2192 {delinquency_tier} under current policy rules."
+            )
+
+        term_obj: Dict[str, Any] = {
+            "term_key": term_key,
+            "term_label": term_label,
+            "academic_year": ay,
+            "semester": sem,
+            "enrollments": t_enrs,
+            "units_enrolled": round(units_enrolled, 1),
+            "units_earned": round(units_earned, 1),
+            "units_failed": round(units_failed, 1),
+            "units_dropped": round(units_dropped, 1),
+            "units_inc": round(units_inc, 1),
+            "pending_inc_courses": pending_inc_courses,
+            "graded_units": round(term_gwa_den, 1),
+            "term_gwa": term_gwa,
+            "failed_pct": failed_pct,
+            "standing": standing,
+            "standing_reasons": standing_reasons,
+            "delinquency_tier": delinquency_tier,
+            "delinquency_status": delinquency_tier,
+            "delinquency_basis": delinquency_basis,
+            "previous_term_comparison": (
+                _build_prior_term_comparison(prev_term_obj, {
+                    "standing": standing,
+                    "delinquency_tier": delinquency_tier,
+                    "term_gwa": term_gwa,
+                })
+                if prev_term_obj is not None
+                else None
+            ),
+        }
+        terms_out.append(term_obj)
+        prev_term_obj = term_obj
+
+    # Cumulative summary
+    if ever_passed_units_by_code:
+        total_units_earned = round(sum(ever_passed_units_by_code.values()), 1)
+    else:
+        total_units_earned = round(sum(t["units_earned"] for t in terms_out), 1)
+
+    cgwa = round(cum_gwa_num / cum_gwa_den, 2) if cum_gwa_den > 0 else None
+    completion_pct = round(min(100.0, (total_units_earned / required_units) * 100.0), 1) if required_units > 0 else 0.0
+
+    if ordered_keys:
+        latest_ay_start, latest_sem_ord, _ = ordered_keys[-1]
+        residency_years = _compute_residency_years(entry_ay_start, entry_sem_ord, latest_ay_start, latest_sem_ord)
+    else:
+        residency_years = 0.0
+
+    residency_year_num = max(1, math.ceil(residency_years)) if residency_years > 0 else 1
+    residency_label = f"Year {residency_year_num} of {max_res_disp}"
+    residency_alert = residency_years >= alert_res_years
+
+    latest_term = terms_out[-1] if terms_out else None
+    current_standing = latest_term["standing"] if latest_term else "Regular"
+    current_standing_reasons = list(latest_term["standing_reasons"]) if latest_term else []
+    current_delinquency = latest_term["delinquency_tier"] if latest_term else "Good Standing"
+    current_delinquency_basis = (
+        latest_term["delinquency_basis"]
+        if latest_term
+        else "No enrolled terms recorded yet."
+    )
+    if residency_alert and current_delinquency == "Good Standing":
+        current_delinquency_basis += f" Residency alert: {residency_label} (>= {alert_res_years:.1f} yrs)."
+
+    # Plan-of-Study handoff payload
+    last_sem = latest_term["semester"] if latest_term else "1st Semester"
+    starting_year_num = min(4, max(1, residency_year_num))
+    handoff = {
+        "student_id": student_id,
+        "student_name": student_name,
+        "program_code": program_code,
+        "completed_courses": sorted(passed_codes),
+        "failed_courses": sorted(active_failed_codes.keys()),
+        "starting_year": starting_year_num,
+        "starting_semester": last_sem,
+        "elapsed_years": residency_years,
+    }
+
+    return {
+        "student_id": student_id,
+        "student_name": student_name,
+        "email": email,
+        "program_code": program_code,
+        "year_level": year_level,
+        "is_self_view": bool(apply_survey_gate),
+        "standing": current_standing,
+        "current_standing": current_standing,
+        "standing_reasons": current_standing_reasons,
+        "delinquency_tier": current_delinquency,
+        "delinquency_status": current_delinquency,
+        "current_delinquency": current_delinquency,
+        "current_delinquency_status": current_delinquency,
+        "delinquency_basis": current_delinquency_basis,
+        "cgwa": cgwa,
+        "total_units_earned": total_units_earned,
+        "total_units_failed": round(cum_units_failed, 1),
+        "total_units_dropped": round(cum_units_dropped, 1),
+        "total_units_inc": round(cum_units_inc, 1),
+        "curriculum_required_units": required_units,
+        "completion_pct": completion_pct,
+        "residency_years": residency_years,
+        "residency_label": residency_label,
+        "residency_alert": residency_alert,
+        "policy": policy,
+        "terms": terms_out,
+        "completed_courses": sorted(passed_codes),
+        "failed_courses": sorted(active_failed_codes.keys()),
+        "unresolved_inc_courses": sorted(unresolved_inc_codes.keys()),
+        "plan_of_study_handoff": handoff,
+        "latest_academic_year": latest_term["academic_year"] if latest_term else "",
+        "latest_semester": latest_term["semester"] if latest_term else "",
+        "latest_previous_term_comparison": latest_term["previous_term_comparison"] if latest_term else None,
+        "generated_at_pst": time_utils.format_pst(time_utils.now_manila()),
+    }
+
+
+def _collect_student_enrollments_from_courses(
+    courses: List[Dict[str, Any]],
+    apply_survey_gate: bool = False,
+    target_student_id: Optional[str] = None,
+) -> Tuple[Dict[str, List[Dict[str, Any]]], Dict[str, Dict[str, Any]]]:
+    """
+    Collects per-student enrollment dicts and first-seen roster entries from the given courses.
+    Strictly read-only.
+    """
+    norm_target = student_store.normalize_student_id(target_student_id) if target_student_id else None
+    enr_by_sid: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    roster_by_sid: Dict[str, Dict[str, Any]] = {}
+
+    for doc in courses:
+        if not isinstance(doc, dict):
+            continue
+        bp = doc.get("blueprint") if isinstance(doc.get("blueprint"), dict) else {}
+        roster = bp.get("students") if isinstance(bp.get("students"), list) else []
+        for st in roster:
+            if not isinstance(st, dict):
+                continue
+            sid = student_store.normalize_student_id(str(st.get("student_id") or ""))
+            if not sid:
+                continue
+            if norm_target and sid.lower() != norm_target.lower():
+                continue
+            if sid not in roster_by_sid:
+                roster_by_sid[sid] = st
+            enr = _build_enrollment_dict(st, doc, student_id=sid, apply_survey_gate=apply_survey_gate)
+            enr_by_sid[sid].append(enr)
+
+    return enr_by_sid, roster_by_sid
+
+
+# ---------------------------------------------------------------------------
+# Task 2.6: Public API Functions
+# ---------------------------------------------------------------------------
+
+def get_student_monitoring_directory(
+    user: Dict[str, Any],
+    filters: Optional[Dict[str, Any]] = None,
+    courses_override: Optional[List[Dict[str, Any]]] = None,
+    students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Returns RBAC-scoped student academic monitoring directory with KPIs, filter options,
+    standing & delinquency classifications, prior-semester comparison trends, and active policy.
+    """
+    all_courses = _load_all_courses_readonly(courses_override)
+    scope_info = resolve_monitoring_scope(user, all_courses)
+    accessible_courses = scope_info["accessible_courses"]
+    policy = get_delinquency_policy()
+    profiles = _load_all_students_readonly(students_override)
+    graph_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+
+    enr_by_sid, roster_by_sid = _collect_student_enrollments_from_courses(
+        accessible_courses, apply_survey_gate=False
+    )
+    offered_canon_codes: Set[str] = set()
+    for _enrs in enr_by_sid.values():
+        for _e in _enrs:
+            _pc = str(_e.get("program_code") or "BSEE")
+            _g = _load_curriculum_graph_safe(_pc, graph_cache)
+            _cc = _resolve_canonical_code(_e.get("course_code") or "", _g)
+            if _cc:
+                offered_canon_codes.add(_cc)
+
+    all_records: List[Dict[str, Any]] = []
+    prog_opts: Set[str] = set()
+    yr_opts: Set[str] = set()
+    ay_opts: Set[str] = set()
+    sem_opts: Set[str] = set()
+
+    for sid, enrs in enr_by_sid.items():
+        prof = profiles.get(sid)
+        tor = _evaluate_student_tor(
+            student_id=sid,
+            profile=prof,
+            roster_entry=roster_by_sid.get(sid) or {},
+            enrollments=enrs,
+            policy=policy,
+            graph_cache=graph_cache,
+            apply_survey_gate=False,
+            offered_canon_codes=offered_canon_codes,
+        )
+        prog_opts.add(tor["program_code"])
+        yr_opts.add(tor["year_level"])
+        for t in tor["terms"]:
+            ay_opts.add(t["academic_year"])
+            sem_opts.add(t["semester"])
+
+        all_records.append({
+            "student_id": tor["student_id"],
+            "student_name": tor["student_name"],
+            "email": tor["email"],
+            "program_code": tor["program_code"],
+            "year_level": tor["year_level"],
+            "standing": tor["standing"],
+            "current_standing": tor["standing"],
+            "standing_reasons": tor["standing_reasons"],
+            "delinquency_tier": tor["delinquency_tier"],
+            "delinquency_status": tor["delinquency_tier"],
+            "current_delinquency": tor["delinquency_tier"],
+            "current_delinquency_status": tor["delinquency_tier"],
+            "delinquency_basis": tor["delinquency_basis"],
+            "cgwa": tor["cgwa"],
+            "total_units_earned": tor["total_units_earned"],
+            "total_units_failed": tor["total_units_failed"],
+            "total_units_dropped": tor["total_units_dropped"],
+            "total_units_inc": tor["total_units_inc"],
+            "curriculum_required_units": tor["curriculum_required_units"],
+            "completion_pct": tor["completion_pct"],
+            "residency_years": tor["residency_years"],
+            "residency_label": tor["residency_label"],
+            "residency_alert": tor["residency_alert"],
+            "terms_count": len(tor["terms"]),
+            "latest_academic_year": tor["latest_academic_year"],
+            "latest_semester": tor["latest_semester"],
+            "previous_term_comparison": tor["latest_previous_term_comparison"],
+            "academic_years": sorted({t["academic_year"] for t in tor["terms"]}),
+            "semesters": sorted({t["semester"] for t in tor["terms"]}),
+        })
+
+    # Apply filters
+    flt = filters if isinstance(filters, dict) else {}
+    q_search = str(flt.get("search") or "").strip().lower()
+    q_prog = str(flt.get("program") or "").strip()
+    q_yr = str(flt.get("year_level") or "").strip()
+    q_ay = str(flt.get("academic_year") or "").strip()
+    q_sem = str(flt.get("semester") or "").strip()
+    q_standing = str(flt.get("standing") or "").strip()
+    q_del = str(flt.get("delinquency") or "").strip()
+
+    q_prog_norm = cdio_iga_engine.normalize_program_bs(q_prog) if (q_prog and q_prog.upper() != "ALL") else ""
+    q_ay_norm = semestral_program_report._normalize_academic_year(q_ay) if (q_ay and q_ay.upper() != "ALL") else ""
+    q_sem_norm = semestral_program_report._normalize_semester(q_sem) if (q_sem and q_sem.upper() != "ALL") else ""
+
+    filtered: List[Dict[str, Any]] = []
+    for rec in all_records:
+        if q_search:
+            haystack = f"{rec['student_id']} {rec['student_name']} {rec['email']} {rec['program_code']}".lower()
+            if q_search not in haystack:
+                continue
+        if q_prog_norm and rec["program_code"] != q_prog_norm:
+            continue
+        if q_yr and q_yr.upper() != "ALL" and rec["year_level"].lower() != q_yr.lower():
+            continue
+        if q_ay_norm and q_ay_norm not in rec["academic_years"]:
+            continue
+        if q_sem_norm and q_sem_norm not in rec["semesters"]:
+            continue
+        if q_standing and q_standing.upper() != "ALL" and rec["standing"].lower() != q_standing.lower():
+            continue
+        if q_del and q_del.upper() != "ALL" and rec["delinquency_tier"].lower() != q_del.lower():
+            continue
+        filtered.append(rec)
+
+    # Clean sort: highest delinquency severity first, then Irregular before Regular, then name
+    filtered.sort(
+        key=lambda r: (
+            -DELINQUENCY_SEVERITY.get(r["delinquency_tier"], 0),
+            0 if r["standing"] == "Irregular" else 1,
+            r["student_name"].lower(),
+            r["student_id"].lower(),
+        )
+    )
+
+    kpis = {
+        "total_students": len(filtered),
+        "regular": sum(1 for r in filtered if r["standing"] == "Regular"),
+        "irregular": sum(1 for r in filtered if r["standing"] == "Irregular"),
+        "good_standing": sum(1 for r in filtered if r["delinquency_tier"] == "Good Standing"),
+        "warning": sum(1 for r in filtered if r["delinquency_tier"] == "Warning"),
+        "probation": sum(1 for r in filtered if r["delinquency_tier"] == "Probation"),
+        "dismissal": sum(1 for r in filtered if r["delinquency_tier"] == "Dismissal / Under Advisement"),
+        "residency_alert": sum(1 for r in filtered if r["residency_alert"]),
+    }
+
+    return {
+        "scope": scope_info["scope"],
+        "scope_label": scope_info["scope_label"],
+        "can_export_summary": scope_info["can_export_summary"],
+        "can_edit_policy": scope_info["can_edit_policy"],
+        "policy": policy,
+        "filters_options": {
+            "programs": sorted(prog_opts),
+            "year_levels": sorted(yr_opts),
+            "academic_years": sorted(ay_opts, reverse=True),
+            "semesters": sorted(sem_opts, key=lambda s: (SEMESTER_ORDER_MAP.get(s, 99), s)),
+            "standings": list(STANDING_OPTIONS),
+            "delinquency_tiers": list(DELINQUENCY_TIERS),
+        },
+        "kpis": kpis,
+        "students": filtered,
+        "generated_at_pst": time_utils.format_pst(time_utils.now_manila()),
+    }
+
+
+def get_student_tor_record(
+    user: Dict[str, Any],
+    student_id: str,
+    courses_override: Optional[List[Dict[str, Any]]] = None,
+    students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Returns full chronological unofficial Transcript of Records (TOR) for `student_id`.
+    Raises PermissionError if caller is unauthorized or student is out of RBAC scope.
+    Raises KeyError if student is not found in the system.
+    """
+    all_courses = _load_all_courses_readonly(courses_override)
+    scope_info = resolve_monitoring_scope(user, all_courses)
+    norm_sid = student_store.normalize_student_id(str(student_id or ""))
+    if not norm_sid:
+        raise KeyError("Student ID is required.")
+
+    # Check if student exists inside caller's RBAC-scoped courses
+    scoped_enrs, scoped_rosters = _collect_student_enrollments_from_courses(
+        scope_info["accessible_courses"],
+        apply_survey_gate=False,
+        target_student_id=norm_sid,
+    )
+    matched_sid = None
+    for k in scoped_enrs:
+        if k.lower() == norm_sid.lower():
+            matched_sid = k
+            break
+
+    if not matched_sid:
+        # Distinguish 403 (exists outside scope) vs 404 (not found anywhere)
+        all_enrs, _ = _collect_student_enrollments_from_courses(
+            all_courses, apply_survey_gate=False, target_student_id=norm_sid
+        )
+        if any(k.lower() == norm_sid.lower() for k in all_enrs):
+            raise PermissionError(
+                f"Forbidden: Student '{norm_sid}' is outside your RBAC monitoring scope."
+            )
+        raise KeyError(f"Student '{norm_sid}' was not found.")
+
+    profiles = _load_all_students_readonly(students_override)
+    profile = profiles.get(matched_sid)
+    if profile is None:
+        for pk, pv in profiles.items():
+            if pk.lower() == matched_sid.lower():
+                profile = pv
+                break
+
+    policy = get_delinquency_policy()
+    graph_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+    offered_canon_codes: Set[str] = set()
+    for _doc in scope_info["accessible_courses"]:
+        _bp = _doc.get("blueprint") if isinstance(_doc.get("blueprint"), dict) else {}
+        _meta = _bp.get("metadata") if isinstance(_bp.get("metadata"), dict) else {}
+        _code = str(_doc.get("course_code") or _meta.get("course_code") or "").strip()
+        for _pc in (semestral_program_report._extract_course_programs(_doc) or ["BSEE"]):
+            _g = _load_curriculum_graph_safe(_pc, graph_cache)
+            _cc = _resolve_canonical_code(_code, _g)
+            if _cc:
+                offered_canon_codes.add(_cc)
+    tor = _evaluate_student_tor(
+        student_id=matched_sid,
+        profile=profile,
+        roster_entry=scoped_rosters.get(matched_sid) or {},
+        enrollments=scoped_enrs[matched_sid],
+        policy=policy,
+        graph_cache=graph_cache,
+        apply_survey_gate=False,
+        offered_canon_codes=offered_canon_codes,
+    )
+    tor["scope"] = scope_info["scope"]
+    tor["scope_label"] = scope_info["scope_label"]
+    return tor
+
+
+def get_student_self_tor_record(
+    student_user: Dict[str, Any],
+    courses_override: Optional[List[Dict[str, Any]]] = None,
+    students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Strictly self-scoped unofficial TOR for the authenticated student.
+    Applies Course Exit Survey gating: when NOT completed, keeps `midterm_grade` visible,
+    masks `final_grade`, `afg`, `afg_rounded`, `transmuted_grade` as None, sets
+    `remarks = "Survey Required"`, `survey_gated = True`, and excludes gated courses
+    from Term GWA / CGWA numeric divisors.
+    """
+    if not isinstance(student_user, dict):
+        raise PermissionError("Authentication required to view your academic progress record.")
+    raw_sid = student_user.get("student_id") or student_user.get("username") or ""
+    norm_sid = student_store.normalize_student_id(str(raw_sid))
+    if not norm_sid:
+        raise PermissionError("Authenticated student identity is missing.")
+
+    all_courses = _load_all_courses_readonly(courses_override)
+    enrs_map, rosters_map = _collect_student_enrollments_from_courses(
+        all_courses,
+        apply_survey_gate=True,
+        target_student_id=norm_sid,
+    )
+    matched_sid = None
+    for k in enrs_map:
+        if k.lower() == norm_sid.lower():
+            matched_sid = k
+            break
+    if not matched_sid:
+        raise KeyError(f"No enrolled academic records found for student '{norm_sid}'.")
+
+    profiles = _load_all_students_readonly(students_override)
+    profile = profiles.get(matched_sid)
+    if profile is None:
+        for pk, pv in profiles.items():
+            if pk.lower() == matched_sid.lower():
+                profile = pv
+                break
+
+    policy = get_delinquency_policy()
+    graph_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+    offered_canon_codes: Set[str] = set()
+    for _doc in all_courses:
+        _bp = _doc.get("blueprint") if isinstance(_doc.get("blueprint"), dict) else {}
+        _meta = _bp.get("metadata") if isinstance(_bp.get("metadata"), dict) else {}
+        _code = str(_doc.get("course_code") or _meta.get("course_code") or "").strip()
+        for _pc in (semestral_program_report._extract_course_programs(_doc) or ["BSEE"]):
+            _g = _load_curriculum_graph_safe(_pc, graph_cache)
+            _cc = _resolve_canonical_code(_code, _g)
+            if _cc:
+                offered_canon_codes.add(_cc)
+    tor = _evaluate_student_tor(
+        student_id=matched_sid,
+        profile=profile,
+        roster_entry=rosters_map.get(matched_sid) or {},
+        enrollments=enrs_map[matched_sid],
+        policy=policy,
+        graph_cache=graph_cache,
+        apply_survey_gate=True,
+        offered_canon_codes=offered_canon_codes,
+    )
+    tor["scope"] = "student_self"
+    tor["scope_label"] = f"Student Self-View ({matched_sid})"
+    return tor

@@ -10,6 +10,7 @@
    Exposes:
      window.PlanOfStudyManager = {
        init, open, setMode, refreshOptions, generatePlan,
+       prefillFromStudentMonitoring,
        togglePickMode, isPickModeActive, handleFlowchartNodeClick,
        printPlan, exportPlanDocx, exportPlanPdf,
        toggleTermGroup, expandAllTermGroups, collapseAllTermGroups, setYearFilter
@@ -2917,12 +2918,73 @@
     w.document.close();
   }
 
+  async function prefillFromStudentMonitoring(handoff) {
+    if (!handoff || typeof handoff !== "object") return;
+    init();
+
+    const doc = getDoc();
+    const prog = String(handoff.program_code || getActiveProgram() || state.program || "BSEE").trim();
+
+    if (doc) {
+      const sel = doc.getElementById("fcProgramSelect") || doc.getElementById("curriculumProgramSelect");
+      if (sel && sel.options) {
+        const matchOpt = Array.from(sel.options).find(
+          (o) => normCode(o.value) === normCode(prog)
+        );
+        if (matchOpt && sel.value !== matchOpt.value) {
+          sel.value = matchOpt.value;
+          if (typeof globalScope.onCurriculumProgramChange === "function") {
+            try {
+              await globalScope.onCurriculumProgramChange(matchOpt.value);
+            } catch (_) {}
+          }
+        }
+      }
+    }
+
+    await refreshOptions(prog);
+
+    const startYr = Math.max(1, Math.min(6, Number(handoff.starting_year) || 1));
+    const startSem = handoff.starting_semester || "1st Semester";
+    const hasElapsed = handoff.elapsed_years !== null && handoff.elapsed_years !== undefined && Number.isFinite(Number(handoff.elapsed_years)) && Number(handoff.elapsed_years) >= 0;
+
+    state.mode = "pos";
+    state.program = prog;
+    state.completedCourses = Array.isArray(handoff.completed_courses) ? handoff.completed_courses.slice() : [];
+    state.failedCourses = Array.isArray(handoff.failed_courses) ? handoff.failed_courses.slice() : [];
+    state.presetTermKey = "";
+    state.startingYear = startYr;
+    state.startingSemester = startSem;
+    state.elapsedYears = hasElapsed ? Number(handoff.elapsed_years) : computeDefaultElapsed(startYr, startSem);
+    state.elapsedCustomized = hasElapsed;
+    state.selectorExpanded = true;
+    state.lastPlan = null;
+    state.generateError = "";
+
+    open({ mode: "pos", program: prog });
+    syncPickHighlightsOnFlowchart();
+    render();
+
+    const studentLabel = handoff.student_name && handoff.student_id
+      ? `${handoff.student_name} (${handoff.student_id})`
+      : (handoff.student_name || handoff.student_id || "selected student");
+    toast(
+      `Prefilled Plan of Study from Student Monitoring for ${studentLabel} (${state.completedCourses.length} completed, ${state.failedCourses.length} failed).`,
+      "info"
+    );
+
+    if (handoff.autoGenerate !== false) {
+      await generatePlan();
+    }
+  }
+
   const api = {
     init,
     open,
     setMode,
     refreshOptions,
     generatePlan,
+    prefillFromStudentMonitoring,
     togglePickMode,
     isPickModeActive,
     handleFlowchartNodeClick,
