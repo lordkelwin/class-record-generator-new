@@ -84,6 +84,114 @@ STANDING_OPTIONS: List[str] = ["Regular", "Irregular"]
 
 FINALIZED_STATUS_VALUES: Set[str] = {"approved", "locked", "finalized"}
 
+_STUDENT_ID_COHORT_RE = re.compile(r"^(\d{4})-(\d+)$")
+_VALID_BATCH_ORDERS: Tuple[str, ...] = ("newest", "oldest")
+_VALID_SORT_BY: Tuple[str, ...] = ("id_asc", "name_asc", "cgwa_asc", "delinquency_desc")
+
+
+# ---------------------------------------------------------------------------
+# Student ID Cohort Parsing & Directory Remarks Helpers (Read-Only)
+# ---------------------------------------------------------------------------
+
+def parse_student_id_cohort(student_id: str) -> Dict[str, Any]:
+    """
+    Parses a student ID into its admission batch/cohort metadata without mutating
+    the stored student ID string.
+
+    Matches `^(\\d{4})-(\\d+)$` after `.strip()`. Unmatched, legacy, malformed,
+    or blank IDs are grouped under `"OTHER"`.
+    """
+    raw = str(student_id or "").strip()
+    m = _STUDENT_ID_COHORT_RE.match(raw)
+    if m:
+        yr = int(m.group(1))
+        suffix = int(m.group(2))
+        return {
+            "cohort_year": yr,
+            "cohort_key": f"{yr}-xxxxx",
+            "cohort_label": f"{yr}-xxxxx (Batch {yr})",
+            "id_suffix_num": suffix,
+            "is_unclassified": False,
+        }
+    return {
+        "cohort_year": None,
+        "cohort_key": "OTHER",
+        "cohort_label": "Other / Unclassified IDs",
+        "id_suffix_num": None,
+        "is_unclassified": True,
+    }
+
+
+def _cohort_group_sort_key(
+    cohort_year: Optional[int],
+    is_unclassified: bool,
+    cohort_key: str,
+    batch_order: str = "newest",
+) -> Tuple[int, int, str]:
+    """Sorts cohorts by year (`newest` desc or `oldest` asc) with `OTHER` ALWAYS last."""
+    if is_unclassified or cohort_year is None:
+        return (1, 0, str(cohort_key or "OTHER"))
+    yr_val = -int(cohort_year) if batch_order == "newest" else int(cohort_year)
+    return (0, yr_val, str(cohort_key or ""))
+
+
+def _student_sort_key(rec: Dict[str, Any], sort_by: str = "id_asc") -> Tuple[Any, ...]:
+    """Computes intra-cohort sort key preserving natural integer suffix order."""
+    suffix = rec.get("id_suffix_num")
+    suffix_tuple = (0 if suffix is not None else 1, suffix if suffix is not None else 0, str(rec.get("student_id") or "").lower())
+    if sort_by == "name_asc":
+        return (str(rec.get("student_name") or "").lower(),) + suffix_tuple
+    if sort_by == "cgwa_asc":
+        cgwa = rec.get("cgwa")
+        try:
+            cgwa_num = float(cgwa) if cgwa is not None else 99.0
+            has_cgwa = 0 if cgwa is not None else 1
+        except (TypeError, ValueError):
+            cgwa_num = 99.0
+            has_cgwa = 1
+        return (has_cgwa, cgwa_num) + suffix_tuple
+    if sort_by == "delinquency_desc":
+        return (
+            -DELINQUENCY_SEVERITY.get(str(rec.get("delinquency_tier") or ""), 0),
+            0 if rec.get("standing") == "Irregular" else 1,
+            str(rec.get("student_name") or "").lower(),
+        ) + suffix_tuple
+    return suffix_tuple
+
+
+def _build_student_remarks(
+    standing_reasons: List[str],
+    delinquency_tier: str,
+    delinquency_basis: str,
+    residency_alert: bool,
+    residency_label: str = "",
+) -> Tuple[List[str], str]:
+    """
+    Combines concise standing reasons, non-Good-Standing delinquency basis, and
+    residency alert notes into `(remarks_items, remarks_summary)`.
+    Clean Regular + Good Standing students without residency alerts get `[]` and
+    `"Regular • Good Standing"`.
+    """
+    items: List[str] = []
+    seen: Set[str] = set()
+    for reason in (standing_reasons or []):
+        txt = str(reason or "").strip()
+        if txt and txt not in seen:
+            seen.add(txt)
+            items.append(txt)
+    if delinquency_tier and delinquency_tier != "Good Standing":
+        basis_txt = str(delinquency_basis or "").strip()
+        if basis_txt and basis_txt not in seen:
+            seen.add(basis_txt)
+            items.append(basis_txt)
+    if residency_alert:
+        res_txt = f"Residency alert: {residency_label}" if residency_label else "Residency alert"
+        if res_txt not in seen:
+            seen.add(res_txt)
+            items.append(res_txt)
+    summary = "; ".join(items) if items else "Regular \u2022 Good Standing"
+    return items, summary
+
 
 # ---------------------------------------------------------------------------
 # Internal Policy & Role Helpers
@@ -1501,6 +1609,7 @@ def get_student_monitoring_directory(
     yr_opts: Set[str] = set()
     ay_opts: Set[str] = set()
     sem_opts: Set[str] = set()
+    batch_meta: Dict[str, Dict[str, Any]] = {}
 
     for sid, enrs in enr_by_sid.items():
         prof = profiles.get(sid)
@@ -1520,15 +1629,42 @@ def get_student_monitoring_directory(
             ay_opts.add(t["academic_year"])
             sem_opts.add(t["semester"])
 
+        cohort = parse_student_id_cohort(tor["student_id"])
+        c_key = cohort["cohort_key"]
+        if c_key not in batch_meta:
+            batch_meta[c_key] = {
+                "key": c_key,
+                "label": cohort["cohort_label"],
+                "year": cohort["cohort_year"],
+                "is_unclassified": cohort["is_unclassified"],
+                "count": 0,
+            }
+        batch_meta[c_key]["count"] += 1
+
+        remarks_items, remarks_summary = _build_student_remarks(
+            standing_reasons=tor["standing_reasons"],
+            delinquency_tier=tor["delinquency_tier"],
+            delinquency_basis=tor["delinquency_basis"],
+            residency_alert=bool(tor["residency_alert"]),
+            residency_label=str(tor.get("residency_label") or ""),
+        )
+
         all_records.append({
             "student_id": tor["student_id"],
             "student_name": tor["student_name"],
             "email": tor["email"],
             "program_code": tor["program_code"],
             "year_level": tor["year_level"],
+            "cohort_year": cohort["cohort_year"],
+            "cohort_key": cohort["cohort_key"],
+            "cohort_label": cohort["cohort_label"],
+            "id_suffix_num": cohort["id_suffix_num"],
+            "is_unclassified": cohort["is_unclassified"],
             "standing": tor["standing"],
             "current_standing": tor["standing"],
             "standing_reasons": tor["standing_reasons"],
+            "remarks_items": remarks_items,
+            "remarks_summary": remarks_summary,
             "delinquency_tier": tor["delinquency_tier"],
             "delinquency_status": tor["delinquency_tier"],
             "current_delinquency": tor["delinquency_tier"],
@@ -1552,6 +1688,22 @@ def get_student_monitoring_directory(
             "semesters": sorted({t["semester"] for t in tor["terms"]}),
         })
 
+    # Dynamic batch filter options across ALL scoped students (newest-first, OTHER last)
+    batches_opts: List[Dict[str, Any]] = [
+        {
+            "key": meta["key"],
+            "label": meta["label"],
+            "year": meta["year"],
+            "count": meta["count"],
+        }
+        for meta in sorted(
+            batch_meta.values(),
+            key=lambda m: _cohort_group_sort_key(
+                m["year"], m["is_unclassified"], m["key"], batch_order="newest"
+            ),
+        )
+    ]
+
     # Apply filters
     flt = filters if isinstance(filters, dict) else {}
     q_search = str(flt.get("search") or "").strip().lower()
@@ -1561,6 +1713,21 @@ def get_student_monitoring_directory(
     q_sem = str(flt.get("semester") or "").strip()
     q_standing = str(flt.get("standing") or "").strip()
     q_del = str(flt.get("delinquency") or "").strip()
+
+    q_batch_raw = flt.get("batch")
+    if q_batch_raw is None or str(q_batch_raw).strip() == "":
+        q_batch_raw = flt.get("cohort")
+    q_batch = str(q_batch_raw or "").strip()
+    if q_batch.upper() == "ALL":
+        q_batch = ""
+
+    q_batch_order = str(flt.get("batch_order") or "newest").strip().lower()
+    if q_batch_order not in _VALID_BATCH_ORDERS:
+        q_batch_order = "newest"
+
+    q_sort_by = str(flt.get("sort_by") or "id_asc").strip().lower()
+    if q_sort_by not in _VALID_SORT_BY:
+        q_sort_by = "id_asc"
 
     q_prog_norm = cdio_iga_engine.normalize_program_bs(q_prog) if (q_prog and q_prog.upper() != "ALL") else ""
     q_ay_norm = semestral_program_report._normalize_academic_year(q_ay) if (q_ay and q_ay.upper() != "ALL") else ""
@@ -1572,6 +1739,8 @@ def get_student_monitoring_directory(
             haystack = f"{rec['student_id']} {rec['student_name']} {rec['email']} {rec['program_code']}".lower()
             if q_search not in haystack:
                 continue
+        if q_batch and rec["cohort_key"].lower() != q_batch.lower():
+            continue
         if q_prog_norm and rec["program_code"] != q_prog_norm:
             continue
         if q_yr and q_yr.upper() != "ALL" and rec["year_level"].lower() != q_yr.lower():
@@ -1586,25 +1755,58 @@ def get_student_monitoring_directory(
             continue
         filtered.append(rec)
 
-    # Clean sort: highest delinquency severity first, then Irregular before Regular, then name
-    filtered.sort(
-        key=lambda r: (
-            -DELINQUENCY_SEVERITY.get(r["delinquency_tier"], 0),
-            0 if r["standing"] == "Irregular" else 1,
-            r["student_name"].lower(),
-            r["student_id"].lower(),
-        )
+    # Group filtered students by admission cohort, omitting empty groups
+    grouped_buckets: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for rec in filtered:
+        grouped_buckets[rec["cohort_key"]].append(rec)
+
+    sorted_cohort_keys = sorted(
+        grouped_buckets.keys(),
+        key=lambda ck: _cohort_group_sort_key(
+            batch_meta[ck]["year"],
+            batch_meta[ck]["is_unclassified"],
+            ck,
+            batch_order=q_batch_order,
+        ),
     )
 
+    cohort_groups: List[Dict[str, Any]] = []
+    flattened_students: List[Dict[str, Any]] = []
+    for ck in sorted_cohort_keys:
+        grp_students = sorted(grouped_buckets[ck], key=lambda r: _student_sort_key(r, q_sort_by))
+        if not grp_students:
+            continue
+        meta = batch_meta[ck]
+        total = len(grp_students)
+        reg = sum(1 for r in grp_students if r["standing"] == "Regular")
+        irreg = sum(1 for r in grp_students if r["standing"] == "Irregular")
+        cohort_groups.append({
+            "cohort_key": meta["key"],
+            "cohort_label": meta["label"],
+            "cohort_year": meta["year"],
+            "is_unclassified": meta["is_unclassified"],
+            "total_students": total,
+            "regular_count": reg,
+            "irregular_count": irreg,
+            "good_standing_count": sum(1 for r in grp_students if r["delinquency_tier"] == "Good Standing"),
+            "warning_count": sum(1 for r in grp_students if r["delinquency_tier"] == "Warning"),
+            "probation_count": sum(1 for r in grp_students if r["delinquency_tier"] == "Probation"),
+            "dismissal_count": sum(1 for r in grp_students if r["delinquency_tier"] == "Dismissal / Under Advisement"),
+            "residency_alert_count": sum(1 for r in grp_students if r["residency_alert"]),
+            "summary_text": f"{total} student{'s' if total != 1 else ''} \u2022 {reg} Regular \u2022 {irreg} Irregular",
+            "students": grp_students,
+        })
+        flattened_students.extend(grp_students)
+
     kpis = {
-        "total_students": len(filtered),
-        "regular": sum(1 for r in filtered if r["standing"] == "Regular"),
-        "irregular": sum(1 for r in filtered if r["standing"] == "Irregular"),
-        "good_standing": sum(1 for r in filtered if r["delinquency_tier"] == "Good Standing"),
-        "warning": sum(1 for r in filtered if r["delinquency_tier"] == "Warning"),
-        "probation": sum(1 for r in filtered if r["delinquency_tier"] == "Probation"),
-        "dismissal": sum(1 for r in filtered if r["delinquency_tier"] == "Dismissal / Under Advisement"),
-        "residency_alert": sum(1 for r in filtered if r["residency_alert"]),
+        "total_students": len(flattened_students),
+        "regular": sum(1 for r in flattened_students if r["standing"] == "Regular"),
+        "irregular": sum(1 for r in flattened_students if r["standing"] == "Irregular"),
+        "good_standing": sum(1 for r in flattened_students if r["delinquency_tier"] == "Good Standing"),
+        "warning": sum(1 for r in flattened_students if r["delinquency_tier"] == "Warning"),
+        "probation": sum(1 for r in flattened_students if r["delinquency_tier"] == "Probation"),
+        "dismissal": sum(1 for r in flattened_students if r["delinquency_tier"] == "Dismissal / Under Advisement"),
+        "residency_alert": sum(1 for r in flattened_students if r["residency_alert"]),
     }
 
     return {
@@ -1614,6 +1816,7 @@ def get_student_monitoring_directory(
         "can_edit_policy": scope_info["can_edit_policy"],
         "policy": policy,
         "filters_options": {
+            "batches": batches_opts,
             "programs": sorted(prog_opts),
             "year_levels": sorted(yr_opts),
             "academic_years": sorted(ay_opts, reverse=True),
@@ -1622,7 +1825,8 @@ def get_student_monitoring_directory(
             "delinquency_tiers": list(DELINQUENCY_TIERS),
         },
         "kpis": kpis,
-        "students": filtered,
+        "cohort_groups": cohort_groups,
+        "students": flattened_students,
         "generated_at_pst": time_utils.format_pst(time_utils.now_manila()),
     }
 

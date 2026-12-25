@@ -1669,11 +1669,11 @@
               const cloSummary = (cloObj && cloObj.summary_label) || enr.clo_summary || "";
               const cloRowId = `torCloRow_${tIdx}_${eIdx}`;
 
-              let remarksHtml = `<span class="sm-pill ${_smStandingPillClass(enr.remarks)}">${escapeHtml(enr.remarks || "—")}</span>`;
+              let remarksHtml = `<span class="sm-pill sm-pill-wrap ${_smStandingPillClass(enr.remarks)}">${escapeHtml(enr.remarks || "—")}</span>`;
               if (isGated) {
                 remarksHtml = `
                   <div style="display:flex; flex-direction:column; gap:4px; align-items:flex-start;">
-                    <span class="sm-pill is-survey">Survey Required</span>
+                    <span class="sm-pill sm-pill-wrap is-survey">Survey Required</span>
                     ${cidRaw ? `<button type="button" class="sm-btn sm-btn-pos" style="height:24px; padding:0 8px; font-size:0.68rem;" data-course-id="${cidEsc}" onclick="openCourseExitSurveyModal(this.dataset.courseId)">Take Exit Survey</button>` : ""}
                   </div>
                 `;
@@ -1737,8 +1737,8 @@
                   <td class="usep-tabular-nums">${isGated ? "🔒" : (enr.afg !== null && enr.afg !== undefined ? _fmtNum(enr.afg, 2) : "—")}</td>
                   <td class="usep-tabular-nums">${isGated ? "🔒" : (enr.afg_rounded !== null && enr.afg_rounded !== undefined ? _fmtNum(enr.afg_rounded, 0) : "—")}</td>
                   <td class="usep-tabular-nums"><strong>${isGated ? "🔒" : escapeHtml(enr.transmuted_grade !== null && enr.transmuted_grade !== undefined ? String(enr.transmuted_grade) : "—")}</strong></td>
-                  <td>${remarksHtml}</td>
-                  <td><span class="sm-pill is-neutral">${escapeHtml(enr.record_status || "In Progress")}</span></td>
+                  <td class="sm-col-remarks-tor">${remarksHtml}</td>
+                  <td><span class="sm-pill sm-pill-wrap is-neutral">${escapeHtml(enr.record_status || "In Progress")}</span></td>
                   <td>${cloCellHtml}</td>
                 </tr>
                 ${cloExpandHtml}
@@ -1770,7 +1770,7 @@
                         <th>AFG</th>
                         <th>AFG (Rnd)</th>
                         <th>Transmuted</th>
-                        <th>Remarks</th>
+                        <th class="sm-col-remarks-tor">Remarks</th>
                         <th>Record Status</th>
                         <th>CLO Performance</th>
                       </tr>

@@ -4,17 +4,18 @@
    Modals portal-mounted on document.body with body scroll lock & reliable cleanup.
    Relies on .sm-* semantic classes from static/theme_and_shell.css (Light & Dark).
    Consumes:
-     GET /api/student-monitoring/directory?search=&program=&year_level=&academic_year=&semester=&standing=&delinquency=
+     GET /api/student-monitoring/directory?search=&program=&year_level=&academic_year=&semester=&standing=&delinquency=&batch=&batch_order=&sort_by=
      GET /api/student-monitoring/students/<id>/tor
      GET /api/student-monitoring/students/<id>/export?format=pdf|docx
-     GET /api/student-monitoring/export-summary?format=xlsx&...
+     GET /api/student-monitoring/export-summary?format=xlsx|pdf&...
      GET /api/student-monitoring/policy
      PUT /api/student-monitoring/policy
    Exposes:
      window.StudentMonitoring = {
        init, refresh, openTorModal, closeTorModal,
        openPolicyModal, closePolicyModal, handoffToPlanOfStudy,
-       exportTor, exportSummaryXlsx
+       exportTor, exportSummaryXlsx, exportSummaryPdf,
+       expandAllCohorts, collapseAllCohorts, parseStudentIdCohort
      }
    ========================================================================== */
 (function (globalScope) {
@@ -35,6 +36,9 @@
     semester: "",
     standing: "",
     delinquency: "",
+    batch: "",
+    batch_order: "newest",
+    sort_by: "id_asc",
     residency_alert: false,
   };
 
@@ -44,6 +48,7 @@
     error: "",
     directory: null,
     students: [],
+    cohortGroups: null,
     kpis: {},
     filtersOptions: {},
     policy: null,
@@ -53,6 +58,8 @@
     canEditPolicy: false,
     generatedAtPst: "",
     filters: Object.assign({}, DEFAULT_FILTERS),
+    collapsedCohorts: {}, // { [cohort_key]: boolean }
+    expandedRemarks: {}, // { [student_id]: boolean }
     searchTimer: null,
     rootDelegated: false,
 
@@ -175,6 +182,36 @@
     return "sm-pill is-neutral";
   }
 
+  function parseStudentIdCohort(sid) {
+    const raw = String(sid == null ? "" : sid).trim();
+    const m = /^(\d{4})-(\d+)$/.exec(raw);
+    if (m) {
+      return {
+        cohort_year: Number(m[1]),
+        cohort_key: m[1] + "-xxxxx",
+        cohort_label: m[1] + "-xxxxx (Batch " + m[1] + ")",
+        id_suffix_num: parseInt(m[2], 10),
+        is_unclassified: false,
+      };
+    }
+    return {
+      cohort_year: null,
+      cohort_key: "OTHER",
+      cohort_label: "Other / Unclassified IDs",
+      id_suffix_num: null,
+      is_unclassified: true,
+    };
+  }
+
+  function delinquencyRank(tier) {
+    const s = String(tier || "").trim().toLowerCase();
+    if (s.includes("dismissal") || s.includes("advisement")) return 4;
+    if (s.includes("probation")) return 3;
+    if (s.includes("warning")) return 2;
+    if (s.includes("good")) return 1;
+    return 0;
+  }
+
   function isIrregularOrDelinquent(rec) {
     if (!rec || typeof rec !== "object") return false;
     const standing = String(rec.current_standing || rec.standing || "").trim().toLowerCase();
@@ -277,6 +314,9 @@
     params.set("semester", String(f.semester || "").trim());
     params.set("standing", String(f.standing || "").trim());
     params.set("delinquency", String(f.delinquency || "").trim());
+    params.set("batch", String(f.batch || "").trim());
+    params.set("batch_order", f.batch_order === "oldest" ? "oldest" : "newest");
+    params.set("sort_by", String(f.sort_by || "id_asc").trim() || "id_asc");
     if (extra && typeof extra === "object") {
       Object.keys(extra).forEach((k) => {
         if (extra[k] != null) params.set(k, String(extra[k]));
@@ -321,6 +361,17 @@
     toast("Downloading Student Monitoring Summary (.xlsx)...", "info");
   }
 
+  function exportSummaryPdf() {
+    if (!state.canExportSummary) {
+      toast("Summary export is available only for Program Heads, Deans, and authorized oversight staff.", "warning");
+      return;
+    }
+    const qs = buildDirectoryQueryParams({ format: "pdf" });
+    const url = `/api/student-monitoring/export-summary?${qs}`;
+    triggerDownload(url, "Student_Monitoring_Summary.pdf");
+    toast("Downloading Student Monitoring Summary (.pdf)...", "info");
+  }
+
   /* ==========================================================================
      Directory Loading & Filtering
      ========================================================================== */
@@ -350,6 +401,7 @@
 
       state.directory = data;
       state.students = Array.isArray(data.students) ? data.students : [];
+      state.cohortGroups = Array.isArray(data.cohort_groups) ? data.cohort_groups : null;
       state.kpis = data.kpis && typeof data.kpis === "object" ? data.kpis : {};
       state.filtersOptions = data.filters_options && typeof data.filters_options === "object" ? data.filters_options : {};
       state.policy = data.policy && typeof data.policy === "object" ? data.policy : state.policy;
@@ -364,6 +416,255 @@
       state.loading = false;
       renderRoot();
     }
+  }
+
+  function getBatchOptions() {
+    const opts = state.filtersOptions || {};
+    const order = state.filters.batch_order === "oldest" ? "oldest" : "newest";
+    let items = [];
+
+    if (Array.isArray(opts.batches) && opts.batches.length) {
+      items = opts.batches
+        .map((b) => {
+          if (b && typeof b === "object") {
+            const val = String(
+              b.cohort_key != null ? b.cohort_key : b.value != null ? b.value : b.key || ""
+            ).trim();
+            if (!val) return null;
+            const parsed = val === "OTHER" ? parseStudentIdCohort("") : parseStudentIdCohort(val.replace(/-xxxxx$/i, "-00000"));
+            const year =
+              b.cohort_year != null && Number.isFinite(Number(b.cohort_year))
+                ? Number(b.cohort_year)
+                : parsed.cohort_year;
+            const isUnclassified =
+              b.is_unclassified != null ? Boolean(b.is_unclassified) : val === "OTHER" || year == null;
+            const count =
+              b.count != null && Number.isFinite(Number(b.count)) ? Number(b.count) : null;
+            const baseLabel = String(
+              b.cohort_label || b.label || (isUnclassified ? "Other / Unclassified IDs" : parsed.cohort_label)
+            );
+            const chipBase = isUnclassified ? "Other / Unclassified IDs" : val;
+            return {
+              value: val,
+              label: baseLabel,
+              chipLabel: chipBase,
+              count,
+              cohort_year: year,
+              is_unclassified: isUnclassified,
+            };
+          }
+          const val = String(b == null ? "" : b).trim();
+          if (!val) return null;
+          const isUnclassified = val.toUpperCase() === "OTHER";
+          const parsed = isUnclassified
+            ? parseStudentIdCohort("")
+            : parseStudentIdCohort(val.replace(/-xxxxx$/i, "-00000"));
+          return {
+            value: isUnclassified ? "OTHER" : val,
+            label: isUnclassified ? "Other / Unclassified IDs" : parsed.cohort_label,
+            chipLabel: isUnclassified ? "Other / Unclassified IDs" : val,
+            count: null,
+            cohort_year: parsed.cohort_year,
+            is_unclassified: isUnclassified,
+          };
+        })
+        .filter(Boolean);
+    } else {
+      const map = new Map();
+      (Array.isArray(state.students) ? state.students : []).forEach((st) => {
+        const info = parseStudentIdCohort(st && st.student_id);
+        if (!map.has(info.cohort_key)) {
+          map.set(info.cohort_key, {
+            value: info.cohort_key,
+            label: info.cohort_label,
+            chipLabel: info.is_unclassified ? "Other / Unclassified IDs" : info.cohort_key,
+            count: 0,
+            cohort_year: info.cohort_year,
+            is_unclassified: info.is_unclassified,
+          });
+        }
+        map.get(info.cohort_key).count += 1;
+      });
+      items = Array.from(map.values());
+    }
+
+    items.sort((a, b) => {
+      if (a.is_unclassified !== b.is_unclassified) return a.is_unclassified ? 1 : -1;
+      if (a.cohort_year != null && b.cohort_year != null && a.cohort_year !== b.cohort_year) {
+        return order === "oldest" ? a.cohort_year - b.cohort_year : b.cohort_year - a.cohort_year;
+      }
+      return String(a.value).localeCompare(String(b.value));
+    });
+
+    return items;
+  }
+
+  function sortCohortStudents(students, sortBy) {
+    const arr = Array.isArray(students) ? students.slice() : [];
+    const mode = String(sortBy || "id_asc");
+
+    function cmpIdAsc(a, b) {
+      const sidA = String((a && a.student_id) || "");
+      const sidB = String((b && b.student_id) || "");
+      const pA = parseStudentIdCohort(sidA);
+      const pB = parseStudentIdCohort(sidB);
+      if (pA.is_unclassified !== pB.is_unclassified) return pA.is_unclassified ? 1 : -1;
+      if (pA.cohort_year != null && pB.cohort_year != null && pA.cohort_year !== pB.cohort_year) {
+        return pA.cohort_year - pB.cohort_year;
+      }
+      const sufA = pA.id_suffix_num != null && Number.isFinite(pA.id_suffix_num) ? pA.id_suffix_num : Infinity;
+      const sufB = pB.id_suffix_num != null && Number.isFinite(pB.id_suffix_num) ? pB.id_suffix_num : Infinity;
+      if (sufA !== sufB) return sufA - sufB;
+      return sidA.localeCompare(sidB);
+    }
+
+    arr.sort((a, b) => {
+      if (mode === "name_asc") {
+        const nA = String((a && (a.full_name || a.student_name || a.student_id)) || "");
+        const nB = String((b && (b.full_name || b.student_name || b.student_id)) || "");
+        const cmp = nA.localeCompare(nB, undefined, { sensitivity: "base" });
+        return cmp !== 0 ? cmp : cmpIdAsc(a, b);
+      }
+      if (mode === "cgwa_asc") {
+        const cA = a && a.cgwa != null && Number.isFinite(Number(a.cgwa)) ? Number(a.cgwa) : Infinity;
+        const cB = b && b.cgwa != null && Number.isFinite(Number(b.cgwa)) ? Number(b.cgwa) : Infinity;
+        if (cA !== cB) return cA - cB;
+        return cmpIdAsc(a, b);
+      }
+      if (mode === "delinquency_desc") {
+        const dA = delinquencyRank(a && (a.current_delinquency_status || a.delinquency_status || a.delinquency));
+        const dB = delinquencyRank(b && (b.current_delinquency_status || b.delinquency_status || b.delinquency));
+        if (dA !== dB) return dB - dA;
+        return cmpIdAsc(a, b);
+      }
+      return cmpIdAsc(a, b);
+    });
+
+    return arr;
+  }
+
+  function computeCohortCounts(students) {
+    let regular = 0;
+    let irregular = 0;
+    (Array.isArray(students) ? students : []).forEach((st) => {
+      const s = String((st && (st.current_standing || st.standing)) || "Regular")
+        .trim()
+        .toLowerCase();
+      if (s.includes("irregular")) irregular += 1;
+      else if (s === "regular") regular += 1;
+    });
+    return {
+      total: Array.isArray(students) ? students.length : 0,
+      regular,
+      irregular,
+    };
+  }
+
+  function buildCohortGroupsFromStudents(students) {
+    const batchFilter = String(state.filters.batch || "").trim();
+    const order = state.filters.batch_order === "oldest" ? "oldest" : "newest";
+    const groupMap = new Map();
+
+    (Array.isArray(students) ? students : []).forEach((st) => {
+      const parsed = parseStudentIdCohort(st && st.student_id);
+      if (batchFilter && parsed.cohort_key !== batchFilter) return;
+      if (!groupMap.has(parsed.cohort_key)) {
+        groupMap.set(parsed.cohort_key, {
+          cohort_key: parsed.cohort_key,
+          cohort_label: parsed.cohort_label,
+          cohort_year: parsed.cohort_year,
+          is_unclassified: parsed.is_unclassified,
+          students: [],
+        });
+      }
+      groupMap.get(parsed.cohort_key).students.push(st);
+    });
+
+    const groups = Array.from(groupMap.values()).map((g) => {
+      const sortedStudents = sortCohortStudents(g.students, state.filters.sort_by);
+      const counts = computeCohortCounts(sortedStudents);
+      return Object.assign({}, g, {
+        students: sortedStudents,
+        student_count: counts.total,
+        regular_count: counts.regular,
+        irregular_count: counts.irregular,
+      });
+    });
+
+    groups.sort((a, b) => {
+      if (a.is_unclassified !== b.is_unclassified) return a.is_unclassified ? 1 : -1;
+      if (a.cohort_year != null && b.cohort_year != null && a.cohort_year !== b.cohort_year) {
+        return order === "oldest" ? a.cohort_year - b.cohort_year : b.cohort_year - a.cohort_year;
+      }
+      return String(a.cohort_key).localeCompare(String(b.cohort_key));
+    });
+
+    return groups;
+  }
+
+  function getDisplayCohortGroups() {
+    const batchFilter = String(state.filters.batch || "").trim();
+    const filterResidency = Boolean(state.filters.residency_alert);
+
+    if (Array.isArray(state.cohortGroups)) {
+      const groups = state.cohortGroups
+        .map((g) => {
+          if (!g || typeof g !== "object") return null;
+          const rawKey = String(g.cohort_key || "").trim();
+          const parsedFallback =
+            rawKey && rawKey !== "OTHER"
+              ? parseStudentIdCohort(rawKey.replace(/-xxxxx$/i, "-00000"))
+              : parseStudentIdCohort("");
+          const cohortKey = rawKey || parsedFallback.cohort_key;
+          if (batchFilter && cohortKey !== batchFilter) return null;
+          let rows = Array.isArray(g.students) ? g.students : [];
+          if (filterResidency) {
+            rows = rows.filter((s) => Boolean(s && s.residency_alert));
+          }
+          if (!rows.length) return null;
+          const counts = computeCohortCounts(rows);
+          const isUnclassified =
+            g.is_unclassified != null
+              ? Boolean(g.is_unclassified)
+              : cohortKey === "OTHER" || parsedFallback.is_unclassified;
+          const cohortYear =
+            g.cohort_year != null && Number.isFinite(Number(g.cohort_year))
+              ? Number(g.cohort_year)
+              : parsedFallback.cohort_year;
+          const cohortLabel = String(
+            g.cohort_label || (isUnclassified ? "Other / Unclassified IDs" : parsedFallback.cohort_label)
+          );
+          return {
+            cohort_key: cohortKey,
+            cohort_label: cohortLabel,
+            cohort_year: cohortYear,
+            is_unclassified: isUnclassified,
+            students: rows,
+            student_count: !filterResidency && g.student_count != null ? Number(g.student_count) : counts.total,
+            regular_count: !filterResidency && g.regular_count != null ? Number(g.regular_count) : counts.regular,
+            irregular_count: !filterResidency && g.irregular_count != null ? Number(g.irregular_count) : counts.irregular,
+          };
+        })
+        .filter(Boolean);
+
+      return groups;
+    }
+
+    return buildCohortGroupsFromStudents(getFilteredDisplayStudents());
+  }
+
+  function expandAllCohorts() {
+    state.collapsedCohorts = {};
+    renderRoot();
+  }
+
+  function collapseAllCohorts() {
+    const next = {};
+    getDisplayCohortGroups().forEach((g) => {
+      next[g.cohort_key] = true;
+    });
+    state.collapsedCohorts = next;
+    renderRoot();
   }
 
   function getFilteredDisplayStudents() {
@@ -494,11 +795,21 @@
       "Probation",
       "Dismissal / Under Advisement",
     ];
+    const batchOptions = getBatchOptions().map((b) => ({
+      value: b.value,
+      label: b.count != null && !/\(\d+\)\s*$/.test(b.label) ? `${b.label} (${b.count})` : b.label,
+    }));
 
     return `<div class="sm-filter-bar">
       <div class="sm-filter-field sm-filter-search">
         <label class="sm-filter-label" for="smSearchInput">Search Student</label>
         <input type="search" id="smSearchInput" class="sm-input" placeholder="Student ID or Full Name..." value="${esc(f.search)}" data-sm-filter="search" autocomplete="off" />
+      </div>
+      <div class="sm-filter-field">
+        <label class="sm-filter-label" for="smBatchSelect">Student ID Batch</label>
+        <select id="smBatchSelect" class="sm-select" data-sm-filter="batch">
+          ${renderSelectOptions(batchOptions, f.batch, "All Batches")}
+        </select>
       </div>
       <div class="sm-filter-field">
         <label class="sm-filter-label" for="smProgramSelect">Program</label>
@@ -542,6 +853,179 @@
     </div>`;
   }
 
+  function renderBatchChips() {
+    const batches = getBatchOptions();
+    const activeBatch = String(state.filters.batch || "");
+    const totalCount = batches.reduce((acc, b) => acc + (b.count != null ? b.count : 0), 0);
+    const hasCounts = batches.length > 0 && batches.every((b) => b.count != null);
+    const allLabel = hasCounts ? `All Batches (${totalCount})` : "All Batches";
+
+    const chips = [
+      `<button type="button" class="sm-batch-chip${!activeBatch ? " is-active" : ""}" data-sm-action="select-batch" data-sm-batch="" aria-pressed="${!activeBatch ? "true" : "false"}">${esc(allLabel)}</button>`,
+    ];
+
+    batches.forEach((b) => {
+      const isActive = activeBatch === b.value;
+      const lbl = b.count != null ? `${b.chipLabel} (${b.count})` : b.chipLabel;
+      chips.push(
+        `<button type="button" class="sm-batch-chip${isActive ? " is-active" : ""}" data-sm-action="select-batch" data-sm-batch="${esc(b.value)}" aria-pressed="${isActive ? "true" : "false"}">${esc(lbl)}</button>`
+      );
+    });
+
+    return `<div class="sm-batch-chips" role="group" aria-label="Filter by student ID batch">
+      ${chips.join("")}
+    </div>`;
+  }
+
+  function renderCohortToolbar() {
+    const f = state.filters;
+    const isOldest = f.batch_order === "oldest";
+    const sortBy = String(f.sort_by || "id_asc");
+
+    return `<div class="sm-cohort-toolbar">
+      <div class="sm-cohort-toolbar-group" role="group" aria-label="Batch sort order">
+        <span class="sm-toolbar-label">Batch Order</span>
+        <button type="button" class="sm-btn sm-btn-secondary sm-btn-sm sm-cohort-order-btn${!isOldest ? " is-active" : ""}" data-sm-action="batch-order" data-sm-batch-order="newest" aria-pressed="${!isOldest ? "true" : "false"}">Newest Batch First</button>
+        <button type="button" class="sm-btn sm-btn-secondary sm-btn-sm sm-cohort-order-btn${isOldest ? " is-active" : ""}" data-sm-action="batch-order" data-sm-batch-order="oldest" aria-pressed="${isOldest ? "true" : "false"}">Oldest Batch First</button>
+      </div>
+      <div class="sm-cohort-toolbar-group">
+        <label class="sm-toolbar-label" for="smSortBySelect">Sort Within Batch</label>
+        <select id="smSortBySelect" class="sm-select sm-select-sm" data-sm-action="sort-by">
+          <option value="id_asc"${sortBy === "id_asc" ? " selected" : ""}>Student ID (Numeric)</option>
+          <option value="name_asc"${sortBy === "name_asc" ? " selected" : ""}>Full Name</option>
+          <option value="cgwa_asc"${sortBy === "cgwa_asc" ? " selected" : ""}>CGWA</option>
+          <option value="delinquency_desc"${sortBy === "delinquency_desc" ? " selected" : ""}>Delinquency Status</option>
+        </select>
+      </div>
+      <div class="sm-cohort-toolbar-group sm-cohort-toolbar-actions">
+        <button type="button" class="sm-btn sm-btn-secondary sm-btn-sm" data-sm-action="expand-all-cohorts">Expand All</button>
+        <button type="button" class="sm-btn sm-btn-secondary sm-btn-sm" data-sm-action="collapse-all-cohorts">Collapse All</button>
+      </div>
+    </div>`;
+  }
+
+  function collectStudentRemarks(st, standing, delinq, basis, resAlert, residencyLabel) {
+    const out = [];
+    const seen = new Set();
+    function pushItem(raw) {
+      const txt = String(raw == null ? "" : raw).trim();
+      if (!txt) return;
+      const key = txt.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(txt);
+    }
+
+    if (st && Array.isArray(st.remarks_items) && st.remarks_items.length) {
+      st.remarks_items.forEach((item) => {
+        if (item && typeof item === "object") {
+          pushItem(item.text || item.label || item.message || item.title || "");
+        } else {
+          pushItem(item);
+        }
+      });
+      return out;
+    }
+
+    const reasons = st && Array.isArray(st.standing_reasons) ? st.standing_reasons : [];
+    reasons.forEach(pushItem);
+
+    const delLow = String(delinq || "").trim().toLowerCase();
+    const isGoodStanding = !delLow || delLow.includes("good standing") || delLow === "good";
+    if (!isGoodStanding && basis && basis !== "No delinquency rules triggered under current policy.") {
+      pushItem(basis);
+    }
+
+    if (resAlert) {
+      pushItem(residencyLabel && residencyLabel !== "—" ? `Residency Alert: ${residencyLabel}` : "Residency Alert");
+    }
+
+    return out;
+  }
+
+  function renderRosterRow(st, gIdx, idx, maxRes) {
+    const sid = String(st.student_id || "");
+    const fullName = String(st.full_name || st.student_name || sid || "—");
+    const prog = String(st.program_code || st.program || "—");
+    const yearLbl = st.current_year_level_label || (st.current_year_level ? `Year ${st.current_year_level}` : (st.year_level ? `Year ${st.year_level}` : "—"));
+    const standing = String(st.current_standing || st.standing || "Regular");
+    const delinq = String(st.current_delinquency_status || st.delinquency_status || st.delinquency || "Good Standing");
+    const basis = String(st.delinquency_basis || "No delinquency rules triggered under current policy.");
+    const residencyYears = st.residency_years != null ? Number(st.residency_years) : null;
+    const residencyLabel = st.residency_label || (residencyYears != null ? `Year ${Math.max(1, Math.ceil(residencyYears))} of ${maxRes}` : "—");
+    const resAlert = Boolean(st.residency_alert);
+    const earned = st.total_units_earned != null ? st.total_units_earned : st.units_earned;
+    const required = st.curriculum_required_units != null ? st.curriculum_required_units : st.required_units;
+    const unitsText = required ? `${fmtUnits(earned)} / ${fmtUnits(required)}` : fmtUnits(earned);
+    const cgwaText = st.cgwa != null ? fmtNum(st.cgwa, 2) : "—";
+    const showPos = isIrregularOrDelinquent(st);
+    const tipId = `smBasisTip_${gIdx}_${idx}`;
+
+    const remarkItems = collectStudentRemarks(st, standing, delinq, basis, resAlert, residencyLabel);
+    let remarksHtml = "";
+    if (!remarkItems.length) {
+      const standLow = standing.trim().toLowerCase();
+      const delLow = delinq.trim().toLowerCase();
+      const cleanLabel =
+        standLow === "regular" && (delLow.includes("good standing") || delLow === "good")
+          ? "Regular • Good Standing"
+          : "No active issues";
+      remarksHtml = `<span class="sm-cell-sub sm-remarks-muted">${esc(cleanLabel)}</span>`;
+    } else {
+      const joinedLen = remarkItems.join(" ").length;
+      const needsClamp = remarkItems.length > 2 || joinedLen > 90;
+      const isExpanded = Boolean(state.expandedRemarks[sid]);
+      const wrapCls = needsClamp
+        ? isExpanded
+          ? "sm-remark-chips sm-remarks-expanded"
+          : "sm-remark-chips sm-remarks-clamped"
+        : "sm-remark-chips";
+      const chipsHtml = remarkItems
+        .map((item) => `<span class="sm-remark-chip">${esc(item)}</span>`)
+        .join("");
+      const toggleHtml = needsClamp
+        ? `<button type="button" class="sm-remark-toggle-btn" data-sm-action="toggle-remark" data-sm-student-id="${esc(sid)}" aria-expanded="${isExpanded ? "true" : "false"}">${isExpanded ? "Show less" : "Show more"}</button>`
+        : "";
+      remarksHtml = `<div class="${wrapCls}">${chipsHtml}</div>${toggleHtml}`;
+    }
+
+    return `<tr>
+      <td class="sm-cell-nowrap"><strong>${esc(sid)}</strong></td>
+      <td>${esc(fullName)}</td>
+      <td>
+        <div class="sm-cell-main">${esc(prog)}</div>
+        <div class="sm-cell-sub">${esc(yearLbl)}</div>
+      </td>
+      <td>
+        <span class="${standingPillClass(standing)}">${esc(standing)}</span>
+      </td>
+      <td>
+        <div class="sm-delinq-cell">
+          <span class="${delinquencyPillClass(delinq)}">${esc(delinq)}</span>
+          <span class="sm-basis-tip" tabindex="0" role="button" data-tip="${esc(basis)}" aria-describedby="${esc(tipId)}" aria-label="View calculation basis">
+            <span class="sm-basis-icon" aria-hidden="true">?</span>
+            <span class="sm-basis-tip-bubble" id="${esc(tipId)}" role="tooltip">
+              <strong>Calculation Basis</strong><br />${esc(basis)}
+            </span>
+          </span>
+        </div>
+      </td>
+      <td class="sm-cell-nowrap">
+        <div class="sm-cell-main">${esc(residencyLabel)}</div>
+        ${resAlert ? `<span class="sm-pill is-residency">Residency Alert</span>` : ""}
+      </td>
+      <td class="sm-cell-nowrap">${esc(unitsText)}</td>
+      <td class="sm-cell-nowrap"><strong>${esc(cgwaText)}</strong></td>
+      <td class="sm-col-remarks">${remarksHtml}</td>
+      <td class="sm-cell-nowrap">
+        <div class="sm-row-actions">
+          <button type="button" class="sm-btn sm-btn-primary sm-btn-sm" data-sm-action="view-tor" data-sm-student-id="${esc(sid)}">View TOR</button>
+          ${showPos ? `<button type="button" class="sm-btn sm-btn-pos sm-btn-sm" data-sm-action="handoff-pos" data-sm-student-id="${esc(sid)}">Plan of Study</button>` : ""}
+        </div>
+      </td>
+    </tr>`;
+  }
+
   function renderRosterTable() {
     if (state.loading) {
       return `<div class="sm-state-box">Loading student monitoring roster...</div>`;
@@ -554,8 +1038,8 @@
       </div>`;
     }
 
-    const rows = getFilteredDisplayStudents();
-    if (!rows.length) {
+    const groups = getDisplayCohortGroups();
+    if (!groups.length) {
       return `<div class="sm-state-box">
         <strong>No matching students found.</strong>
         <p>Try adjusting or clearing your search and filter criteria.</p>
@@ -564,83 +1048,48 @@
 
     const maxRes = (state.policy && Number(state.policy.max_residency_years)) || 6;
 
-    const bodyRows = rows
-      .map((st, idx) => {
-        const sid = String(st.student_id || "");
-        const fullName = String(st.full_name || st.student_name || sid || "—");
-        const prog = String(st.program_code || st.program || "—");
-        const yearLbl = st.current_year_level_label || (st.current_year_level ? `Year ${st.current_year_level}` : (st.year_level ? `Year ${st.year_level}` : "—"));
-        const standing = String(st.current_standing || st.standing || "Regular");
-        const reasons = Array.isArray(st.standing_reasons) ? st.standing_reasons : [];
-        const reasonPreview = reasons.length ? reasons.slice(0, 2).join(" • ") + (reasons.length > 2 ? ` (+${reasons.length - 2} more)` : "") : "";
-        const delinq = String(st.current_delinquency_status || st.delinquency_status || st.delinquency || "Good Standing");
-        const basis = String(st.delinquency_basis || "No delinquency rules triggered under current policy.");
-        const residencyYears = st.residency_years != null ? Number(st.residency_years) : null;
-        const residencyLabel = st.residency_label || (residencyYears != null ? `Year ${Math.max(1, Math.ceil(residencyYears))} of ${maxRes}` : "—");
-        const resAlert = Boolean(st.residency_alert);
-        const earned = st.total_units_earned != null ? st.total_units_earned : st.units_earned;
-        const required = st.curriculum_required_units != null ? st.curriculum_required_units : st.required_units;
-        const unitsText = required ? `${fmtUnits(earned)} / ${fmtUnits(required)}` : fmtUnits(earned);
-        const cgwaText = st.cgwa != null ? fmtNum(st.cgwa, 2) : "—";
-        const showPos = isIrregularOrDelinquent(st);
-        const tipId = `smBasisTip_${idx}`;
+    return groups
+      .map((group, gIdx) => {
+        const cohortKey = group.cohort_key;
+        const isCollapsed = Boolean(state.collapsedCohorts[cohortKey]);
+        const count = group.student_count != null ? group.student_count : group.students.length;
+        const reg = group.regular_count != null ? group.regular_count : 0;
+        const irreg = group.irregular_count != null ? group.irregular_count : 0;
+        const summaryText = `${count} ${count === 1 ? "student" : "students"} • ${reg} Regular • ${irreg} Irregular`;
+        const bodyRows = group.students
+          .map((st, idx) => renderRosterRow(st, gIdx, idx, maxRes))
+          .join("");
 
-        return `<tr>
-          <td class="sm-cell-nowrap"><strong>${esc(sid)}</strong></td>
-          <td>${esc(fullName)}</td>
-          <td>
-            <div class="sm-cell-main">${esc(prog)}</div>
-            <div class="sm-cell-sub">${esc(yearLbl)}</div>
-          </td>
-          <td>
-            <span class="${standingPillClass(standing)}">${esc(standing)}</span>
-            ${reasonPreview ? `<div class="sm-cell-sub sm-reason-preview" title="${esc(reasons.join("\n"))}">${esc(reasonPreview)}</div>` : ""}
-          </td>
-          <td>
-            <div class="sm-delinq-cell">
-              <span class="${delinquencyPillClass(delinq)}">${esc(delinq)}</span>
-              <span class="sm-basis-tip" tabindex="0" role="button" aria-describedby="${esc(tipId)}" aria-label="View calculation basis">
-                <span class="sm-basis-icon" aria-hidden="true">?</span>
-                <span class="sm-basis-tip-bubble" id="${esc(tipId)}" role="tooltip">
-                  <strong>Calculation Basis</strong><br />${esc(basis)}
-                </span>
-              </span>
+        return `<section class="sm-cohort-group${isCollapsed ? " is-collapsed" : ""}" data-sm-cohort-key="${esc(cohortKey)}">
+          <button type="button" class="sm-cohort-header" data-sm-action="toggle-cohort" data-sm-cohort-key="${esc(cohortKey)}" aria-expanded="${isCollapsed ? "false" : "true"}">
+            <span class="sm-cohort-chevron" aria-hidden="true">${isCollapsed ? "▸" : "▾"}</span>
+            <span class="sm-cohort-title">${esc(group.cohort_label)}</span>
+            <span class="sm-cohort-summary">${esc(summaryText)}</span>
+          </button>
+          <div class="sm-cohort-body"${isCollapsed ? " hidden" : ""}>
+            <div class="sm-table-wrap">
+              <table class="sm-table sm-table-roster">
+                <thead>
+                  <tr>
+                    <th>Student ID</th>
+                    <th>Full Name</th>
+                    <th>Program / Year</th>
+                    <th>Standing</th>
+                    <th>Delinquency Status</th>
+                    <th>Residency</th>
+                    <th>Units Earned / Req</th>
+                    <th>CGWA</th>
+                    <th class="sm-col-remarks">Remarks</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>${bodyRows}</tbody>
+              </table>
             </div>
-          </td>
-          <td class="sm-cell-nowrap">
-            <div class="sm-cell-main">${esc(residencyLabel)}</div>
-            ${resAlert ? `<span class="sm-pill is-residency">Residency Alert</span>` : ""}
-          </td>
-          <td class="sm-cell-nowrap">${esc(unitsText)}</td>
-          <td class="sm-cell-nowrap"><strong>${esc(cgwaText)}</strong></td>
-          <td class="sm-cell-nowrap">
-            <div class="sm-row-actions">
-              <button type="button" class="sm-btn sm-btn-primary sm-btn-sm" data-sm-action="view-tor" data-sm-student-id="${esc(sid)}">View TOR</button>
-              ${showPos ? `<button type="button" class="sm-btn sm-btn-pos sm-btn-sm" data-sm-action="handoff-pos" data-sm-student-id="${esc(sid)}">Plan of Study</button>` : ""}
-            </div>
-          </td>
-        </tr>`;
+          </div>
+        </section>`;
       })
       .join("");
-
-    return `<div class="sm-table-wrap">
-      <table class="sm-table">
-        <thead>
-          <tr>
-            <th>Student ID</th>
-            <th>Full Name</th>
-            <th>Program / Year</th>
-            <th>Standing</th>
-            <th>Delinquency Status</th>
-            <th>Residency</th>
-            <th>Units Earned / Req</th>
-            <th>CGWA</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody>${bodyRows}</tbody>
-      </table>
-    </div>`;
   }
 
   function renderRoot() {
@@ -669,12 +1118,14 @@
         <div class="sm-header-actions">
           <button type="button" class="sm-btn sm-btn-secondary" data-sm-action="refresh"${state.loading ? " disabled" : ""}>Refresh</button>
           <button type="button" class="sm-btn sm-btn-secondary" data-sm-action="open-policy">${esc(policyLabel)}</button>
-          ${state.canExportSummary ? `<button type="button" class="sm-btn sm-btn-xlsx" data-sm-action="export-summary">Export Summary (.xlsx)</button>` : ""}
+          ${state.canExportSummary ? `<button type="button" class="sm-btn sm-btn-xlsx" data-sm-action="export-summary">Export Summary (.xlsx)</button><button type="button" class="sm-btn sm-btn-pdf" data-sm-action="export-summary-pdf">Export Summary (.pdf)</button>` : ""}
         </div>
       </div>
 
       ${renderKpiStrip()}
       ${renderFilterBar()}
+      ${renderBatchChips()}
+      ${renderCohortToolbar()}
       ${renderRosterTable()}
     </div>`;
 
@@ -701,8 +1152,36 @@
       openPolicyModal();
     } else if (action === "export-summary") {
       exportSummaryXlsx();
+    } else if (action === "export-summary-pdf") {
+      exportSummaryPdf();
     } else if (action === "clear-filters") {
       clearFilters();
+    } else if (action === "select-batch") {
+      const nextBatch = target.getAttribute("data-sm-batch") || "";
+      state.filters.batch = nextBatch && state.filters.batch === nextBatch ? "" : nextBatch;
+      refresh();
+    } else if (action === "batch-order") {
+      const nextOrder = target.getAttribute("data-sm-batch-order") === "oldest" ? "oldest" : "newest";
+      if (state.filters.batch_order !== nextOrder) {
+        state.filters.batch_order = nextOrder;
+        refresh();
+      }
+    } else if (action === "expand-all-cohorts") {
+      expandAllCohorts();
+    } else if (action === "collapse-all-cohorts") {
+      collapseAllCohorts();
+    } else if (action === "toggle-cohort") {
+      const key = target.getAttribute("data-sm-cohort-key") || "";
+      if (key) {
+        state.collapsedCohorts[key] = !state.collapsedCohorts[key];
+        renderRoot();
+      }
+    } else if (action === "toggle-remark") {
+      const sid = target.getAttribute("data-sm-student-id") || "";
+      if (sid) {
+        state.expandedRemarks[sid] = !state.expandedRemarks[sid];
+        renderRoot();
+      }
     } else if (action === "kpi-filter") {
       toggleKpiFilter(target.getAttribute("data-sm-kpi") || "");
     } else if (action === "view-tor") {
@@ -721,6 +1200,11 @@
   function handleRootChange(e) {
     const target = e.target;
     if (!target || !target.getAttribute) return;
+    if (target.getAttribute("data-sm-action") === "sort-by") {
+      state.filters.sort_by = target.value || "id_asc";
+      refresh();
+      return;
+    }
     const key = target.getAttribute("data-sm-filter");
     if (!key || key === "search") return;
     state.filters[key] = target.value || "";
@@ -938,8 +1422,8 @@
           <td class="sm-cell-nowrap">${gated ? "—" : esc(fmtGrade(enr.afg))}</td>
           <td class="sm-cell-nowrap">${gated ? "—" : esc(fmtGrade(enr.afg_rounded))}</td>
           <td class="sm-cell-nowrap"><strong>${gated ? "—" : esc(fmtGrade(enr.transmuted_grade))}</strong></td>
-          <td class="sm-cell-nowrap"><span class="${remarksPillClass(enr.remarks, gated)}">${esc(enr.remarks || "—")}</span></td>
-          <td class="sm-cell-nowrap"><span class="sm-cell-sub">${esc(enr.record_status || "—")}</span></td>
+          <td class="sm-col-remarks-tor"><span class="${remarksPillClass(enr.remarks, gated)} sm-pill-wrap">${esc(enr.remarks || "—")}</span></td>
+          <td><span class="sm-cell-sub">${esc(enr.record_status || "—")}</span></td>
           <td>${cloCellHtml}</td>
         </tr>`;
 
@@ -979,7 +1463,7 @@
               <th>AFG</th>
               <th>AFG (Rounded)</th>
               <th>Transmuted</th>
-              <th>Remarks</th>
+              <th class="sm-col-remarks-tor">Remarks</th>
               <th>Record Status</th>
               <th>CLO Performance</th>
             </tr>
@@ -1472,6 +1956,10 @@
     handoffToPlanOfStudy,
     exportTor,
     exportSummaryXlsx,
+    exportSummaryPdf,
+    expandAllCohorts,
+    collapseAllCohorts,
+    parseStudentIdCohort,
   };
 
   if (typeof window !== "undefined") {

@@ -6929,6 +6929,9 @@ def _collect_student_monitoring_filters() -> Dict[str, str]:
         "semester": (request.args.get("semester") or "").strip(),
         "standing": (request.args.get("standing") or "").strip(),
         "delinquency": (request.args.get("delinquency") or "").strip(),
+        "batch": (request.args.get("batch") or request.args.get("cohort") or "").strip(),
+        "batch_order": (request.args.get("batch_order") or "newest").strip(),
+        "sort_by": (request.args.get("sort_by") or "id_asc").strip(),
     }
 
 
@@ -7028,8 +7031,8 @@ def api_student_monitoring_export_summary():
     if str(user.get("role") or "").strip().lower() == "student":
         return jsonify({"error": "Forbidden: Students cannot export program monitoring summaries."}), 403
     fmt = (request.args.get("format") or "xlsx").strip().lower()
-    if fmt != "xlsx":
-        return jsonify({"error": f"Unsupported export format '{fmt}'. Expected xlsx."}), 400
+    if fmt not in ("xlsx", "pdf"):
+        return jsonify({"error": f"Unsupported export format '{fmt}'. Expected xlsx or pdf."}), 400
     try:
         payload = student_monitoring_engine.get_student_monitoring_directory(
             user,
@@ -7037,14 +7040,20 @@ def api_student_monitoring_export_summary():
         )
         if not payload.get("can_export_summary"):
             return jsonify({"error": "Forbidden: Summary workbook export is restricted to Program Heads, QA, Dean, and Administrators."}), 403
-        blob = student_monitoring_exporter.export_program_monitoring_summary_xlsx(payload)
         safe_scope = re.sub(r"[^A-Za-z0-9_-]+", "_", str(request.args.get("program") or payload.get("scope") or "ALL"))
-        filename = f"USeP_Student_Monitoring_Summary_{safe_scope}.xlsx"
+        if fmt == "pdf":
+            blob = student_monitoring_exporter.export_program_monitoring_summary_pdf(payload)
+            mimetype = "application/pdf"
+            filename = f"USeP_Student_Monitoring_Summary_{safe_scope}.pdf"
+        else:
+            blob = student_monitoring_exporter.export_program_monitoring_summary_xlsx(payload)
+            mimetype = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            filename = f"USeP_Student_Monitoring_Summary_{safe_scope}.xlsx"
         return send_file(
             io.BytesIO(blob),
             as_attachment=True,
             download_name=filename,
-            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            mimetype=mimetype,
         )
     except PermissionError as pe:
         return jsonify({"error": str(pe)}), 403

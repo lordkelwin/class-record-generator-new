@@ -470,7 +470,7 @@ class TestStudentMonitoringAndModal(unittest.TestCase):
 
         with open(sw_path, "r", encoding="utf-8") as f:
             sw = f.read()
-        self.assertIn("usep-obe-static-v4", sw)
+        self.assertIn("usep-obe-static-v5", sw)
         self.assertIn("no-store", sw)
 
         node_script = r"""
@@ -1174,6 +1174,521 @@ console.log('SRR_MODAL_SCROLL_LOCK_OK');
                 0,
                 f"node --check failed for {rel}.\nSTDERR: {proc.stderr}",
             )
+
+    # ------------------------------------------------------------------
+    # Test 9: Remarks wrapping, CSS clamping & tooltip containment
+    # ------------------------------------------------------------------
+    def test_09_remarks_wrapping_css_clamping_and_tooltip_containment(self):
+        css_path = os.path.join(BASE_DIR, "static", "theme_and_shell.css")
+        sm_js_path = os.path.join(BASE_DIR, "static", "student_monitoring.js")
+        dash_path = os.path.join(BASE_DIR, "templates", "student_dashboard.html")
+
+        with open(css_path, "r", encoding="utf-8") as f:
+            css = f.read()
+        with open(dash_path, "r", encoding="utf-8") as f:
+            dash_html = f.read()
+
+        # .sm-basis-tip-bubble must be hidden by default
+        bubble_match = re.search(r"\.sm-basis-tip-bubble\s*\{([^}]*)\}", css, re.DOTALL)
+        self.assertIsNotNone(bubble_match, "Missing '.sm-basis-tip-bubble { ... }' rule in static/theme_and_shell.css")
+        self.assertRegex(
+            bubble_match.group(1),
+            r"display\s*:\s*none\s*;",
+            ".sm-basis-tip-bubble must default to display: none",
+        )
+
+        # Required wrapping, clamping, and cohort CSS tokens
+        for token in (
+            ".sm-col-remarks",
+            ".sm-col-remarks-tor",
+            "overflow-wrap: anywhere",
+            "word-break: break-word",
+            ".sm-pill-wrap",
+            ".sm-remark-chips",
+            ".sm-remark-chip",
+            ".sm-remarks-clamped",
+        ):
+            self.assertIn(token, css, f"Missing '{token}' in static/theme_and_shell.css")
+
+        # @media print must unclamp remarks
+        print_blocks = re.findall(r"@media\s+print\s*\{", css)
+        self.assertTrue(print_blocks, "Missing @media print block in static/theme_and_shell.css")
+        print_idx = css.rfind("@media print")
+        print_section = css[print_idx:]
+        self.assertIn(".sm-remarks-clamped", print_section, "@media print must unclamp .sm-remarks-clamped")
+        self.assertTrue(
+            "overflow: visible" in print_section or "-webkit-line-clamp: unset" in print_section,
+            "@media print must expose full remarks text without clipping",
+        )
+
+        # Dark mode overrides for remark chips, cohort header, and batch chip
+        self.assertIn('data-theme="dark"', css)
+        for sel in (".sm-remark-chip", ".sm-cohort-header", ".sm-batch-chip"):
+            self.assertRegex(
+                css,
+                rf'data-theme="dark"\]\s*{re.escape(sel)}',
+                f"Missing dark mode override for '{sel}' in static/theme_and_shell.css",
+            )
+
+        # Student dashboard template must apply wrapping classes to TOR remarks
+        self.assertIn("sm-col-remarks-tor", dash_html)
+        self.assertIn("sm-pill-wrap", dash_html)
+
+        # Node.js DOM-stub test against static/student_monitoring.js
+        node_script = r"""
+const fs = require('fs');
+const assert = require('assert');
+const vm = require('vm');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+
+function makeClassList() {
+  const s = new Set();
+  return {
+    add(...xs) { xs.forEach(x => s.add(x)); },
+    remove(...xs) { xs.forEach(x => s.delete(x)); },
+    contains(x) { return s.has(x); },
+    toggle(x, force) {
+      if (force === undefined) { if (s.has(x)) { s.delete(x); return false; } s.add(x); return true; }
+      if (force) s.add(x); else s.delete(x);
+      return force;
+    }
+  };
+}
+
+function makeEl(tag) {
+  const listeners = {};
+  const attrs = {};
+  const el = {
+    tagName: String(tag || 'div').toUpperCase(),
+    id: '',
+    className: '',
+    innerHTML: '',
+    textContent: '',
+    style: { overflow: '' },
+    children: [],
+    parentNode: null,
+    classList: makeClassList(),
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return attrs[k] !== undefined ? attrs[k] : null; },
+    appendChild(child) { child.parentNode = el; el.children.push(child); return child; },
+    removeChild(child) {
+      const idx = el.children.indexOf(child);
+      if (idx >= 0) el.children.splice(idx, 1);
+      child.parentNode = null;
+      return child;
+    },
+    remove() { if (el.parentNode) el.parentNode.removeChild(el); },
+    addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+    removeEventListener(type, fn) {
+      if (!listeners[type]) return;
+      listeners[type] = listeners[type].filter(f => f !== fn);
+    },
+    dispatchEvent(evt) {
+      evt.target = evt.target || el;
+      (listeners[evt.type] || []).slice().forEach(fn => fn(evt));
+    },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    focus() {},
+    closest() { return null; }
+  };
+  return el;
+}
+
+const body = makeEl('body');
+const root = makeEl('div');
+root.id = 'studentMonitoringRoot';
+body.appendChild(root);
+
+const docListeners = {};
+const byId = { studentMonitoringRoot: root };
+
+const document = {
+  body,
+  head: makeEl('head'),
+  documentElement: makeEl('html'),
+  activeElement: null,
+  createElement: makeEl,
+  getElementById(id) {
+    if (byId[id]) return byId[id];
+    return body.children.find(c => c.id === id) || null;
+  },
+  addEventListener(type, fn) { (docListeners[type] = docListeners[type] || []).push(fn); },
+  removeEventListener(type, fn) {
+    if (!docListeners[type]) return;
+    docListeners[type] = docListeners[type].filter(f => f !== fn);
+  },
+  dispatchEvent(evt) { (docListeners[evt.type] || []).slice().forEach(fn => fn(evt)); },
+  querySelector() { return null; },
+  querySelectorAll() { return []; }
+};
+
+const unbrokenToken = 'UNBROKEN_' + 'X'.repeat(71);
+assert.strictEqual(unbrokenToken.length, 80);
+
+const longRemarks = [
+  'Failed Math 111 (Calculus 1) - Prerequisite chain blocked for Math 121 and EE 211',
+  'Failed BES 103 (Computer Fundamentals) - Academic Probation triggered under current policy',
+  'Failed EE 201 (Circuits Analysis) - Token: ' + unbrokenToken,
+  'Residency Alert: 5.5 of 6.0 maximum years elapsed'
+];
+
+const mockDir = {
+  scope: 'college',
+  scope_label: 'College-Wide',
+  can_export_summary: true,
+  can_edit_policy: true,
+  policy: { max_residency_years: 6, residency_alert_years: 5 },
+  filters_options: {
+    programs: ['BSEE'],
+    year_levels: ['1', '2', '3', '4'],
+    academic_years: ['2026-2027'],
+    semesters: ['1st Semester'],
+    standings: ['Regular', 'Irregular'],
+    delinquency_tiers: ['Good Standing', 'Warning', 'Probation', 'Dismissal / Under Advisement'],
+    batches: [{ key: '2026-xxxxx', label: '2026-xxxxx (Batch 2026)', year: 2026, count: 1 }]
+  },
+  kpis: { total_students: 1, regular: 0, irregular: 1, good_standing: 0, warning: 0, probation: 1, dismissal: 0, residency_alert: 1 },
+  cohort_groups: [{
+    cohort_key: '2026-xxxxx',
+    cohort_label: '2026-xxxxx (Batch 2026)',
+    cohort_year: 2026,
+    is_unclassified: false,
+    total_students: 1,
+    regular_count: 0,
+    irregular_count: 1,
+    summary_text: '1 student • 0 Regular • 1 Irregular',
+    students: [{
+      student_id: '2026-00012',
+      full_name: 'Santos, Maria',
+      program_code: 'BSEE',
+      current_year_level: 2,
+      current_year_level_label: 'Year 2',
+      current_standing: 'Irregular',
+      standing_reasons: longRemarks,
+      remarks_items: longRemarks,
+      remarks_summary: longRemarks.join('; '),
+      current_delinquency_status: 'Probation',
+      delinquency_basis: 'Failed 9.0 of 15.0 units (60.0%) in 1st Semester -> Probation',
+      residency_years: 5.5,
+      residency_alert: true,
+      total_units_earned: 45,
+      curriculum_required_units: 180,
+      cgwa: 2.85,
+      cohort_key: '2026-xxxxx',
+      cohort_label: '2026-xxxxx (Batch 2026)',
+      cohort_year: 2026,
+      id_suffix_num: 12,
+      is_unclassified: false
+    }]
+  }],
+  students: [],
+  generated_at_pst: 'Dec 25, 2026 09:00 AM PST'
+};
+mockDir.students = mockDir.cohort_groups[0].students.slice();
+
+const longTorRemark = 'Failed - Required retake prior to EE 311; ' + unbrokenToken;
+const mockTor = {
+  student_id: '2026-00012',
+  full_name: 'Santos, Maria',
+  program_code: 'BSEE',
+  program_name: 'BS Electrical Engineering',
+  current_standing: 'Irregular',
+  current_delinquency_status: 'Probation',
+  delinquency_basis: 'Failed 9.0 of 15.0 units (60.0%)',
+  residency_years: 5.5,
+  residency_alert: true,
+  total_units_earned: 45,
+  curriculum_required_units: 180,
+  cgwa: 2.85,
+  generated_at_pst: 'Dec 25, 2026 09:00 AM PST',
+  terms: [{
+    term_label: '1st Semester, A.Y. 2026-2027',
+    academic_year: '2026-2027',
+    semester: '1st Semester',
+    standing: 'Irregular',
+    delinquency_status: 'Probation',
+    units_enrolled: 3,
+    units_earned: 0,
+    units_failed: 3,
+    units_dropped: 0,
+    units_inc: 0,
+    term_gwa: 5.0,
+    enrollments: [{
+      course_id: 'c_ee201',
+      course_code: 'EE 201',
+      course_title: 'Circuits Analysis',
+      units: 3,
+      midterm_grade: 60,
+      final_grade: 62,
+      afg: 61,
+      afg_rounded: 61,
+      transmuted_grade: '5.00',
+      remarks: longTorRemark,
+      record_status: 'Approved / Finalized',
+      survey_gated: false,
+      clo_performance: { has_clo_mapping: false, fallback_message: 'No CLO mapping recorded yet' }
+    }]
+  }]
+};
+
+const window = {
+  document,
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent() {},
+  getComputedStyle() { return { overflow: body.style.overflow }; }
+};
+
+global.window = window;
+global.document = document;
+global.fetch = async (url) => {
+  const s = String(url || '');
+  if (s.includes('/api/student-monitoring/directory')) {
+    return { ok: true, status: 200, json: async () => mockDir };
+  }
+  if (s.includes('/tor')) {
+    return { ok: true, status: 200, json: async () => mockTor };
+  }
+  return { ok: false, status: 404, json: async () => ({ error: 'not found' }) };
+};
+
+vm.runInThisContext(code, { filename: process.argv[1] });
+
+(async () => {
+  const api = window.StudentMonitoring;
+  assert.ok(api, 'window.StudentMonitoring must be exported');
+  api.init();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  // Verify wrapped chips, unbroken token, clamping, tooltip bubble, and Show more toggle
+  assert.ok(root.innerHTML.includes('sm-remark-chips'), 'Roster must render .sm-remark-chips');
+  assert.ok(root.innerHTML.includes('sm-remark-chip'), 'Roster must render .sm-remark-chip');
+  assert.ok(root.innerHTML.includes(unbrokenToken), 'Unbroken 80-char token must be rendered cleanly');
+  assert.ok(root.innerHTML.includes('sm-remarks-clamped'), 'Long remarks must be clamped initially');
+  assert.ok(root.innerHTML.includes('data-sm-action="toggle-remark"'), 'Toggle-remark button must be rendered');
+  assert.ok(root.innerHTML.includes('Show more'), 'Long remarks must show "Show more" initially');
+  assert.ok(root.innerHTML.includes('sm-basis-tip-bubble'), 'Tooltip bubble markup must be present');
+
+  // Simulate click on Show more toggle-remark button
+  const fakeToggleBtn = {
+    getAttribute(k) {
+      if (k === 'data-sm-action') return 'toggle-remark';
+      if (k === 'data-sm-student-id') return '2026-00012';
+      return null;
+    },
+    closest(sel) { return sel === '[data-sm-action]' ? fakeToggleBtn : null; }
+  };
+  root.dispatchEvent({ type: 'click', target: fakeToggleBtn, preventDefault() {} });
+  assert.ok(root.innerHTML.includes('Show less'), 'Clicking toggle-remark must switch button to "Show less"');
+  assert.ok(root.innerHTML.includes('sm-remarks-expanded'), 'Clicking toggle-remark must expand remarks');
+
+  // Toggle back to Show more
+  root.dispatchEvent({ type: 'click', target: fakeToggleBtn, preventDefault() {} });
+  assert.ok(root.innerHTML.includes('Show more'), 'Second click must collapse back to "Show more"');
+
+  // Open TOR modal and assert Remarks <td> does NOT use sm-cell-nowrap
+  await api.openTorModal('2026-00012');
+  const backdrop = body.children.find(c => c.id === 'smTorModalBackdrop');
+  assert.ok(backdrop, 'TOR modal backdrop must mount on document.body');
+  const torHtml = backdrop.innerHTML;
+  assert.ok(torHtml.includes('sm-col-remarks-tor'), 'TOR table must use .sm-col-remarks-tor');
+  assert.ok(torHtml.includes('sm-pill-wrap'), 'TOR remarks pill must use .sm-pill-wrap');
+
+  const remarksTdMatch = torHtml.match(/<td([^>]*)>\s*<span[^>]*class="[^"]*sm-pill-wrap[^"]*"[^>]*>[^<]*UNBROKEN_/);
+  assert.ok(remarksTdMatch, 'Could not locate TOR remarks <td> containing long remark');
+  assert.ok(!remarksTdMatch[1].includes('sm-cell-nowrap'), 'TOR remarks <td> must NOT have sm-cell-nowrap');
+
+  api.closeTorModal();
+  console.log('SM_REMARKS_AND_TOOLTIP_OK');
+})().catch(err => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        proc = subprocess.run(
+            ["node", "-e", node_script, sm_js_path],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Node DOM-stub remarks/tooltip test failed.\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}",
+        )
+        self.assertIn("SM_REMARKS_AND_TOOLTIP_OK", proc.stdout)
+
+    # ------------------------------------------------------------------
+    # Test 10: ID cohort segregation, natural sort, filters & exports
+    # ------------------------------------------------------------------
+    def test_10_student_id_cohort_segregation_natural_sort_filters_and_exports(self):
+        raw_ids = [
+            "2026-00012",
+            "2026-00003",
+            "2024-01045",
+            "2022-00321",
+            "2019-00100",
+            "LEGACY-99",
+            "TEMP-1",
+        ]
+
+        # parse_student_id_cohort accuracy & immutability
+        for sid in raw_ids:
+            parsed = student_monitoring_engine.parse_student_id_cohort(sid)
+            if sid.startswith("20") and "-" in sid:
+                yr, suffix = sid.split("-", 1)
+                self.assertEqual(parsed["cohort_year"], int(yr))
+                self.assertEqual(parsed["cohort_key"], f"{yr}-xxxxx")
+                self.assertEqual(parsed["cohort_label"], f"{yr}-xxxxx (Batch {yr})")
+                self.assertEqual(parsed["id_suffix_num"], int(suffix))
+                self.assertFalse(parsed["is_unclassified"])
+            else:
+                self.assertIsNone(parsed["cohort_year"])
+                self.assertEqual(parsed["cohort_key"], "OTHER")
+                self.assertEqual(parsed["cohort_label"], "Other / Unclassified IDs")
+                self.assertIsNone(parsed["id_suffix_num"])
+                self.assertTrue(parsed["is_unclassified"])
+
+        # Synthetic mock courses split across faculty_a and faculty_b for RBAC check
+        # Give 2026-00012 a failing grade so Remarks column carries rich text in exports
+        course_a_students = [
+            _make_student_entry("2026-00012", "Alpha", "Twelve", "BSEE 1A", raw_mid=20.0, raw_fin=20.0),
+            _make_student_entry("2024-01045", "Gamma", "FortyFive", "BSEE 2A", raw_mid=82.0, raw_fin=84.0),
+            _make_student_entry("LEGACY-99", "Legacy", "NinetyNine", "BSEE 4A", raw_mid=78.0, raw_fin=80.0),
+        ]
+        course_b_students = [
+            _make_student_entry("2026-00003", "Alpha", "Three", "BSEE 1B", raw_mid=85.0, raw_fin=85.0),
+            _make_student_entry("2022-00321", "Delta", "ThreeTwoOne", "BSEE 3B", raw_mid=80.0, raw_fin=80.0),
+            _make_student_entry("2019-00100", "Epsilon", "Hundred", "BSEE 4B", raw_mid=75.0, raw_fin=78.0),
+            _make_student_entry("TEMP-1", "Temp", "One", "BSEE 1B", raw_mid=80.0, raw_fin=82.0),
+        ]
+        courses = [
+            _make_course_doc("coh_a", "BES 101", "Engineering Drawing", "2026-2027", "1st Semester", course_a_students, owner="faculty_a", instructor="Engr. Faculty A", section="1A"),
+            _make_course_doc("coh_b", "BES 101", "Engineering Drawing", "2026-2027", "1st Semester", course_b_students, owner="faculty_b", instructor="Engr. Faculty B", section="1B"),
+        ]
+        students = {
+            "2026-00012": _make_profile("2026-00012", "Twelve Alpha", "BSEE 1A"),
+            "2026-00003": _make_profile("2026-00003", "Three Alpha", "BSEE 1B"),
+            "2024-01045": _make_profile("2024-01045", "FortyFive Gamma", "BSEE 2A"),
+            "2022-00321": _make_profile("2022-00321", "ThreeTwoOne Delta", "BSEE 3B"),
+            "2019-00100": _make_profile("2019-00100", "Hundred Epsilon", "BSEE 4B"),
+            "LEGACY-99": _make_profile("LEGACY-99", "NinetyNine Legacy", "BSEE 4A"),
+            "TEMP-1": _make_profile("TEMP-1", "One Temp", "BSEE 1B"),
+        }
+
+        # Default newest order + natural numeric suffix sorting + OTHER last
+        d_newest = student_monitoring_engine.get_student_monitoring_directory(
+            self.dean, courses_override=courses, students_override=students
+        )
+        newest_keys = [g["cohort_key"] for g in d_newest["cohort_groups"]]
+        self.assertEqual(
+            newest_keys,
+            ["2026-xxxxx", "2024-xxxxx", "2022-xxxxx", "2019-xxxxx", "OTHER"],
+        )
+        other_group = d_newest["cohort_groups"][-1]
+        self.assertEqual(other_group["cohort_label"], "Other / Unclassified IDs")
+
+        # Natural numeric suffix sorting inside 2026-xxxxx
+        g_2026 = d_newest["cohort_groups"][0]
+        self.assertEqual([s["student_id"] for s in g_2026["students"]], ["2026-00003", "2026-00012"])
+
+        # Ensure original ID strings are unmutated across all returned students
+        returned_ids = {s["student_id"] for s in d_newest["students"]}
+        self.assertEqual(returned_ids, set(raw_ids))
+
+        # Oldest order puts 2019-xxxxx first and OTHER STILL last
+        d_oldest = student_monitoring_engine.get_student_monitoring_directory(
+            self.dean,
+            filters={"batch_order": "oldest"},
+            courses_override=courses,
+            students_override=students,
+        )
+        oldest_keys = [g["cohort_key"] for g in d_oldest["cohort_groups"]]
+        self.assertEqual(
+            oldest_keys,
+            ["2019-xxxxx", "2022-xxxxx", "2024-xxxxx", "2026-xxxxx", "OTHER"],
+        )
+
+        # batch filter returns only requested cohort
+        d_batch = student_monitoring_engine.get_student_monitoring_directory(
+            self.dean,
+            filters={"batch": "2026-xxxxx"},
+            courses_override=courses,
+            students_override=students,
+        )
+        self.assertEqual([g["cohort_key"] for g in d_batch["cohort_groups"]], ["2026-xxxxx"])
+        self.assertEqual([s["student_id"] for s in d_batch["students"]], ["2026-00003", "2026-00012"])
+
+        # search hides empty cohorts and keeps matching student nested under 2024-xxxxx
+        d_search = student_monitoring_engine.get_student_monitoring_directory(
+            self.dean,
+            filters={"search": "01045"},
+            courses_override=courses,
+            students_override=students,
+        )
+        self.assertEqual([g["cohort_key"] for g in d_search["cohort_groups"]], ["2024-xxxxx"])
+        self.assertEqual([s["student_id"] for s in d_search["cohort_groups"][0]["students"]], ["2024-01045"])
+
+        # RBAC isolation: faculty_a sees only own-course students grouped by cohort
+        d_fac = student_monitoring_engine.get_student_monitoring_directory(
+            self.faculty_a, courses_override=courses, students_override=students
+        )
+        self.assertEqual([g["cohort_key"] for g in d_fac["cohort_groups"]], ["2026-xxxxx", "2024-xxxxx", "OTHER"])
+        self.assertEqual({s["student_id"] for s in d_fac["students"]}, {"2026-00012", "2024-01045", "LEGACY-99"})
+
+        # XLSX export contains cohort labels & Remarks column
+        xlsx_bytes = student_monitoring_exporter.export_program_monitoring_summary_xlsx(d_newest)
+        self.assertTrue(zipfile.is_zipfile(io.BytesIO(xlsx_bytes)))
+        wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), read_only=True)
+        try:
+            self.assertEqual(len(wb.sheetnames), 2)
+            all_text_parts = []
+            for name in wb.sheetnames:
+                ws = wb[name]
+                for row in ws.iter_rows(values_only=True):
+                    for cell in row:
+                        if cell is not None:
+                            all_text_parts.append(str(cell))
+            xlsx_text = "\n".join(all_text_parts)
+        finally:
+            wb.close()
+        self.assertIn("2026-xxxxx", xlsx_text)
+        self.assertIn("Other / Unclassified IDs", xlsx_text)
+        self.assertIn("Remarks", xlsx_text)
+
+        # PDF export helper returns valid %PDF bytes
+        pdf_bytes = student_monitoring_exporter.export_program_monitoring_summary_pdf(d_newest)
+        self.assertIsInstance(pdf_bytes, (bytes, bytearray))
+        self.assertTrue(bytes(pdf_bytes).startswith(b"%PDF"))
+
+        # Flask endpoints: filter pass-through + PDF summary export + RBAC 403
+        with patch.object(auth, "_load_users", return_value=self._users_map), \
+             patch.object(auth.session_tracker, "is_session_revoked", return_value=False), \
+             patch.object(student_monitoring_engine, "_load_all_courses_readonly", return_value=courses), \
+             patch.object(student_monitoring_engine, "_load_all_students_readonly", return_value=students):
+
+            self._set_session_for(self.dean)
+            r_dir = self.client.get("/api/student-monitoring/directory?batch=2026-xxxxx&batch_order=oldest&sort_by=id_asc")
+            self.assertEqual(r_dir.status_code, 200)
+            r_dir_json = r_dir.get_json()
+            self.assertEqual([g["cohort_key"] for g in r_dir_json["cohort_groups"]], ["2026-xxxxx"])
+            self.assertEqual([s["student_id"] for s in r_dir_json["students"]], ["2026-00003", "2026-00012"])
+
+            r_pdf = self.client.get("/api/student-monitoring/export-summary?format=pdf")
+            self.assertEqual(r_pdf.status_code, 200)
+            self.assertEqual(r_pdf.mimetype, "application/pdf")
+            self.assertTrue(r_pdf.data.startswith(b"%PDF"))
+
+            r_bad_fmt = self.client.get("/api/student-monitoring/export-summary?format=csv")
+            self.assertEqual(r_bad_fmt.status_code, 400)
+
+            self._set_session_for(self.faculty_a)
+            self.assertEqual(self.client.get("/api/student-monitoring/export-summary?format=pdf").status_code, 403)
+
+            self._set_session_for(self.student_u)
+            self.assertEqual(self.client.get("/api/student-monitoring/export-summary?format=pdf").status_code, 403)
 
 
 if __name__ == "__main__":
