@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" sizes="192x192" href="{{ url_for('static', filename='icons/icon-192.png') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='usep-design-tokens.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='iga_cdio_dashboards.css') }}" />
-  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css', v='20261225c') }}" />
   <script src="/static/auth_session_cleanup.js"></script>
   <style>
     :root {
@@ -34175,8 +34175,8 @@ bindGridKeyboardNavigation(document);
 <script src="{{ url_for('static', filename='idle_timeout.js') }}" defer></script>
 <script src="{{ url_for('static', filename='notifications_drawer.js') }}" defer></script>
 <script src="{{ url_for('static', filename='pwa-register.js') }}" defer></script>
-<script src="/static/semestral_report_ribbon.js" defer></script>
-<script src="/static/student_monitoring.js" defer></script>
+<script src="/static/semestral_report_ribbon.js?v=20261225c" defer></script>
+<script src="/static/student_monitoring.js?v=20261225c" defer></script>
 {% include "_firebase_web_sdk.html" %}
 </body>
 </html>

@@ -470,7 +470,7 @@ class TestStudentMonitoringAndModal(unittest.TestCase):
 
         with open(sw_path, "r", encoding="utf-8") as f:
             sw = f.read()
-        self.assertIn("usep-obe-static-v5", sw)
+        self.assertIn("usep-obe-static-v6", sw)
         self.assertIn("no-store", sw)
 
         node_script = r"""
@@ -1469,7 +1469,8 @@ vm.runInThisContext(code, { filename: process.argv[1] });
   assert.ok(root.innerHTML.includes('sm-remarks-clamped'), 'Long remarks must be clamped initially');
   assert.ok(root.innerHTML.includes('data-sm-action="toggle-remark"'), 'Toggle-remark button must be rendered');
   assert.ok(root.innerHTML.includes('Show more'), 'Long remarks must show "Show more" initially');
-  assert.ok(root.innerHTML.includes('sm-basis-tip-bubble'), 'Tooltip bubble markup must be present');
+  assert.ok(root.innerHTML.includes('sm-basis-info-btn'), 'Calculation basis info button must be rendered');
+  assert.ok(!root.innerHTML.includes('sm-basis-tip-bubble'), 'Legacy inline tooltip bubble must not be rendered');
 
   // Simulate click on Show more toggle-remark button
   const fakeToggleBtn = {
@@ -1689,6 +1690,390 @@ vm.runInThisContext(code, { filename: process.argv[1] });
 
             self._set_session_for(self.student_u)
             self.assertEqual(self.client.get("/api/student-monitoring/export-summary?format=pdf").status_code, 403)
+
+    # ------------------------------------------------------------------
+    # Test 11: Delinquency portal popover, year format, filter bar & FAB clearance
+    # ------------------------------------------------------------------
+    def test_11_delinquency_popover_year_format_filter_bar_and_fab_clearance(self):
+        css_path = os.path.join(BASE_DIR, "static", "theme_and_shell.css")
+        idx_path = os.path.join(BASE_DIR, "templates", "index.html")
+        sm_js_path = os.path.join(BASE_DIR, "static", "student_monitoring.js")
+
+        with open(css_path, "r", encoding="utf-8") as f:
+            css = f.read()
+        with open(idx_path, "r", encoding="utf-8") as f:
+            idx_html = f.read()
+        with open(sm_js_path, "r", encoding="utf-8") as f:
+            sm_js = f.read()
+
+        # 1. CSS & Template contract checks
+        for selector in (
+            ".sm-basis-info-btn",
+            ".sm-basis-popover",
+            ".sm-filter-field",
+            ".sm-filter-label",
+        ):
+            self.assertIn(selector, css, f"Missing '{selector}' in static/theme_and_shell.css")
+
+        self.assertRegex(
+            css,
+            r"\.sm-root[^{]*\{[^}]*padding-bottom\s*:\s*84px\b",
+            ".sm-root must define padding-bottom: 84px for bottom-left FAB clearance",
+        )
+
+        self.assertIn('data-theme="dark"', css)
+        for sel in (".sm-basis-popover", ".sm-filter-label"):
+            self.assertRegex(
+                css,
+                rf'data-theme="dark"\]\s*{re.escape(sel)}',
+                f"Missing dark mode override for '{sel}' in static/theme_and_shell.css",
+            )
+
+        bubble_match = re.search(r"\.sm-basis-tip-bubble\s*\{([^}]*)\}", css, re.DOTALL)
+        self.assertIsNotNone(bubble_match, "Missing '.sm-basis-tip-bubble { ... }' rule in static/theme_and_shell.css")
+        self.assertRegex(
+            bubble_match.group(1),
+            r"display\s*:\s*none\s*;",
+            ".sm-basis-tip-bubble must remain hidden (display: none) for legacy safety",
+        )
+
+        print_idx = css.rfind("@media print")
+        self.assertGreaterEqual(print_idx, 0, "Missing @media print block in static/theme_and_shell.css")
+        print_section = css[print_idx:]
+        self.assertRegex(
+            print_section,
+            r"\.sm-basis-popover[^{]*\{[^}]*display\s*:\s*none",
+            "@media print must hide .sm-basis-popover",
+        )
+
+        self.assertRegex(
+            idx_html,
+            r"(?:theme_and_shell\.css\?v=20261225c|filename=['\"]theme_and_shell\.css['\"]\s*,\s*v=['\"]20261225c['\"])",
+            "templates/index.html must include v=20261225c cache-busting on theme_and_shell.css",
+        )
+        self.assertRegex(
+            idx_html,
+            r"student_monitoring\.js\?v=20261225c",
+            "templates/index.html must include ?v=20261225c cache-busting on student_monitoring.js",
+        )
+
+        # Legacy tooltip bubble class must not appear anywhere in static/student_monitoring.js
+        self.assertNotIn(
+            "sm-basis-tip-bubble",
+            sm_js,
+            "static/student_monitoring.js must have ZERO sm-basis-tip-bubble occurrences",
+        )
+
+        # 2. Node.js DOM-stub behavioral test on static/student_monitoring.js
+        node_script = r"""
+const fs = require('fs');
+const assert = require('assert');
+const vm = require('vm');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+
+function makeClassList() {
+  const s = new Set();
+  return {
+    add(...xs) { xs.forEach(x => s.add(x)); },
+    remove(...xs) { xs.forEach(x => s.delete(x)); },
+    contains(x) { return s.has(x); },
+    toggle(x, force) {
+      if (force === undefined) { if (s.has(x)) { s.delete(x); return false; } s.add(x); return true; }
+      if (force) s.add(x); else s.delete(x);
+      return force;
+    }
+  };
+}
+
+function makeEl(tag) {
+  const listeners = {};
+  const attrs = {};
+  const el = {
+    tagName: String(tag || 'div').toUpperCase(),
+    id: '',
+    className: '',
+    innerHTML: '',
+    textContent: '',
+    offsetWidth: 300,
+    offsetHeight: 120,
+    style: { overflow: '', position: '', left: '', top: '', zIndex: '' },
+    children: [],
+    parentNode: null,
+    classList: makeClassList(),
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return attrs[k] !== undefined ? attrs[k] : null; },
+    appendChild(child) { child.parentNode = el; el.children.push(child); return child; },
+    removeChild(child) {
+      const idx = el.children.indexOf(child);
+      if (idx >= 0) el.children.splice(idx, 1);
+      child.parentNode = null;
+      return child;
+    },
+    remove() { if (el.parentNode) el.parentNode.removeChild(el); },
+    addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+    removeEventListener(type, fn) {
+      if (!listeners[type]) return;
+      listeners[type] = listeners[type].filter(f => f !== fn);
+    },
+    dispatchEvent(evt) {
+      evt.target = evt.target || el;
+      (listeners[evt.type] || []).slice().forEach(fn => fn(evt));
+    },
+    getBoundingClientRect() {
+      return { top: 200, left: 400, right: 422, bottom: 222, width: 22, height: 22 };
+    },
+    contains(other) {
+      if (other === el) return true;
+      return el.children.some(c => c.contains && c.contains(other));
+    },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    focus() {},
+    closest() { return null; }
+  };
+  return el;
+}
+
+const body = makeEl('body');
+const root = makeEl('div');
+root.id = 'studentMonitoringRoot';
+body.appendChild(root);
+
+const docListeners = {};
+const byId = { studentMonitoringRoot: root };
+
+function findById(node, id) {
+  if (!node) return null;
+  if (node.id === id) return node;
+  for (const c of (node.children || [])) {
+    const hit = findById(c, id);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+const document = {
+  body,
+  head: makeEl('head'),
+  documentElement: makeEl('html'),
+  activeElement: null,
+  createElement: makeEl,
+  getElementById(id) {
+    return byId[id] || findById(body, id);
+  },
+  addEventListener(type, fn) { (docListeners[type] = docListeners[type] || []).push(fn); },
+  removeEventListener(type, fn) {
+    if (!docListeners[type]) return;
+    docListeners[type] = docListeners[type].filter(f => f !== fn);
+  },
+  dispatchEvent(evt) { (docListeners[evt.type] || []).slice().forEach(fn => fn(evt)); },
+  querySelector() { return null; },
+  querySelectorAll() { return []; }
+};
+
+const longBases = {
+  good: 'Passed 18.0 of 18.0 enrolled units (0.0% failed rate) during 1st Semester, A.Y. 2026-2027 with no repeat-failure triggers under the active academic policy.',
+  warning: 'Warning triggered: failed 6.0 of 18.0 enrolled units (33.3% failed rate, threshold 25.0%) in 1st Semester, A.Y. 2026-2027. Advisement conference recommended prior to next enlistment.',
+  probation: 'Probation triggered: failed 9.0 of 15.0 enrolled units (60.0% failed rate, threshold 50.0%) in 1st Semester, A.Y. 2026-2027. Maximum load restriction applies pending Chair review.',
+  dismissal: 'Dismissal / Under Advisement triggered: 3 consecutive failed attempts recorded in Math 111 (Calculus 1) plus 12.0 of 15.0 units failed (80.0% failed rate) under active college retention rules.'
+};
+
+const mockStudents = [
+  {
+    student_id: '2025-00001',
+    full_name: 'Cruz, Juan',
+    program_code: 'BSEE',
+    year_level: '2nd Year',
+    current_year_level: '2nd Year',
+    current_year_level_label: '2nd Year',
+    current_standing: 'Regular',
+    standing_reasons: [],
+    current_delinquency_status: 'Good Standing',
+    delinquency_basis: longBases.good,
+    residency_years: 2.0,
+    residency_alert: false,
+    total_units_earned: 54,
+    curriculum_required_units: 180,
+    cgwa: 1.75
+  },
+  {
+    student_id: '2025-00002',
+    full_name: 'Dela Cruz, Ana',
+    program_code: 'BSEE',
+    year_level: 'Year 2nd Year',
+    current_year_level: 'Year 2nd Year',
+    current_year_level_label: 'Year 2nd Year',
+    current_standing: 'Irregular',
+    standing_reasons: ['Failed EE 211 (Circuits 1)'],
+    current_delinquency_status: 'Warning',
+    delinquency_basis: longBases.warning,
+    residency_years: 2.5,
+    residency_alert: false,
+    total_units_earned: 42,
+    curriculum_required_units: 180,
+    cgwa: 2.65
+  },
+  {
+    student_id: '2025-00003',
+    full_name: 'Santos, Maria',
+    program_code: 'BSEE',
+    year_level: '2',
+    current_year_level: '2',
+    current_standing: 'Irregular',
+    standing_reasons: ['Failed Math 121 (Calculus 2)', 'Failed BES 103'],
+    current_delinquency_status: 'Probation',
+    delinquency_basis: longBases.probation,
+    residency_years: 3.0,
+    residency_alert: false,
+    total_units_earned: 36,
+    curriculum_required_units: 180,
+    cgwa: 3.25
+  },
+  {
+    student_id: '2025-00004',
+    full_name: 'Reyes, Pedro',
+    program_code: 'BSEE',
+    year_level: '1st Year',
+    current_year_level: '1st Year',
+    current_year_level_label: 'Year 1st Year',
+    current_standing: 'Irregular',
+    standing_reasons: ['Failed Math 111 (3rd attempt)'],
+    current_delinquency_status: 'Dismissal / Under Advisement',
+    delinquency_basis: longBases.dismissal,
+    residency_years: 5.5,
+    residency_alert: true,
+    total_units_earned: 24,
+    curriculum_required_units: 180,
+    cgwa: 4.10
+  }
+];
+
+const mockDir = {
+  scope: 'college',
+  scope_label: 'College-Wide',
+  can_export_summary: true,
+  can_edit_policy: true,
+  policy: { max_residency_years: 6, residency_alert_years: 5 },
+  filters_options: {
+    programs: ['BSEE'],
+    year_levels: ['1', '2', '3', '4'],
+    academic_years: ['2026-2027'],
+    semesters: ['1st Semester'],
+    standings: ['Regular', 'Irregular'],
+    delinquency_tiers: ['Good Standing', 'Warning', 'Probation', 'Dismissal / Under Advisement'],
+    batches: [{ key: '2025-xxxxx', label: '2025-xxxxx (Batch 2025)', year: 2025, count: 4 }]
+  },
+  kpis: { total_students: 4, regular: 1, irregular: 3, good_standing: 1, warning: 1, probation: 1, dismissal: 1, residency_alert: 1 },
+  cohort_groups: [{
+    cohort_key: '2025-xxxxx',
+    cohort_label: '2025-xxxxx (Batch 2025)',
+    cohort_year: 2025,
+    is_unclassified: false,
+    student_count: 4,
+    total_students: 4,
+    regular_count: 1,
+    irregular_count: 3,
+    students: mockStudents
+  }],
+  students: mockStudents.slice(),
+  generated_at_pst: 'Dec 25, 2026 10:00 AM PST'
+};
+
+const window = {
+  document,
+  innerWidth: 1280,
+  innerHeight: 720,
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent() {},
+  getComputedStyle() { return { overflow: body.style.overflow }; }
+};
+
+global.window = window;
+global.document = document;
+global.fetch = async (url) => {
+  const s = String(url || '');
+  if (s.includes('/api/student-monitoring/directory')) {
+    return { ok: true, status: 200, json: async () => mockDir };
+  }
+  return { ok: false, status: 404, json: async () => ({ error: 'not found' }) };
+};
+
+vm.runInThisContext(code, { filename: process.argv[1] });
+
+(async () => {
+  const api = window.StudentMonitoring;
+  assert.ok(api, 'window.StudentMonitoring must be exported');
+  assert.strictEqual(typeof api.formatYearLevel, 'function', 'formatYearLevel must be exported');
+  assert.strictEqual(typeof api.showBasisPopover, 'function', 'showBasisPopover must be exported');
+  assert.strictEqual(typeof api.hideBasisPopover, 'function', 'hideBasisPopover must be exported');
+
+  // Verify formatYearLevel normalization cases
+  assert.strictEqual(api.formatYearLevel('2nd Year'), '2nd Year');
+  assert.strictEqual(api.formatYearLevel('Year 2nd Year'), '2nd Year');
+  assert.strictEqual(api.formatYearLevel('Year 1st Year'), '1st Year');
+  assert.strictEqual(api.formatYearLevel('2'), '2nd Year');
+  assert.strictEqual(api.formatYearLevel('1st Year'), '1st Year');
+  assert.strictEqual(api.formatYearLevel(''), '—');
+
+  // Render roster with mock students across all 4 delinquency tiers
+  api.init();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  const html = root.innerHTML;
+  assert.ok(!html.includes('Year 2nd Year'), 'Rendered roster must contain ZERO "Year 2nd Year"');
+  assert.ok(!html.includes('Year 1st Year'), 'Rendered roster must contain ZERO "Year 1st Year"');
+  assert.ok(html.includes('2nd Year'), 'Rendered roster must display normalized "2nd Year"');
+  assert.ok(html.includes('1st Year'), 'Rendered roster must display normalized "1st Year"');
+  assert.ok(html.includes('sm-basis-info-btn'), 'Rendered roster must include .sm-basis-info-btn');
+  assert.ok(html.includes('data-sm-action="toggle-basis-popover"'), 'Info button must declare toggle-basis-popover action');
+  assert.ok(!html.includes('sm-basis-tip-bubble'), 'Rendered roster must contain ZERO sm-basis-tip-bubble');
+
+  const tbodyMatches = html.match(/<tbody[^>]*>[\s\S]*?<\/tbody>/gi) || [];
+  assert.ok(tbodyMatches.length > 0, 'Rendered roster must include <tbody>');
+  const tbodyCombined = tbodyMatches.join('\n');
+  assert.ok(!tbodyCombined.includes('Calculation Basis'), '<tbody> must contain ZERO inline "Calculation Basis" text');
+  const tbodyText = tbodyCombined.replace(/<[^>]*>/g, ' ');
+  assert.ok(!/calculation basis/i.test(tbodyText), '<tbody> visible text must not contain "Calculation Basis"');
+
+  // Simulate pinned popover show & hide
+  const triggerBtn = makeEl('button');
+  triggerBtn.className = 'sm-basis-info-btn';
+  triggerBtn.setAttribute('data-sm-action', 'toggle-basis-popover');
+  triggerBtn.setAttribute('data-sm-basis', longBases.dismissal);
+  triggerBtn.setAttribute('data-sm-delinq', 'Dismissal / Under Advisement');
+  triggerBtn.setAttribute('data-sm-student-name', 'Reyes, Pedro');
+  triggerBtn.setAttribute('aria-expanded', 'false');
+
+  api.showBasisPopover(triggerBtn, { pinned: true });
+  const pop = body.children.find(c => c.id === 'smBasisPopover');
+  assert.ok(pop, '#smBasisPopover must mount on document.body');
+  assert.strictEqual(triggerBtn.getAttribute('aria-expanded'), 'true', 'triggerBtn aria-expanded must be "true" when popover is open');
+  assert.ok(pop.innerHTML.includes(longBases.dismissal), '#smBasisPopover must display full calculation basis text');
+
+  api.hideBasisPopover();
+  assert.ok(!body.children.find(c => c.id === 'smBasisPopover'), '#smBasisPopover must be removed from document.body after hideBasisPopover');
+  assert.strictEqual(triggerBtn.getAttribute('aria-expanded'), 'false', 'triggerBtn aria-expanded must reset to "false" after hideBasisPopover');
+
+  console.log('SM_DELINQ_POPOVER_AND_YEAR_FMT_OK');
+})().catch(err => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        proc = subprocess.run(
+            ["node", "-e", node_script, sm_js_path],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Node DOM-stub popover/year-format test failed.\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}",
+        )
+        self.assertIn("SM_DELINQ_POPOVER_AND_YEAR_FMT_OK", proc.stdout)
 
 
 if __name__ == "__main__":

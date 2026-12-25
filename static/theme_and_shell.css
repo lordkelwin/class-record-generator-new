@@ -1625,6 +1625,11 @@ body.sm-body-scroll-lock {
   flex-direction: column;
   gap: 14px;
   color: #0f172a;
+  padding-bottom: 84px;
+}
+
+#tab-student-monitoring {
+  padding-bottom: 84px;
 }
 
 .sm-header-card {
@@ -1718,31 +1723,70 @@ body.sm-body-scroll-lock {
 
 .sm-filter-bar {
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 12px 14px;
+  align-items: flex-end;
+  gap: 12px 14px;
+  padding: 14px 16px;
   border-radius: 10px;
   background: #f8fafc;
   border: 1px solid #cbd5e1;
 }
 
+.sm-filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1 1 150px;
+  min-width: 140px;
+}
+
+.sm-filter-search {
+  flex: 2 1 240px;
+  min-width: 210px;
+}
+
+.sm-filter-label {
+  font-size: 0.71rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #475569;
+  margin: 0;
+  line-height: 1.2;
+}
+
+.sm-filter-actions {
+  display: flex;
+  align-items: flex-end;
+  flex: 0 0 auto;
+}
+
 .sm-input,
 .sm-select {
-  height: 34px;
-  padding: 5px 10px;
+  width: 100%;
+  height: 36px;
+  padding: 6px 11px;
   font-size: 0.8rem;
   font-weight: 600;
   color: #0f172a;
   background: #ffffff;
   border: 1px solid #cbd5e1;
-  border-radius: 7px;
-  min-width: 130px;
+  border-radius: 8px;
+  box-sizing: border-box;
+  min-width: 0;
 }
 
-.sm-input {
-  flex: 1 1 210px;
-  min-width: 180px;
+.sm-filter-field .sm-input,
+.sm-filter-field .sm-select {
+  flex: 0 0 auto;
+}
+
+.sm-select.sm-select-sm {
+  width: auto;
+  height: 32px;
+  padding: 4px 10px;
+  font-size: 0.76rem;
+  min-width: 150px;
 }
 
 .sm-input:focus,
@@ -1966,11 +2010,119 @@ body.sm-body-scroll-lock {
   border-radius: 3px;
 }
 
+.sm-col-delinq {
+  min-width: 165px;
+  white-space: nowrap;
+}
+
 .sm-delinq-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  max-width: 100%;
+}
+
+.sm-basis-info-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #f1f5f9;
+  color: #334155;
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.sm-basis-info-btn:hover {
+  background: #e2e8f0;
+  border-color: #94a3b8;
+  color: #0f172a;
+}
+
+.sm-basis-info-btn:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+  border-color: #2563eb;
+}
+
+.sm-basis-popover {
+  position: fixed;
+  z-index: 10095;
+  width: min(320px, calc(100vw - 24px));
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  box-shadow: 0 16px 36px rgba(15, 23, 42, 0.24);
+  font-size: 0.76rem;
+  line-height: 1.48;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  box-sizing: border-box;
+}
+
+.sm-basis-popover-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   flex-wrap: wrap;
-  gap: 4px;
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.sm-basis-popover-title {
+  font-size: 0.74rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #1e3a8a;
+}
+
+.sm-basis-popover-student {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #475569;
+  margin-bottom: 4px;
+}
+
+.sm-basis-popover-body {
+  font-size: 0.76rem;
+  line-height: 1.48;
+  color: #0f172a;
+}
+
+.sm-basis-popover-close {
+  background: transparent;
+  border: none;
+  color: #64748b;
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 3px;
+}
+
+.sm-basis-popover-close:hover {
+  color: #0f172a;
+}
+
+.sm-basis-popover-close:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 /* Accessible Hover/Focus Basis Tooltip */
@@ -2438,13 +2590,28 @@ body.sm-body-scroll-lock {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .sm-root {
+    padding-bottom: 92px;
+  }
+
   .sm-filter-bar {
     flex-direction: column;
     align-items: stretch;
   }
 
+  .sm-filter-field,
+  .sm-filter-search {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .sm-filter-actions {
+    width: 100%;
+  }
+
   .sm-input,
-  .sm-select {
+  .sm-select,
+  .sm-select.sm-select-sm {
     width: 100%;
     min-width: 0;
   }
@@ -5232,6 +5399,10 @@ body.sm-body-scroll-lock {
     border-color: #334155 !important;
   }
 
+  html[data-theme="dark"] .sm-filter-label {
+    color: #cbd5e1 !important;
+  }
+
   html[data-theme="dark"] .sm-input,
   html[data-theme="dark"] .sm-select,
   html[data-theme="dark"] .sm-policy-field input,
@@ -5342,6 +5513,54 @@ body.sm-body-scroll-lock {
     background: #334155 !important;
     color: #f8fafc !important;
     border-color: #475569 !important;
+  }
+
+  html[data-theme="dark"] .sm-basis-info-btn {
+    background: #334155 !important;
+    color: #e2e8f0 !important;
+    border-color: #475569 !important;
+  }
+
+  html[data-theme="dark"] .sm-basis-info-btn:hover {
+    background: #475569 !important;
+    color: #f8fafc !important;
+    border-color: #64748b !important;
+  }
+
+  html[data-theme="dark"] .sm-basis-info-btn:focus-visible {
+    outline-color: #38bdf8 !important;
+    border-color: #38bdf8 !important;
+  }
+
+  html[data-theme="dark"] .sm-basis-popover {
+    background: #0f172a !important;
+    color: #f1f5f9 !important;
+    border-color: #475569 !important;
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.58) !important;
+  }
+
+  html[data-theme="dark"] .sm-basis-popover-head {
+    border-bottom-color: #334155 !important;
+  }
+
+  html[data-theme="dark"] .sm-basis-popover-title {
+    color: #7dd3fc !important;
+  }
+
+  html[data-theme="dark"] .sm-basis-popover-student {
+    color: #94a3b8 !important;
+  }
+
+  html[data-theme="dark"] .sm-basis-popover-body {
+    color: #e2e8f0 !important;
+  }
+
+  html[data-theme="dark"] .sm-basis-popover-close {
+    color: #94a3b8 !important;
+  }
+
+  html[data-theme="dark"] .sm-basis-popover-close:hover {
+    color: #f8fafc !important;
   }
 
   html[data-theme="dark"] .sm-basis-tip::after {
@@ -5698,6 +5917,8 @@ body.sm-body-scroll-lock {
   .sm-batch-chips,
   .sm-cohort-toolbar,
   .sm-basis-tip-bubble,
+  .sm-basis-popover,
+  .sm-basis-info-btn,
   #btnThemeToggle,
   [data-theme-toggle],
   #notifBellWrapper,

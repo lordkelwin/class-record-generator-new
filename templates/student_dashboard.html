@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" sizes="192x192" href="{{ url_for('static', filename='icons/icon-192.png') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='usep-design-tokens.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css', v='20261225c') }}" />
   <style>
     body {
       background:
@@ -1562,7 +1562,14 @@
         const program = tor.program_code || tor.program || "—";
         const currVer = tor.curriculum_version || "—";
         const entryTerm = tor.entry_term || "—";
-        const yearLevel = tor.current_year_level ?? tor.year_level ?? "—";
+        const _rawYearLevel = String(tor.current_year_level_label ?? tor.current_year_level ?? tor.year_level ?? "").trim().replace(/\s+/g, " ");
+        let yearLevelLabel = "—";
+        if (_rawYearLevel && _rawYearLevel !== "—") {
+          const _strippedYr = _rawYearLevel.replace(/^year\s+/i, "").trim();
+          const _cleanYr = /\byear\b/i.test(_strippedYr) ? _strippedYr : _rawYearLevel;
+          const _ordYrMap = { "1": "1st Year", "2": "2nd Year", "3": "3rd Year", "4": "4th Year", "5": "5th Year", "6": "6th Year" };
+          yearLevelLabel = _ordYrMap[_cleanYr] || (/^\d+$/.test(_cleanYr) ? `Year ${_cleanYr}` : _cleanYr);
+        }
         const standing = tor.current_standing || tor.standing || "Good Standing";
         const standingReasons = Array.isArray(tor.standing_reasons) ? tor.standing_reasons : [];
         const delinquency = tor.delinquency_status || "Good Standing";
@@ -1602,7 +1609,7 @@
             </div>
             <div class="sm-meta-box">
               <span class="sm-meta-box-label">Entry Term &amp; Year Level</span>
-              <span class="sm-meta-box-value">${escapeHtml(entryTerm)} • Year ${escapeHtml(String(yearLevel))}</span>
+              <span class="sm-meta-box-value">${escapeHtml(entryTerm)} • ${escapeHtml(yearLevelLabel)}</span>
             </div>
             <div class="sm-meta-box">
               <span class="sm-meta-box-label">Current Standing</span>

@@ -15,7 +15,8 @@
        init, refresh, openTorModal, closeTorModal,
        openPolicyModal, closePolicyModal, handoffToPlanOfStudy,
        exportTor, exportSummaryXlsx, exportSummaryPdf,
-       expandAllCohorts, collapseAllCohorts, parseStudentIdCohort
+       expandAllCohorts, collapseAllCohorts, parseStudentIdCohort,
+       formatYearLevel, showBasisPopover, hideBasisPopover
      }
    ========================================================================== */
 (function (globalScope) {
@@ -24,6 +25,7 @@
   const ROOT_ID = "studentMonitoringRoot";
   const TOR_BACKDROP_ID = "smTorModalBackdrop";
   const POLICY_BACKDROP_ID = "smPolicyModalBackdrop";
+  const BASIS_POPOVER_ID = "smBasisPopover";
   const BODY_LOCK_CLASS = "sm-body-scroll-lock";
   const UNOFFICIAL_BANNER_TEXT =
     "UNOFFICIAL TRANSCRIPT — FOR INTERNAL ACADEMIC MONITORING ONLY (NOT FOR OFFICIAL REGISTRAR ISSUANCE)";
@@ -76,6 +78,13 @@
     policyError: "",
     policyCanEdit: false,
     policyForm: null,
+
+    // Basis popover tracking
+    basisPopoverEl: null,
+    basisPopoverTrigger: null,
+    basisPopoverPinned: false,
+    basisPopoverCloseTimer: null,
+    popoverListenersBound: false,
 
     // Scroll lock & global listeners
     prevBodyOverflow: null,
@@ -143,6 +152,30 @@
     const n = Number(s);
     if (/^-?\d+(?:\.\d+)?$/.test(s) && Number.isFinite(n)) {
       return n.toFixed(2);
+    }
+    return s;
+  }
+
+  function formatYearLevel(val) {
+    if (val === null || val === undefined) return "—";
+    let s = String(val).trim().replace(/\s+/g, " ");
+    if (!s) return "—";
+
+    const leadingYear = /^year\s+(.+)$/i.exec(s);
+    if (leadingYear && /year/i.test(leadingYear[1])) {
+      s = leadingYear[1].trim();
+    }
+
+    const ordinals = {
+      "1": "1st Year",
+      "2": "2nd Year",
+      "3": "3rd Year",
+      "4": "4th Year",
+      "5": "5th Year",
+      "6": "6th Year",
+    };
+    if (Object.prototype.hasOwnProperty.call(ordinals, s)) {
+      return ordinals[s];
     }
     return s;
   }
@@ -299,6 +332,275 @@
       globalScope.removeEventListener("hashchange", handleGlobalNavigation);
     }
     state.globalListenersBound = false;
+  }
+
+  /* ==========================================================================
+     Viewport-Safe Calculation Basis Portal Popover (mounted on document.body)
+     ========================================================================== */
+  function findClosest(el, selector) {
+    if (!el || typeof el.closest !== "function") return null;
+    return el.closest(selector);
+  }
+
+  function nodeContains(container, target) {
+    if (!container || !target) return false;
+    if (container === target) return true;
+    if (typeof container.contains === "function") return container.contains(target);
+    return false;
+  }
+
+  function clearBasisPopoverCloseTimer() {
+    if (state.basisPopoverCloseTimer) {
+      clearTimeout(state.basisPopoverCloseTimer);
+      state.basisPopoverCloseTimer = null;
+    }
+  }
+
+  function scheduleBasisPopoverHide(delayMs) {
+    clearBasisPopoverCloseTimer();
+    if (state.basisPopoverPinned) return;
+    state.basisPopoverCloseTimer = setTimeout(() => {
+      state.basisPopoverCloseTimer = null;
+      if (!state.basisPopoverPinned) {
+        hideBasisPopover();
+      }
+    }, typeof delayMs === "number" ? delayMs : 120);
+  }
+
+  function positionBasisPopover(popover, triggerEl) {
+    const doc = getDoc();
+    if (!popover || !doc) return;
+
+    const vw =
+      typeof globalScope.innerWidth === "number" && globalScope.innerWidth > 0
+        ? globalScope.innerWidth
+        : (doc.documentElement && doc.documentElement.clientWidth) || 1280;
+    const vh =
+      typeof globalScope.innerHeight === "number" && globalScope.innerHeight > 0
+        ? globalScope.innerHeight
+        : (doc.documentElement && doc.documentElement.clientHeight) || 720;
+    const margin = 12;
+    const gap = 8;
+
+    const rect =
+      triggerEl && typeof triggerEl.getBoundingClientRect === "function"
+        ? triggerEl.getBoundingClientRect() || {}
+        : {};
+    const trigLeft = Number.isFinite(rect.left) ? rect.left : margin;
+    const trigTop = Number.isFinite(rect.top) ? rect.top : margin;
+    const trigWidth = Number.isFinite(rect.width) ? rect.width : 0;
+    const trigHeight = Number.isFinite(rect.height) ? rect.height : 0;
+    const trigRight = Number.isFinite(rect.right) ? rect.right : trigLeft + trigWidth;
+    const trigBottom = Number.isFinite(rect.bottom) ? rect.bottom : trigTop + trigHeight;
+
+    const popRect =
+      popover && typeof popover.getBoundingClientRect === "function"
+        ? popover.getBoundingClientRect() || {}
+        : {};
+    const popW =
+      Number.isFinite(popRect.width) && popRect.width > 0
+        ? popRect.width
+        : Math.min(320, Math.max(120, vw - margin * 2));
+    const popH =
+      Number.isFinite(popRect.height) && popRect.height > 0 ? popRect.height : 120;
+
+    const centerX = trigLeft + (trigRight - trigLeft) / 2;
+    let left = centerX - popW / 2;
+    const maxLeft = Math.max(margin, vw - popW - margin);
+    if (left < margin) left = margin;
+    if (left > maxLeft) left = maxLeft;
+
+    const spaceBelow = vh - margin - (trigBottom + gap);
+    const spaceAbove = trigTop - gap - margin;
+    let top;
+    let placement = "bottom";
+    if (spaceBelow >= popH || spaceBelow >= spaceAbove) {
+      top = trigBottom + gap;
+      placement = "bottom";
+    } else {
+      top = trigTop - gap - popH;
+      placement = "top";
+    }
+    const maxTop = Math.max(margin, vh - popH - margin);
+    if (top < margin) top = margin;
+    if (top > maxTop) top = maxTop;
+
+    if (popover.style) {
+      popover.style.position = "fixed";
+      popover.style.zIndex = "10095";
+      popover.style.left = `${Math.round(left)}px`;
+      popover.style.top = `${Math.round(top)}px`;
+    }
+    if (typeof popover.setAttribute === "function") {
+      popover.setAttribute("data-placement", placement);
+    }
+  }
+
+  function handlePopoverOutsideClick(e) {
+    if (!state.basisPopoverEl) return;
+    const target = e && e.target;
+    if (nodeContains(state.basisPopoverEl, target)) return;
+    if (nodeContains(state.basisPopoverTrigger, target)) return;
+    hideBasisPopover();
+  }
+
+  function handlePopoverKeydown(e) {
+    if (!e || e.key !== "Escape") return;
+    if (state.basisPopoverEl) {
+      hideBasisPopover();
+    }
+  }
+
+  function handlePopoverResize() {
+    if (!state.basisPopoverEl) return;
+    if (!state.basisPopoverTrigger || state.basisPopoverTrigger.isConnected === false) {
+      hideBasisPopover();
+      return;
+    }
+    positionBasisPopover(state.basisPopoverEl, state.basisPopoverTrigger);
+  }
+
+  function handlePopoverScroll(e) {
+    if (!state.basisPopoverEl) return;
+    if (e && e.target && nodeContains(state.basisPopoverEl, e.target)) return;
+    const trigger = state.basisPopoverTrigger;
+    if (!trigger || trigger.isConnected === false) {
+      hideBasisPopover();
+      return;
+    }
+    const doc = getDoc();
+    const vw =
+      typeof globalScope.innerWidth === "number" && globalScope.innerWidth > 0
+        ? globalScope.innerWidth
+        : (doc && doc.documentElement && doc.documentElement.clientWidth) || 1280;
+    const vh =
+      typeof globalScope.innerHeight === "number" && globalScope.innerHeight > 0
+        ? globalScope.innerHeight
+        : (doc && doc.documentElement && doc.documentElement.clientHeight) || 720;
+    if (typeof trigger.getBoundingClientRect === "function") {
+      const rect = trigger.getBoundingClientRect() || {};
+      const hasCoords =
+        Number.isFinite(rect.top) &&
+        Number.isFinite(rect.bottom) &&
+        Number.isFinite(rect.left) &&
+        Number.isFinite(rect.right) &&
+        (rect.width > 0 || rect.height > 0);
+      if (hasCoords && (rect.bottom < 0 || rect.top > vh || rect.right < 0 || rect.left > vw)) {
+        hideBasisPopover();
+        return;
+      }
+    }
+    positionBasisPopover(state.basisPopoverEl, trigger);
+  }
+
+  function bindPopoverListeners() {
+    if (state.popoverListenersBound) return;
+    const doc = getDoc();
+    if (doc && typeof doc.addEventListener === "function") {
+      doc.addEventListener("click", handlePopoverOutsideClick);
+      doc.addEventListener("keydown", handlePopoverKeydown);
+    }
+    if (typeof globalScope.addEventListener === "function") {
+      globalScope.addEventListener("resize", handlePopoverResize);
+      globalScope.addEventListener("scroll", handlePopoverScroll, true);
+    }
+    state.popoverListenersBound = true;
+  }
+
+  function hideBasisPopover() {
+    clearBasisPopoverCloseTimer();
+    const doc = getDoc();
+    if (state.basisPopoverEl && state.basisPopoverEl.parentNode) {
+      state.basisPopoverEl.parentNode.removeChild(state.basisPopoverEl);
+    }
+    if (doc) {
+      const stray = doc.getElementById(BASIS_POPOVER_ID);
+      if (stray && stray.parentNode) {
+        stray.parentNode.removeChild(stray);
+      }
+    }
+    if (
+      state.basisPopoverTrigger &&
+      typeof state.basisPopoverTrigger.setAttribute === "function"
+    ) {
+      state.basisPopoverTrigger.setAttribute("aria-expanded", "false");
+    }
+    state.basisPopoverEl = null;
+    state.basisPopoverTrigger = null;
+    state.basisPopoverPinned = false;
+  }
+
+  function showBasisPopover(triggerEl, opts) {
+    const doc = getDoc();
+    if (!triggerEl || !doc || !doc.body) return null;
+
+    const pinned = Boolean(opts && opts.pinned);
+    const getAttr = (name) =>
+      typeof triggerEl.getAttribute === "function" ? String(triggerEl.getAttribute(name) || "") : "";
+    const basis = getAttr("data-sm-basis") || "No delinquency rules triggered under current policy.";
+    const delinq = getAttr("data-sm-delinq");
+    const studentName = getAttr("data-sm-student-name");
+
+    hideBasisPopover();
+
+    const popover = doc.createElement("div");
+    popover.id = BASIS_POPOVER_ID;
+    popover.className = "sm-basis-popover";
+    if (typeof popover.setAttribute === "function") {
+      popover.setAttribute("role", "tooltip");
+    }
+
+    const pillHtml = delinq
+      ? `<span class="${delinquencyPillClass(delinq)}">${esc(delinq)}</span>`
+      : "";
+    const closeHtml = pinned
+      ? `<button type="button" class="sm-basis-popover-close" data-sm-basis-close="1" aria-label="Close calculation basis">&times;</button>`
+      : "";
+    const studentHtml = studentName
+      ? `<div class="sm-basis-popover-student">${esc(studentName)}</div>`
+      : "";
+
+    popover.innerHTML = `<div class="sm-basis-popover-head">
+        <span class="sm-basis-popover-title">Calculation Basis</span>
+        ${pillHtml}
+        ${closeHtml}
+      </div>
+      ${studentHtml}
+      <div class="sm-basis-popover-body">${esc(basis)}</div>`;
+
+    if (typeof popover.addEventListener === "function") {
+      popover.addEventListener("click", (e) => {
+        const closeBtn = findClosest(e && e.target, "[data-sm-basis-close]");
+        if (
+          closeBtn ||
+          (e && e.target && typeof e.target.getAttribute === "function" && e.target.getAttribute("data-sm-basis-close"))
+        ) {
+          if (typeof e.stopPropagation === "function") e.stopPropagation();
+          hideBasisPopover();
+        }
+      });
+      popover.addEventListener("mouseenter", () => {
+        clearBasisPopoverCloseTimer();
+      });
+      popover.addEventListener("mouseleave", () => {
+        if (!state.basisPopoverPinned) {
+          scheduleBasisPopoverHide(120);
+        }
+      });
+    }
+
+    doc.body.appendChild(popover);
+    if (typeof triggerEl.setAttribute === "function") {
+      triggerEl.setAttribute("aria-expanded", "true");
+    }
+
+    state.basisPopoverEl = popover;
+    state.basisPopoverTrigger = triggerEl;
+    state.basisPopoverPinned = pinned;
+
+    positionBasisPopover(popover, triggerEl);
+    bindPopoverListeners();
+    return popover;
   }
 
   /* ==========================================================================
@@ -785,7 +1087,15 @@
     const opts = state.filtersOptions || {};
     const f = state.filters;
     const programs = opts.programs || [];
-    const yearLevels = opts.year_levels || ["1", "2", "3", "4", "5", "6"];
+    const yearLevels = (opts.year_levels || ["1", "2", "3", "4", "5", "6"]).map((yl) => {
+      if (yl && typeof yl === "object") {
+        const val = String(yl.value != null ? yl.value : yl.code || "");
+        const rawLbl = yl.label != null ? yl.label : val;
+        return { value: val, label: formatYearLevel(rawLbl) };
+      }
+      const val = String(yl == null ? "" : yl);
+      return { value: val, label: formatYearLevel(val) };
+    });
     const academicYears = opts.academic_years || [];
     const semesters = opts.semesters || ["1st Semester", "2nd Semester", "Midyear Term"];
     const standings = opts.standings || ["Regular", "Irregular"];
@@ -947,7 +1257,9 @@
     const sid = String(st.student_id || "");
     const fullName = String(st.full_name || st.student_name || sid || "—");
     const prog = String(st.program_code || st.program || "—");
-    const yearLbl = st.current_year_level_label || (st.current_year_level ? `Year ${st.current_year_level}` : (st.year_level ? `Year ${st.year_level}` : "—"));
+    const yearLbl = formatYearLevel(
+      st.current_year_level_label || st.current_year_level || st.year_level
+    );
     const standing = String(st.current_standing || st.standing || "Regular");
     const delinq = String(st.current_delinquency_status || st.delinquency_status || st.delinquency || "Good Standing");
     const basis = String(st.delinquency_basis || "No delinquency rules triggered under current policy.");
@@ -959,7 +1271,6 @@
     const unitsText = required ? `${fmtUnits(earned)} / ${fmtUnits(required)}` : fmtUnits(earned);
     const cgwaText = st.cgwa != null ? fmtNum(st.cgwa, 2) : "—";
     const showPos = isIrregularOrDelinquent(st);
-    const tipId = `smBasisTip_${gIdx}_${idx}`;
 
     const remarkItems = collectStudentRemarks(st, standing, delinq, basis, resAlert, residencyLabel);
     let remarksHtml = "";
@@ -999,15 +1310,10 @@
       <td>
         <span class="${standingPillClass(standing)}">${esc(standing)}</span>
       </td>
-      <td>
+      <td class="sm-col-delinq">
         <div class="sm-delinq-cell">
           <span class="${delinquencyPillClass(delinq)}">${esc(delinq)}</span>
-          <span class="sm-basis-tip" tabindex="0" role="button" data-tip="${esc(basis)}" aria-describedby="${esc(tipId)}" aria-label="View calculation basis">
-            <span class="sm-basis-icon" aria-hidden="true">?</span>
-            <span class="sm-basis-tip-bubble" id="${esc(tipId)}" role="tooltip">
-              <strong>Calculation Basis</strong><br />${esc(basis)}
-            </span>
-          </span>
+          <button type="button" class="sm-basis-info-btn" data-sm-action="toggle-basis-popover" data-sm-basis="${esc(basis)}" data-sm-delinq="${esc(delinq)}" data-sm-student-name="${esc(fullName)}" aria-label="View calculation basis for ${esc(fullName)}" aria-expanded="false" aria-haspopup="dialog" title="View calculation basis">&#9432;</button>
         </div>
       </td>
       <td class="sm-cell-nowrap">
@@ -1075,7 +1381,7 @@
                     <th>Full Name</th>
                     <th>Program / Year</th>
                     <th>Standing</th>
-                    <th>Delinquency Status</th>
+                    <th class="sm-col-delinq">Delinquency Status</th>
                     <th>Residency</th>
                     <th>Units Earned / Req</th>
                     <th>CGWA</th>
@@ -1097,6 +1403,8 @@
     if (!doc) return;
     const root = doc.getElementById(ROOT_ID);
     if (!root) return;
+
+    hideBasisPopover();
 
     const activeEl = doc.activeElement;
     const restoreSearchFocus = Boolean(activeEl && activeEl.id === "smSearchInput");
@@ -1146,7 +1454,19 @@
     const target = e.target && e.target.closest ? e.target.closest("[data-sm-action]") : null;
     if (!target) return;
     const action = target.getAttribute("data-sm-action");
-    if (action === "refresh") {
+    if (action === "toggle-basis-popover") {
+      if (typeof e.stopPropagation === "function") e.stopPropagation();
+      if (
+        state.basisPopoverEl &&
+        state.basisPopoverTrigger === target &&
+        state.basisPopoverPinned
+      ) {
+        hideBasisPopover();
+      } else {
+        showBasisPopover(target, { pinned: true });
+      }
+      return;
+    } else if (action === "refresh") {
       refresh();
     } else if (action === "open-policy") {
       openPolicyModal();
@@ -1223,6 +1543,43 @@
     }, 250);
   }
 
+  function handleRootMouseOver(e) {
+    if (state.basisPopoverPinned) return;
+    const btn = findClosest(e && e.target, ".sm-basis-info-btn");
+    if (!btn) return;
+    if (e && e.relatedTarget && nodeContains(btn, e.relatedTarget)) return;
+    clearBasisPopoverCloseTimer();
+    if (state.basisPopoverTrigger !== btn || !state.basisPopoverEl) {
+      showBasisPopover(btn, { pinned: false });
+    }
+  }
+
+  function handleRootMouseOut(e) {
+    if (state.basisPopoverPinned) return;
+    const btn = findClosest(e && e.target, ".sm-basis-info-btn");
+    if (!btn) return;
+    const rel = e && e.relatedTarget;
+    if (nodeContains(btn, rel) || nodeContains(state.basisPopoverEl, rel)) return;
+    scheduleBasisPopoverHide(120);
+  }
+
+  function handleRootFocusIn(e) {
+    if (state.basisPopoverPinned) return;
+    const btn = findClosest(e && e.target, ".sm-basis-info-btn");
+    if (!btn) return;
+    clearBasisPopoverCloseTimer();
+    showBasisPopover(btn, { pinned: false });
+  }
+
+  function handleRootFocusOut(e) {
+    if (state.basisPopoverPinned) return;
+    const btn = findClosest(e && e.target, ".sm-basis-info-btn");
+    if (!btn) return;
+    const rel = e && e.relatedTarget;
+    if (nodeContains(btn, rel) || nodeContains(state.basisPopoverEl, rel)) return;
+    scheduleBasisPopoverHide(80);
+  }
+
   function bindRootEvents() {
     if (state.rootDelegated) return;
     const doc = getDoc();
@@ -1232,6 +1589,11 @@
     root.addEventListener("click", handleRootClick);
     root.addEventListener("change", handleRootChange);
     root.addEventListener("input", handleRootInput);
+    root.addEventListener("mouseover", handleRootMouseOver);
+    root.addEventListener("mouseout", handleRootMouseOut);
+    root.addEventListener("focusin", handleRootFocusIn);
+    root.addEventListener("focusout", handleRootFocusOut);
+    bindPopoverListeners();
     state.rootDelegated = true;
   }
 
@@ -1543,7 +1905,7 @@
           </div>
           <div class="sm-meta-box">
             <span class="sm-meta-lbl">Current Year Level</span>
-            <span class="sm-meta-val">${esc(tor.current_year_level_label || (tor.current_year_level ? `Year ${tor.current_year_level}` : "—"))}</span>
+            <span class="sm-meta-val">${esc(formatYearLevel(tor.current_year_level_label || tor.current_year_level || tor.year_level))}</span>
           </div>
           <div class="sm-meta-box sm-meta-box-wide">
             <span class="sm-meta-lbl">Current Standing</span>
@@ -1617,6 +1979,7 @@
   async function openTorModal(studentId) {
     const sid = String(studentId || "").trim();
     if (!sid) return;
+    hideBasisPopover();
     state.torLoading = true;
     state.torError = "";
     state.torData = null;
@@ -1834,6 +2197,7 @@
   }
 
   async function openPolicyModal() {
+    hideBasisPopover();
     state.policyLoading = true;
     state.policySaving = false;
     state.policyError = "";
@@ -1960,6 +2324,9 @@
     expandAllCohorts,
     collapseAllCohorts,
     parseStudentIdCohort,
+    formatYearLevel,
+    showBasisPopover,
+    hideBasisPopover,
   };
 
   if (typeof window !== "undefined") {
