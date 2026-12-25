@@ -142,9 +142,10 @@ def pwa_offline_page():
 @app.after_request
 def add_cache_control_headers(response):
     if not request.path.startswith(("/static/", "/fonts/")) and request.path not in ("/manifest.json", "/sw.js", "/offline.html"):
-        response.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
-        response.headers["Pragma"] = "no-cache"
-        response.headers["Expires"] = "0"
+        if "no-store" not in str(response.headers.get("Cache-Control") or "").lower():
+            response.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
+        response.headers.setdefault("Pragma", "no-cache")
+        response.headers.setdefault("Expires", "0")
         existing_vary = response.headers.get("Vary", "")
         vary_tokens = [v.strip() for v in existing_vary.split(",") if v.strip()]
         if "Cookie" not in vary_tokens:
@@ -157,6 +158,13 @@ def add_cache_control_headers(response):
         response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Requested-With, X-CSRF-Token, _csrf, X-Idle-Ignore"
         response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
     return response
+
+
+def _apply_no_store_headers(resp):
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+    resp.headers["Pragma"] = "no-cache"
+    resp.headers["Expires"] = "0"
+    return resp
 
 from functools import wraps
 
@@ -177,6 +185,7 @@ def _block_student_grade_outcomes_dashboard():
         return None
     is_restricted_student_monitoring = (
         path == "/api/student-monitoring/directory"
+        or path == "/api/student-monitoring/curriculum-courses"
         or path.startswith("/api/student-monitoring/students/")
         or path == "/api/student-monitoring/policy"
         or path == "/api/student-monitoring/export-summary"
@@ -6829,26 +6838,26 @@ def api_download_oversight_report():
 def api_semestral_program_report_options():
     user = current_user()
     if not user:
-        return jsonify({"error": "Authentication required."}), 401
+        return _apply_no_store_headers(make_response(jsonify({"error": "Authentication required."}), 401))
     if str(user.get("role") or "").strip().lower() == "student":
-        return jsonify({"error": "Forbidden: Students cannot access Semestral Program Reports."}), 403
+        return _apply_no_store_headers(make_response(jsonify({"error": "Forbidden: Students cannot access Semestral Program Reports."}), 403))
     try:
-        opts = semestral_program_report.get_semestral_report_options(user)
-        return jsonify(opts), 200
+        opts = semestral_program_report.get_semestral_report_options(user, force_refresh=True)
+        return _apply_no_store_headers(make_response(jsonify(opts), 200))
     except PermissionError as pe:
-        return jsonify({"error": str(pe)}), 403
+        return _apply_no_store_headers(make_response(jsonify({"error": str(pe)}), 403))
     except Exception as exc:
         app.logger.exception("Failed to load semestral program report options: %s", exc)
-        return jsonify({"error": f"Failed to load report options: {exc}"}), 500
+        return _apply_no_store_headers(make_response(jsonify({"error": f"Failed to load report options: {exc}"}), 500))
 
 
 @app.route("/api/reports/semestral-program", methods=["GET"])
 def api_get_semestral_program_report():
     user = current_user()
     if not user:
-        return jsonify({"error": "Authentication required."}), 401
+        return _apply_no_store_headers(make_response(jsonify({"error": "Authentication required."}), 401))
     if str(user.get("role") or "").strip().lower() == "student":
-        return jsonify({"error": "Forbidden: Students cannot access Semestral Program Reports."}), 403
+        return _apply_no_store_headers(make_response(jsonify({"error": "Forbidden: Students cannot access Semestral Program Reports."}), 403))
     program_code = (request.args.get("program") or request.args.get("program_code") or "").strip()
     academic_year = (request.args.get("academic_year") or request.args.get("ay") or "").strip()
     semester = (request.args.get("semester") or "").strip()
@@ -6858,25 +6867,26 @@ def api_get_semestral_program_report():
             academic_year=academic_year,
             semester=semester,
             user=user,
+            force_refresh=True,
         )
-        return jsonify(report), 200
+        return _apply_no_store_headers(make_response(jsonify(report), 200))
     except PermissionError as pe:
-        return jsonify({"error": str(pe)}), 403
+        return _apply_no_store_headers(make_response(jsonify({"error": str(pe)}), 403))
     except Exception as exc:
         app.logger.exception("Failed to build semestral program report: %s", exc)
-        return jsonify({"error": f"Failed to build semestral program report: {exc}"}), 500
+        return _apply_no_store_headers(make_response(jsonify({"error": f"Failed to build semestral program report: {exc}"}), 500))
 
 
 @app.route("/api/reports/semestral-program/export", methods=["GET"])
 def api_export_semestral_program_report():
     user = current_user()
     if not user:
-        return jsonify({"error": "Authentication required."}), 401
+        return _apply_no_store_headers(make_response(jsonify({"error": "Authentication required."}), 401))
     if str(user.get("role") or "").strip().lower() == "student":
-        return jsonify({"error": "Forbidden: Students cannot export Semestral Program Reports."}), 403
+        return _apply_no_store_headers(make_response(jsonify({"error": "Forbidden: Students cannot export Semestral Program Reports."}), 403))
     fmt = (request.args.get("format") or "pdf").strip().lower()
     if fmt not in ("pdf", "docx", "xlsx"):
-        return jsonify({"error": f"Unsupported export format '{fmt}'. Expected pdf, docx, or xlsx."}), 400
+        return _apply_no_store_headers(make_response(jsonify({"error": f"Unsupported export format '{fmt}'. Expected pdf, docx, or xlsx."}), 400))
     program_code = (request.args.get("program") or request.args.get("program_code") or "").strip()
     academic_year = (request.args.get("academic_year") or request.args.get("ay") or "").strip()
     semester = (request.args.get("semester") or "").strip()
@@ -6886,6 +6896,7 @@ def api_export_semestral_program_report():
             academic_year=academic_year,
             semester=semester,
             user=user,
+            force_refresh=True,
         )
         safe_prog = re.sub(r"[^A-Za-z0-9_-]+", "_", str(report.get("program_code") or "ALL"))
         safe_ay = re.sub(r"[^A-Za-z0-9_-]+", "_", str(report.get("academic_year") or "AY"))
@@ -6903,17 +6914,17 @@ def api_export_semestral_program_report():
             mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             ext = "xlsx"
         filename = f"USeP_Semestral_Report_{safe_prog}_{safe_sem}_AY{safe_ay}.{ext}"
-        return send_file(
+        return _apply_no_store_headers(send_file(
             io.BytesIO(blob),
             as_attachment=True,
             download_name=filename,
             mimetype=mime,
-        )
+        ))
     except PermissionError as pe:
-        return jsonify({"error": str(pe)}), 403
+        return _apply_no_store_headers(make_response(jsonify({"error": str(pe)}), 403))
     except Exception as exc:
         app.logger.exception("Failed to export semestral program report (%s): %s", fmt, exc)
-        return jsonify({"error": f"Failed to export semestral program report: {exc}"}), 500
+        return _apply_no_store_headers(make_response(jsonify({"error": f"Failed to export semestral program report: {exc}"}), 500))
 
 
 # =========================================================================
@@ -7114,6 +7125,103 @@ def api_student_monitoring_update_policy():
     except Exception as exc:
         app.logger.exception("Failed to update delinquency policy: %s", exc)
         return jsonify({"error": f"Failed to update delinquency policy: {exc}"}), 500
+
+
+@app.route("/api/student-monitoring/curriculum-courses", methods=["GET"])
+def api_student_monitoring_curriculum_courses():
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(make_response(jsonify({"error": "Authentication required."}), 401))
+    if str(user.get("role") or "").strip().lower() == "student":
+        return _apply_no_store_headers(make_response(jsonify({"error": "Forbidden: Students cannot access the curriculum course catalog."}), 403))
+    program = (request.args.get("program") or "").strip()
+    try:
+        catalog = student_monitoring_engine.get_curriculum_course_catalog(program_code=program)
+        return _apply_no_store_headers(make_response(jsonify(catalog), 200))
+    except PermissionError as pe:
+        return _apply_no_store_headers(make_response(jsonify({"error": str(pe)}), 403))
+    except KeyError as ke:
+        return _apply_no_store_headers(make_response(jsonify({"error": str(ke)}), 404))
+    except ValueError as ve:
+        return _apply_no_store_headers(make_response(jsonify({"error": str(ve)}), 400))
+    except Exception as exc:
+        app.logger.exception("Failed to load curriculum course catalog: %s", exc)
+        return _apply_no_store_headers(make_response(jsonify({"error": f"Failed to load curriculum course catalog: {exc}"}), 500))
+
+
+@app.route("/api/student-monitoring/students/<student_id>/manual-grades", methods=["POST"])
+def api_student_monitoring_add_manual_grade(student_id: str):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(make_response(jsonify({"error": "Authentication required."}), 401))
+    if str(user.get("role") or "").strip().lower() == "student":
+        return _apply_no_store_headers(make_response(jsonify({"error": "Forbidden: Students cannot add manual grades."}), 403))
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _apply_no_store_headers(make_response(jsonify({"error": "Invalid JSON object payload."}), 400))
+    try:
+        result = student_monitoring_engine.add_student_manual_grade(user, student_id, payload)
+        return _apply_no_store_headers(make_response(jsonify(result), 201))
+    except student_monitoring_engine.DuplicateGradeError as de:
+        return _apply_no_store_headers(make_response(jsonify({"error": str(de)}), 409))
+    except PermissionError as pe:
+        return _apply_no_store_headers(make_response(jsonify({"error": str(pe)}), 403))
+    except KeyError as ke:
+        return _apply_no_store_headers(make_response(jsonify({"error": str(ke)}), 404))
+    except ValueError as ve:
+        return _apply_no_store_headers(make_response(jsonify({"error": str(ve)}), 400))
+    except Exception as exc:
+        app.logger.exception("Failed to add manual grade for %s: %s", student_id, exc)
+        return _apply_no_store_headers(make_response(jsonify({"error": f"Failed to add manual grade: {exc}"}), 500))
+
+
+@app.route("/api/student-monitoring/students/<student_id>/manual-grades/<entry_id>", methods=["PUT"])
+def api_student_monitoring_update_manual_grade(student_id: str, entry_id: str):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(make_response(jsonify({"error": "Authentication required."}), 401))
+    if str(user.get("role") or "").strip().lower() == "student":
+        return _apply_no_store_headers(make_response(jsonify({"error": "Forbidden: Students cannot modify manual grades."}), 403))
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _apply_no_store_headers(make_response(jsonify({"error": "Invalid JSON object payload."}), 400))
+    try:
+        result = student_monitoring_engine.update_student_manual_grade(user, student_id, entry_id, payload)
+        return _apply_no_store_headers(make_response(jsonify(result), 200))
+    except student_monitoring_engine.DuplicateGradeError as de:
+        return _apply_no_store_headers(make_response(jsonify({"error": str(de)}), 409))
+    except PermissionError as pe:
+        return _apply_no_store_headers(make_response(jsonify({"error": str(pe)}), 403))
+    except KeyError as ke:
+        return _apply_no_store_headers(make_response(jsonify({"error": str(ke)}), 404))
+    except ValueError as ve:
+        return _apply_no_store_headers(make_response(jsonify({"error": str(ve)}), 400))
+    except Exception as exc:
+        app.logger.exception("Failed to update manual grade %s for %s: %s", entry_id, student_id, exc)
+        return _apply_no_store_headers(make_response(jsonify({"error": f"Failed to update manual grade: {exc}"}), 500))
+
+
+@app.route("/api/student-monitoring/students/<student_id>/manual-grades/<entry_id>", methods=["DELETE"])
+def api_student_monitoring_delete_manual_grade(student_id: str, entry_id: str):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(make_response(jsonify({"error": "Authentication required."}), 401))
+    if str(user.get("role") or "").strip().lower() == "student":
+        return _apply_no_store_headers(make_response(jsonify({"error": "Forbidden: Students cannot delete manual grades."}), 403))
+    try:
+        result = student_monitoring_engine.delete_student_manual_grade(user, student_id, entry_id)
+        return _apply_no_store_headers(make_response(jsonify(result), 200))
+    except student_monitoring_engine.DuplicateGradeError as de:
+        return _apply_no_store_headers(make_response(jsonify({"error": str(de)}), 409))
+    except PermissionError as pe:
+        return _apply_no_store_headers(make_response(jsonify({"error": str(pe)}), 403))
+    except KeyError as ke:
+        return _apply_no_store_headers(make_response(jsonify({"error": str(ke)}), 404))
+    except ValueError as ve:
+        return _apply_no_store_headers(make_response(jsonify({"error": str(ve)}), 400))
+    except Exception as exc:
+        app.logger.exception("Failed to delete manual grade %s for %s: %s", entry_id, student_id, exc)
+        return _apply_no_store_headers(make_response(jsonify({"error": f"Failed to delete manual grade: {exc}"}), 500))
 
 
 @app.route("/api/student-monitoring/me", methods=["GET"])

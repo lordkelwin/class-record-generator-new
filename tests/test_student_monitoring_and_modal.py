@@ -470,7 +470,7 @@ class TestStudentMonitoringAndModal(unittest.TestCase):
 
         with open(sw_path, "r", encoding="utf-8") as f:
             sw = f.read()
-        self.assertIn("usep-obe-static-v6", sw)
+        self.assertIn("usep-obe-static-v7", sw)
         self.assertIn("no-store", sw)
 
         node_script = r"""
@@ -1748,13 +1748,13 @@ vm.runInThisContext(code, { filename: process.argv[1] });
 
         self.assertRegex(
             idx_html,
-            r"(?:theme_and_shell\.css\?v=20261225c|filename=['\"]theme_and_shell\.css['\"]\s*,\s*v=['\"]20261225c['\"])",
-            "templates/index.html must include v=20261225c cache-busting on theme_and_shell.css",
+            r"(?:theme_and_shell\.css\?v=20261225d|filename=['\"]theme_and_shell\.css['\"]\s*,\s*v=['\"]20261225d['\"])",
+            "templates/index.html must include v=20261225d cache-busting on theme_and_shell.css",
         )
         self.assertRegex(
             idx_html,
-            r"student_monitoring\.js\?v=20261225c",
-            "templates/index.html must include ?v=20261225c cache-busting on student_monitoring.js",
+            r"student_monitoring\.js\?v=20261225d",
+            "templates/index.html must include ?v=20261225d cache-busting on student_monitoring.js",
         )
 
         # Legacy tooltip bubble class must not appear anywhere in static/student_monitoring.js
@@ -2074,6 +2074,211 @@ vm.runInThisContext(code, { filename: process.argv[1] });
             f"Node DOM-stub popover/year-format test failed.\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}",
         )
         self.assertIn("SM_DELINQ_POPOVER_AND_YEAR_FMT_OK", proc.stdout)
+
+    # ------------------------------------------------------------------
+    # Test 12: Manual / External Transcript Grades CRUD, RBAC, Duplicate
+    #          Guard, Recalculation, Source Legends & Frontend UI Checks
+    # ------------------------------------------------------------------
+    def test_12_manual_external_grades_crud_rbac_recalc_and_srr_ui(self):
+        sid_a = "2024-00901"
+        sid_b = "2024-00902"
+        courses = [
+            _make_course_doc(
+                "mg_ee_1", "EE 211", "Electrical Circuits 1", "2024-2025", "1st Semester",
+                [_make_student_entry(sid_a, "Santos", "Ana", "BSEE 2A", raw_mid=20.0, raw_fin=20.0)],  # Failed 5.00
+                program_code="BSEE", owner="faculty_a", instructor="Engr. Faculty A", section="2A", units=3.0,
+            ),
+            _make_course_doc(
+                "mg_ee_2", "EE 212", "Electrical Circuits 2", "2024-2025", "1st Semester",
+                [_make_student_entry(sid_b, "Lim", "Ben", "BSEE 2B", raw_mid=85.0, raw_fin=85.0)],
+                program_code="BSEE", owner="faculty_b", instructor="Engr. Faculty B", section="2B", units=3.0,
+            ),
+        ]
+        students = {
+            sid_a: _make_profile(sid_a, "Ana Santos", "BSEE 2A"),
+            sid_b: _make_profile(sid_b, "Ben Lim", "BSEE 2B"),
+        }
+
+        with patch.object(auth, "_load_users", return_value=self._users_map), \
+             patch.object(auth.session_tracker, "is_session_revoked", return_value=False), \
+             patch.object(student_monitoring_engine, "_load_all_courses_readonly", return_value=courses), \
+             patch.object(student_monitoring_engine, "_load_all_students_readonly", return_value=students), \
+             patch.object(db_persistence, "get_student_survey_response_db", return_value=None):
+
+            # Baseline: Ana is Irregular due to Failed EE 211 (5.00)
+            tor_base = student_monitoring_engine.get_student_tor_record(
+                self.faculty_a, sid_a, courses_override=courses, students_override=students
+            )
+            self.assertEqual(tor_base["standing"], "Irregular")
+            self.assertTrue(tor_base["can_manage_manual_grades"])
+            self.assertEqual(tor_base["terms"][0]["enrollments"][0]["source"], "class_record")
+            self.assertEqual(tor_base["terms"][0]["enrollments"][0]["source_label"], "Class Record")
+
+            # Student blocked from curriculum-courses and manual-grades writes -> 403
+            stu_u = {**self.student_u, "student_id": sid_a, "username": sid_a}
+            self._users_map[sid_a] = stu_u
+            csrf_stu = self._set_session_for(stu_u)
+            self.assertEqual(self.client.get("/api/student-monitoring/curriculum-courses").status_code, 403)
+            self.assertEqual(
+                self.client.post(
+                    f"/api/student-monitoring/students/{sid_a}/manual-grades",
+                    json={"course_code": "GE 111", "course_title": "Test", "units": 3, "academic_year": "2024-2025", "semester": "2nd Semester", "transmuted_grade": "1.75"},
+                    headers={"X-CSRF-Token": csrf_stu},
+                ).status_code,
+                403,
+            )
+
+            # Faculty A allowed on curriculum catalog & own student; blocked on Faculty B student -> 403
+            csrf_fac = self._set_session_for(self.faculty_a)
+            r_cat = self.client.get("/api/student-monitoring/curriculum-courses?program=BSEE")
+            self.assertEqual(r_cat.status_code, 200)
+            self.assertIn("no-store", r_cat.headers.get("Cache-Control", ""))
+            self.assertGreater(len(r_cat.get_json().get("courses") or []), 0)
+
+            r_oob = self.client.post(
+                f"/api/student-monitoring/students/{sid_b}/manual-grades",
+                json={"course_code": "GE 111", "course_title": "Self", "units": 3, "academic_year": "2024-2025", "semester": "2nd Semester", "transmuted_grade": "1.50"},
+                headers={"X-CSRF-Token": csrf_fac},
+            )
+            self.assertEqual(r_oob.status_code, 403)
+
+            # Duplicate guard vs live Class Record -> 409
+            r_dup_cr = self.client.post(
+                f"/api/student-monitoring/students/{sid_a}/manual-grades",
+                json={
+                    "course_code": "EE 211",
+                    "course_title": "Electrical Circuits 1",
+                    "units": 3.0,
+                    "academic_year": "2024-2025",
+                    "semester": "1st Semester",
+                    "transmuted_grade": "1.50",
+                },
+                headers={"X-CSRF-Token": csrf_fac},
+            )
+            self.assertEqual(r_dup_cr.status_code, 409)
+
+            # Retake in DIFFERENT term allowed -> 201, recalculates Irregular -> Regular & updates CGWA
+            r_add = self.client.post(
+                f"/api/student-monitoring/students/{sid_a}/manual-grades",
+                json={
+                    "source_mode": "curriculum",
+                    "course_code": "EE 211",
+                    "course_title": "Electrical Circuits 1",
+                    "units": 3.0,
+                    "academic_year": "2024-2025",
+                    "semester": "2nd Semester",
+                    "transmuted_grade": "1.50",
+                    "afg": 91.5,
+                    "source_institution": "USeP Transfer Evaluation",
+                    "instructor_name": "Engr. Retake",
+                    "verification_status": "Verified",
+                    "notes": "Approved retake clearance",
+                },
+                headers={"X-CSRF-Token": csrf_fac},
+            )
+            self.assertEqual(r_add.status_code, 201, r_add.get_data(as_text=True))
+            added_data = r_add.get_json()
+            entry_id = added_data["entry"]["entry_id"]
+            self.assertEqual(added_data["entry"]["afg_rounded"], 92)
+            self.assertIn("PST", added_data["entry"]["encoded_at_pst"])
+            tor_after = added_data["tor"]
+            self.assertEqual(tor_after["standing"], "Regular")
+            self.assertEqual(tor_after["manual_grades_count"], 1)
+            self.assertEqual(tor_after["cgwa"], 3.25)  # avg(5.00, 1.50)
+
+            # Duplicate guard vs existing manual entry -> 409
+            r_dup_man = self.client.post(
+                f"/api/student-monitoring/students/{sid_a}/manual-grades",
+                json={
+                    "course_code": "EE 211",
+                    "course_title": "Electrical Circuits 1",
+                    "units": 3.0,
+                    "academic_year": "2024-2025",
+                    "semester": "2nd Semester",
+                    "transmuted_grade": "2.00",
+                },
+                headers={"X-CSRF-Token": csrf_fac},
+            )
+            self.assertEqual(r_dup_man.status_code, 409)
+
+            # Add custom transferred INC entry -> excluded from CGWA
+            r_inc = self.client.post(
+                f"/api/student-monitoring/students/{sid_a}/manual-grades",
+                json={
+                    "source_mode": "custom",
+                    "course_code": "TRANS 101",
+                    "course_title": "Bridging Seminar",
+                    "units": 2.0,
+                    "academic_year": "2024-2025",
+                    "semester": "Midyear Term",
+                    "transmuted_grade": "INC",
+                    "source_institution": "Prior College",
+                },
+                headers={"X-CSRF-Token": csrf_fac},
+            )
+            self.assertEqual(r_inc.status_code, 201)
+            inc_id = r_inc.get_json()["entry"]["entry_id"]
+            self.assertEqual(r_inc.get_json()["tor"]["cgwa"], 3.25)  # INC excluded from GWA divisor
+            self.assertEqual(r_inc.get_json()["tor"]["total_units_inc"], 2.0)
+
+            # Edit manual entry -> preserves encoded_at_pst & sets updated_by
+            r_edit = self.client.put(
+                f"/api/student-monitoring/students/{sid_a}/manual-grades/{entry_id}",
+                json={"transmuted_grade": "1.25", "notes": "Updated per registrar memo"},
+                headers={"X-CSRF-Token": csrf_fac},
+            )
+            self.assertEqual(r_edit.status_code, 200)
+            edited = r_edit.get_json()["entry"]
+            self.assertEqual(edited["encoded_at_pst"], added_data["entry"]["encoded_at_pst"])
+            self.assertEqual(edited["updated_by_username"], self.faculty_a["username"])
+            self.assertEqual(r_edit.get_json()["tor"]["cgwa"], 3.12)  # round((5.00+1.25)/2, 2) = 3.12 (banker's)
+
+            # Student self-TOR sees manual grade read-only without survey gating
+            self._set_session_for(stu_u)
+            r_me = self.client.get("/api/student-monitoring/me")
+            self.assertEqual(r_me.status_code, 200)
+            me_tor = r_me.get_json()
+            self.assertFalse(me_tor["can_manage_manual_grades"])
+            all_me_enrs = [e for t in me_tor["terms"] for e in t["enrollments"]]
+            manual_me = [e for e in all_me_enrs if e.get("is_manual")]
+            self.assertEqual(len(manual_me), 2)
+            self.assertFalse(any(e["editable"] for e in manual_me))
+            self.assertTrue(all(not e["survey_gated"] for e in manual_me))
+
+            # PDF & DOCX exports contain source provenance & Source Legend
+            pdf_b = student_monitoring_exporter.export_student_tor_pdf(r_edit.get_json()["tor"])
+            docx_b = student_monitoring_exporter.export_student_tor_docx(r_edit.get_json()["tor"])
+            self.assertTrue(pdf_b.startswith(b"%PDF"))
+            with zipfile.ZipFile(io.BytesIO(docx_b)) as zf:
+                doc_xml = zf.read("word/document.xml").decode("utf-8", errors="ignore")
+            self.assertIn("Manual / External", doc_xml)
+            self.assertIn("Source Legend", doc_xml)
+
+            # Delete both manual entries -> returns student to original baseline Irregular state
+            csrf_fac = self._set_session_for(self.faculty_a)
+            r_del1 = self.client.delete(
+                f"/api/student-monitoring/students/{sid_a}/manual-grades/{inc_id}",
+                headers={"X-CSRF-Token": csrf_fac},
+            )
+            self.assertEqual(r_del1.status_code, 200)
+            r_del2 = self.client.delete(
+                f"/api/student-monitoring/students/{sid_a}/manual-grades/{entry_id}",
+                headers={"X-CSRF-Token": csrf_fac},
+            )
+            self.assertEqual(r_del2.status_code, 200)
+            self.assertEqual(r_del2.get_json()["tor"]["standing"], "Irregular")
+            self.assertEqual(r_del2.get_json()["tor"]["manual_grades_count"], 0)
+
+        # Static asset & JS contract checks (manual grade UI + Semestral Report Refresh/Section 8)
+        sm_js = open(os.path.join(BASE_DIR, "static", "student_monitoring.js"), encoding="utf-8").read()
+        srr_js = open(os.path.join(BASE_DIR, "static", "semestral_report_ribbon.js"), encoding="utf-8").read()
+        st_html = open(os.path.join(BASE_DIR, "templates", "student_dashboard.html"), encoding="utf-8").read()
+        for tok in ("open-add-grade", "manual-mode-curriculum", "manual-mode-custom", "save-manual-grade", "edit-manual-grade", "delete-manual-grade", "is-manual-external", "is-class-record"):
+            self.assertIn(tok, sm_js)
+        for tok in ("Data As Of:", "Refresh Latest Data", "data-srr-refresh", "student_standing_rollup", "_state.lastReport = null", "_ts"):
+            self.assertIn(tok, srr_js)
+        self.assertIn("sm-src-badge", st_html)
+        self.assertNotIn("open-add-grade", st_html)
 
 
 if __name__ == "__main__":

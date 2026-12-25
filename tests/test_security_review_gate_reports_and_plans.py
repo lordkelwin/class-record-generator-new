@@ -388,7 +388,7 @@ class TestSecurityReviewGateReportsAndPlans(unittest.TestCase):
             self.assertEqual(chk.returncode, 0, f"{js_name} failed node --check: {chk.stderr}")
 
         sw_text = (REPO_ROOT / "static" / "sw.js").read_text(encoding="utf-8")
-        self.assertIn("usep-obe-static-v6", sw_text)
+        self.assertIn("usep-obe-static-v7", sw_text)
         self.assertIn("cache: 'no-store'", sw_text)
 
         cleanup_text = (REPO_ROOT / "static" / "auth_session_cleanup.js").read_text(encoding="utf-8")
@@ -627,6 +627,107 @@ class TestSecurityReviewGateReportsAndPlans(unittest.TestCase):
             'id="receiptAckThresholdBadge"',
         ):
             self.assertIn(anchor, idx_html, f"Missing anchor {anchor} in templates/index.html")
+
+    def test_07_semestral_report_live_accuracy_afg_section8_and_no_store(self):
+        import io
+        import zipfile
+        import openpyxl
+        import semestral_program_report as spr
+        import student_monitoring_engine as sme
+
+        # 1. doc_raw unwrapping + revision deduplication + distinct sections preserved
+        c_draft = _make_course_doc(cid="C-EE-DUP", program_code="EE", course_code="EE 211", status="draft", with_scores=False)
+        c_draft["owner"] = "fac_a"
+        c_draft["section"] = "1A"
+        c_draft["blueprint"]["metadata"]["section"] = "1A"
+        c_draft["updated_at"] = "2026-12-20T09:00:00+08:00"
+
+        c_appr = _make_course_doc(cid="C-EE-APPR", program_code="EE", course_code="EE 211", status="approved", with_scores=True)
+        c_appr["owner"] = "fac_a"
+        c_appr["section"] = "1A"
+        c_appr["blueprint"]["metadata"]["section"] = "1A"
+        c_appr["updated_at"] = "2026-12-24T09:00:00+08:00"
+
+        # Add one INC student, one DRP student, and one CLO-scored student in a second distinct section
+        c_sec1b = _make_course_doc(cid="C-EE-1B", program_code="EE", course_code="EE 211", status="approved", with_scores=True)
+        c_sec1b["owner"] = "fac_a"
+        c_sec1b["section"] = "1B"
+        c_sec1b["blueprint"]["metadata"]["section"] = "1B"
+        for _st in c_sec1b["blueprint"]["students"]:
+            _st["scores"] = {}
+        c_sec1b["blueprint"]["students"][0]["clo_scores"] = {"MTE_1": 40, "FTE_1": 40}
+        c_sec1b["blueprint"]["students"][1]["remarks"] = "INC"
+        c_sec1b["blueprint"]["students"][2]["remarks"] = "DRP"
+
+        # Verify wrapper dicts (`doc_raw`) are unwrapped properly
+        wrapped = [{"id": c_draft["id"], "doc_raw": c_draft}, {"id": c_appr["id"], "doc_raw": c_appr}, {"id": c_sec1b["id"], "doc_raw": c_sec1b}]
+
+        rep = spr.build_semestral_program_report("EE", "2026-2027", "1st Semester", self.users_mem["ph_ee"], courses=wrapped, force_refresh=False)
+        self.assertEqual(rep["curriculum_syllabus_compliance"]["offered_courses"], 2)
+        self.assertEqual(rep["curriculum_syllabus_compliance"]["approved_count"], 2)
+        self.assertEqual(rep["class_record_outcomes"]["recorded_courses"], 2)
+        self.assertEqual(rep["class_record_outcomes"]["pending_courses"], 0)
+        self.assertIsNotNone(rep["class_record_outcomes"]["avg_afg_rounded"], "avg_afg_rounded must be numeric, not None")
+        self.assertGreater(float(rep["class_record_outcomes"]["avg_afg_rounded"]), 50.0)
+        self.assertGreaterEqual(rep["class_record_outcomes"]["inc"], 1)
+        self.assertGreaterEqual(rep["class_record_outcomes"]["drp"], 1)
+
+        # Data As Of timestamp includes seconds and PST
+        self.assertRegex(rep.get("data_as_of_pst", ""), r"^[A-Z][a-z]{2} \d{2}, \d{4} \d{1,2}:\d{2}:\d{2} [AP]M PST$")
+        self.assertEqual(rep["generated_at_pst"], rep["data_as_of_pst"])
+
+        # Section 8 live student standing rollup matches monitoring directory
+        s8 = rep.get("student_standing_rollup") or {}
+        self.assertTrue(s8.get("includes_manual_grades"))
+        self.assertGreater(s8.get("total_students", 0), 0)
+        dir_payload = sme.get_student_monitoring_directory(
+            self.users_mem["ph_ee"],
+            filters={"program": "EE", "academic_year": "2026-2027", "semester": "1st Semester"},
+            courses_override=[c_appr, c_sec1b],
+        )
+        self.assertEqual(s8["total_students"], dir_payload["kpis"]["total_students"])
+        self.assertEqual(s8["regular"], dir_payload["kpis"]["regular"])
+        self.assertEqual(s8["irregular"], dir_payload["kpis"]["irregular"])
+
+        # Verify PDF/DOCX/XLSX include Data As Of and Section 8
+        pdf_b = spr.export_semestral_report_pdf(rep)
+        docx_b = spr.export_semestral_report_docx(rep)
+        xlsx_b = spr.export_semestral_report_xlsx(rep)
+        self.assertTrue(pdf_b.startswith(b"%PDF-"))
+        with zipfile.ZipFile(io.BytesIO(docx_b)) as zf:
+            doc_xml = zf.read("word/document.xml").decode("utf-8", errors="ignore")
+        self.assertIn("Data As Of:", doc_xml)
+        self.assertIn("Student Academic Standing", doc_xml)
+        wb = openpyxl.load_workbook(io.BytesIO(xlsx_b))
+        self.assertEqual(len(wb.sheetnames), 5)
+        ws1_text = "\n".join(str(c.value) for row in wb["Summary"].iter_rows() for c in row if c.value is not None)
+        self.assertIn("Data As Of (PST)", ws1_text)
+        self.assertIn("Section 8: Total Students", ws1_text)
+        self.assertIn("Section 8: Includes Manual/External TOR", ws1_text)
+
+        # Verify no-store headers on live API endpoints
+        self.courses_mem.clear()
+        self.courses_mem[c_appr["id"]] = c_appr
+        client = self.app_mod.app.test_client()
+        with client.session_transaction() as sess:
+            sess["username"] = "ph_ee"
+            sess["role"] = "program_head"
+            sess["workflow_roles"] = ["program_head"]
+            sess["program_codes"] = ["EE"]
+            sess["full_name"] = "Engr. PH EE"
+        for ep in (
+            "/api/reports/semestral-program/options",
+            "/api/reports/semestral-program?program=EE&academic_year=2026-2027&semester=1st%20Semester",
+            "/api/reports/semestral-program/export?format=xlsx&program=EE&academic_year=2026-2027&semester=1st%20Semester",
+        ):
+            r = client.get(ep)
+            self.assertEqual(r.status_code, 200, f"{ep} returned {r.status_code}")
+            cc = r.headers.get("Cache-Control", "")
+            self.assertIn("no-store", cc)
+            self.assertIn("no-cache", cc)
+            self.assertIn("private", cc)
+            self.assertEqual(r.headers.get("Pragma"), "no-cache")
+            self.assertEqual(r.headers.get("Expires"), "0")
 
 
 if __name__ == "__main__":

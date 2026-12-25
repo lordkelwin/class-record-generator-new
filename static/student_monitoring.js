@@ -72,6 +72,17 @@
     torError: "",
     torExpandedClos: {}, // { [rowKey]: boolean }
 
+    // Manual / External Grade form state inside Unofficial TOR modal
+    manualFormOpen: false,
+    manualEditEntryId: null,
+    manualFormMode: "curriculum",
+    manualFormSaving: false,
+    manualFormError: "",
+    manualFormDraft: null,
+    curriculumCatalogByProg: {},
+    curriculumCatalogLoading: false,
+    curriculumSearchQuery: "",
+
     policyModalEl: null,
     policyLoading: false,
     policySaving: false,
@@ -1600,6 +1611,559 @@
   /* ==========================================================================
      Unofficial TOR Modal (Portal-mounted on document.body)
      ========================================================================== */
+  const ALLOWED_MANUAL_GRADES = [
+    "1.00", "1.25", "1.50", "1.75", "2.00", "2.25",
+    "2.50", "2.75", "3.00", "5.00", "INC", "DRP",
+  ];
+  const MANUAL_AY_OPTIONS = [
+    "2021-2022", "2022-2023", "2023-2024", "2024-2025",
+    "2025-2026", "2026-2027", "2027-2028",
+  ];
+  const MANUAL_SEMESTERS = ["1st Semester", "2nd Semester", "Midyear Term"];
+  const MANUAL_VERIFICATION_OPTIONS = ["Faculty Encoded", "Verified"];
+
+  function resetManualFormState() {
+    state.manualFormOpen = false;
+    state.manualEditEntryId = null;
+    state.manualFormMode = "curriculum";
+    state.manualFormSaving = false;
+    state.manualFormError = "";
+    state.manualFormDraft = null;
+    state.curriculumCatalogLoading = false;
+    state.curriculumSearchQuery = "";
+  }
+
+  function createDefaultManualDraft(tor) {
+    return {
+      course_code: "",
+      course_title: "",
+      units: "",
+      program_code: String((tor && tor.program_code) || "").trim(),
+      prescribed_year_level: "",
+      prescribed_semester: "",
+      academic_year: String((state.filters && state.filters.academic_year) || "").trim(),
+      semester: String((state.filters && state.filters.semester) || "1st Semester").trim() || "1st Semester",
+      transmuted_grade: "",
+      afg: "",
+      afg_rounded: "",
+      source_institution: "",
+      instructor_name: "",
+      verification_status: "Faculty Encoded",
+      notes: "",
+    };
+  }
+
+  function getActiveTorProgram() {
+    const tor = state.torData;
+    const raw = (tor && (tor.program_code || tor.program)) || "ALL";
+    return String(raw).trim().toUpperCase() || "ALL";
+  }
+
+  function findManualEntryById(entryId) {
+    const targetId = String(entryId || "").trim();
+    if (!targetId || !state.torData || !Array.isArray(state.torData.terms)) return null;
+    for (let i = 0; i < state.torData.terms.length; i += 1) {
+      const term = state.torData.terms[i];
+      const enrollments = term && Array.isArray(term.enrollments) ? term.enrollments : [];
+      for (let j = 0; j < enrollments.length; j += 1) {
+        const enr = enrollments[j];
+        if (enr && enr.is_manual && String(enr.entry_id || "") === targetId) {
+          return enr;
+        }
+      }
+    }
+    return null;
+  }
+
+  function syncManualDraftFromDom() {
+    const doc = getDoc();
+    if (!doc) return;
+    if (!state.manualFormDraft) {
+      state.manualFormDraft = createDefaultManualDraft(state.torData);
+    }
+    const d = state.manualFormDraft;
+    const map = {
+      smManualCourseCode: "course_code",
+      smManualCourseTitle: "course_title",
+      smManualUnits: "units",
+      smManualAcademicYear: "academic_year",
+      smManualSemester: "semester",
+      smManualTransmutedGrade: "transmuted_grade",
+      smManualAfg: "afg",
+      smManualAfgRounded: "afg_rounded",
+      smManualSourceInstitution: "source_institution",
+      smManualInstructorName: "instructor_name",
+      smManualVerificationStatus: "verification_status",
+      smManualNotes: "notes",
+    };
+    Object.keys(map).forEach((id) => {
+      const el = doc.getElementById(id);
+      if (el) {
+        d[map[id]] = el.value != null ? String(el.value) : "";
+      }
+    });
+  }
+
+  function renderCurriculumResultsHtml() {
+    const prog = getActiveTorProgram();
+    if (state.curriculumCatalogLoading) {
+      return `<div class="sm-cell-sub">Loading active curriculum catalog for ${esc(prog)}...</div>`;
+    }
+    const catalog = Array.isArray(state.curriculumCatalogByProg[prog])
+      ? state.curriculumCatalogByProg[prog]
+      : null;
+    if (!catalog) {
+      return `<div class="sm-cell-sub">Catalog not loaded yet.</div>`;
+    }
+    const q = String(state.curriculumSearchQuery || "").trim().toLowerCase();
+    const matches = q
+      ? catalog.filter((c) => {
+          const code = String((c && c.course_code) || "").toLowerCase();
+          const title = String((c && c.course_title) || "").toLowerCase();
+          return code.includes(q) || title.includes(q);
+        })
+      : catalog;
+    if (!matches.length) {
+      return `<div class="sm-cell-sub">No matching curriculum courses found${q ? ` for "${esc(state.curriculumSearchQuery)}"` : ""}. Try Custom / Transferred / Elective mode.</div>`;
+    }
+    const limit = 60;
+    const shown = matches.slice(0, limit);
+    const itemsHtml = shown
+      .map((c) => {
+        const code = String(c.course_code || "").trim();
+        const title = String(c.course_title || "").trim();
+        const units = c.units != null ? String(c.units) : "";
+        const yl = c.year_level != null ? formatYearLevel(c.year_level) : "";
+        const pSem = String(c.semester || "").trim();
+        const pCode = String(c.program_code || prog).trim();
+        const metaParts = [];
+        if (units) metaParts.push(`${fmtUnits(units)}u`);
+        if (yl && yl !== "—") metaParts.push(yl);
+        if (pSem) metaParts.push(pSem);
+        return `<button type="button" class="sm-curriculum-item" data-sm-tor-action="pick-curriculum-course" data-sm-course-code="${esc(code)}" data-sm-course-title="${esc(title)}" data-sm-units="${esc(units)}" data-sm-year-level="${esc(yl !== "—" ? yl : "")}" data-sm-prescribed-sem="${esc(pSem)}" data-sm-prog-code="${esc(pCode)}">
+          <span class="sm-curriculum-item-main"><strong>${esc(code)}</strong> — ${esc(title)}</span>
+          <span class="sm-cell-sub">${esc(metaParts.join(" • "))}</span>
+        </button>`;
+      })
+      .join("");
+    const extraNote =
+      matches.length > limit
+        ? `<div class="sm-cell-sub">Showing first ${limit} of ${matches.length} courses. Narrow your search to filter further.</div>`
+        : "";
+    return itemsHtml + extraNote;
+  }
+
+  function updateCurriculumResultsDom() {
+    const doc = getDoc();
+    if (!doc) return;
+    const container = doc.getElementById("smManualCurriculumResults");
+    if (container) {
+      container.innerHTML = renderCurriculumResultsHtml();
+    }
+  }
+
+  async function loadCurriculumCatalog(programCode) {
+    const prog = String(programCode || getActiveTorProgram()).trim().toUpperCase() || "ALL";
+    if (Array.isArray(state.curriculumCatalogByProg[prog])) {
+      updateCurriculumResultsDom();
+      return state.curriculumCatalogByProg[prog];
+    }
+    state.curriculumCatalogLoading = true;
+    updateCurriculumResultsDom();
+    try {
+      const res = await fetch(
+        `/api/student-monitoring/curriculum-courses?program=${encodeURIComponent(prog)}`,
+        {
+          method: "GET",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: { Accept: "application/json" },
+        }
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        throw new Error((data && (data.error || data.message)) || `Failed to load curriculum courses (HTTP ${res.status})`);
+      }
+      state.curriculumCatalogByProg[prog] = Array.isArray(data.courses) ? data.courses : [];
+    } catch (err) {
+      state.curriculumCatalogByProg[prog] = [];
+      state.manualFormError = err && err.message ? err.message : "Unable to load curriculum course catalog.";
+      if (state.manualFormOpen && state.torModalEl) renderTorModal();
+    } finally {
+      state.curriculumCatalogLoading = false;
+      updateCurriculumResultsDom();
+    }
+    return state.curriculumCatalogByProg[prog];
+  }
+
+  function scrollToManualForm() {
+    const doc = getDoc();
+    if (!doc) return;
+    const card = doc.getElementById("smManualFormCard");
+    if (card && typeof card.scrollIntoView === "function") {
+      try {
+        card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      } catch (_) {}
+    }
+  }
+
+  function openAddGradeForm() {
+    const tor = state.torData;
+    if (!tor || !tor.can_manage_manual_grades) return;
+    state.manualFormOpen = true;
+    state.manualEditEntryId = null;
+    state.manualFormMode = "curriculum";
+    state.manualFormSaving = false;
+    state.manualFormError = "";
+    state.curriculumSearchQuery = "";
+    state.manualFormDraft = createDefaultManualDraft(tor);
+    renderTorModal();
+    loadCurriculumCatalog(getActiveTorProgram());
+    scrollToManualForm();
+  }
+
+  function openEditGradeForm(entryId) {
+    const tor = state.torData;
+    if (!tor || !tor.can_manage_manual_grades) return;
+    const entry = findManualEntryById(entryId);
+    if (!entry) {
+      toast("Manual grade entry could not be found.", "warning");
+      return;
+    }
+    const rawGrade = entry.transmuted_grade != null ? String(entry.transmuted_grade).trim() : "";
+    const normGrade = rawGrade && /^-?\d+(?:\.\d+)?$/.test(rawGrade) ? Number(rawGrade).toFixed(2) : rawGrade.toUpperCase();
+    state.manualFormOpen = true;
+    state.manualEditEntryId = String(entry.entry_id);
+    state.manualFormMode = entry.source_mode === "custom" ? "custom" : "curriculum";
+    state.manualFormSaving = false;
+    state.manualFormError = "";
+    state.curriculumSearchQuery = "";
+    state.manualFormDraft = {
+      course_code: String(entry.course_code || ""),
+      course_title: String(entry.course_title || ""),
+      units: entry.units != null ? String(entry.units) : "",
+      program_code: String(entry.program_code || (tor && tor.program_code) || ""),
+      prescribed_year_level: String(entry.prescribed_year_level || ""),
+      prescribed_semester: String(entry.prescribed_semester || ""),
+      academic_year: String(entry.academic_year || ""),
+      semester: String(entry.semester || "1st Semester"),
+      transmuted_grade: normGrade,
+      afg: entry.afg != null ? String(entry.afg) : "",
+      afg_rounded: entry.afg_rounded != null ? String(entry.afg_rounded) : "",
+      source_institution: String(entry.source_institution || ""),
+      instructor_name: String(entry.instructor_name || entry.instructor || ""),
+      verification_status: String(entry.verification_status || "Faculty Encoded"),
+      notes: String(entry.notes || ""),
+    };
+    renderTorModal();
+    if (state.manualFormMode === "curriculum") {
+      loadCurriculumCatalog(getActiveTorProgram());
+    }
+    scrollToManualForm();
+  }
+
+  function renderManualGradeFormCard(tor) {
+    if (!state.manualFormOpen || !tor || !tor.can_manage_manual_grades) return "";
+    const d = state.manualFormDraft || createDefaultManualDraft(tor);
+    const isEdit = Boolean(state.manualEditEntryId);
+    const isCurr = state.manualFormMode !== "custom";
+    const disabledAttr = state.manualFormSaving ? " disabled" : "";
+    const prescribedParts = [];
+    if (d.prescribed_year_level) prescribedParts.push(formatYearLevel(d.prescribed_year_level));
+    if (d.prescribed_semester) prescribedParts.push(d.prescribed_semester);
+    const prescribedText = prescribedParts.join(" • ");
+
+    const ayDatalist = MANUAL_AY_OPTIONS.map((y) => `<option value="${esc(y)}"></option>`).join("");
+    const semOpts = MANUAL_SEMESTERS.map(
+      (s) => `<option value="${esc(s)}"${d.semester === s ? " selected" : ""}>${esc(s)}</option>`
+    ).join("");
+    const gradeOpts = [`<option value="">Select grade...</option>`]
+      .concat(
+        ALLOWED_MANUAL_GRADES.map(
+          (g) => `<option value="${esc(g)}"${String(d.transmuted_grade) === g ? " selected" : ""}>${esc(g)}</option>`
+        )
+      )
+      .join("");
+    const verOpts = MANUAL_VERIFICATION_OPTIONS.map(
+      (v) => `<option value="${esc(v)}"${(d.verification_status || "Faculty Encoded") === v ? " selected" : ""}>${esc(v)}</option>`
+    ).join("");
+
+    const modeSectionHtml = isCurr
+      ? `<div class="sm-curriculum-picker">
+          <div class="sm-manual-field">
+            <label class="sm-filter-label" for="smManualCurriculumSearch">Search Active Curriculum Course (${esc(getActiveTorProgram())})</label>
+            <input id="smManualCurriculumSearch" type="search" class="sm-input" placeholder="Search by course code or title..." value="${esc(state.curriculumSearchQuery)}" autocomplete="off"${disabledAttr} />
+          </div>
+          <div id="smManualCurriculumResults" class="sm-curriculum-results">${renderCurriculumResultsHtml()}</div>
+          ${prescribedText ? `<div class="sm-cell-sub">Prescribed Placement: <strong>${esc(prescribedText)}</strong></div>` : ""}
+        </div>`
+      : "";
+
+    const courseFieldsReadonly = isCurr ? " readonly" : "";
+
+    return `<div id="smManualFormCard" class="sm-manual-form-card" role="region" aria-label="${isEdit ? "Edit Manual / External Grade" : "Add Grade / External Course"}">
+      <div class="sm-manual-form-head">
+        <div>
+          <h4 class="sm-manual-form-title">${isEdit ? "Edit Manual / External Grade" : "Add Grade / External Course"}</h4>
+          <div class="sm-cell-sub">Stored separately from Consolidated Class Records. Automatically updates standing, GWA, and Plan of Study handoff.</div>
+        </div>
+        <button type="button" class="sm-btn-icon-close" data-sm-tor-action="cancel-manual-grade" aria-label="Cancel manual grade form"${disabledAttr}>&times;</button>
+      </div>
+
+      <div class="sm-manual-mode-tabs" role="tablist" aria-label="Course entry mode">
+        <button type="button" class="sm-manual-mode-tab${isCurr ? " is-active" : ""}" role="tab" aria-selected="${isCurr ? "true" : "false"}" data-sm-tor-action="manual-mode-curriculum"${disabledAttr}>From Active Curriculum</button>
+        <button type="button" class="sm-manual-mode-tab${!isCurr ? " is-active" : ""}" role="tab" aria-selected="${!isCurr ? "true" : "false"}" data-sm-tor-action="manual-mode-custom"${disabledAttr}>Custom / Transferred / Elective</button>
+      </div>
+
+      ${modeSectionHtml}
+
+      ${state.manualFormError ? `<div class="sm-manual-error" role="alert">${esc(state.manualFormError)}</div>` : ""}
+
+      <div class="sm-manual-grid">
+        <div class="sm-manual-field">
+          <label class="sm-filter-label" for="smManualCourseCode">Course Code *</label>
+          <input id="smManualCourseCode" type="text" class="sm-input" placeholder="e.g. MATH 111" value="${esc(d.course_code)}"${courseFieldsReadonly}${disabledAttr} />
+        </div>
+        <div class="sm-manual-field">
+          <label class="sm-filter-label" for="smManualCourseTitle">Course Title *</label>
+          <input id="smManualCourseTitle" type="text" class="sm-input" placeholder="e.g. Calculus 1" value="${esc(d.course_title)}"${courseFieldsReadonly}${disabledAttr} />
+        </div>
+        <div class="sm-manual-field">
+          <label class="sm-filter-label" for="smManualUnits">Units *</label>
+          <input id="smManualUnits" type="number" step="0.5" min="0.5" max="15" class="sm-input" placeholder="3.0" value="${esc(d.units)}"${courseFieldsReadonly}${disabledAttr} />
+        </div>
+        <div class="sm-manual-field">
+          <label class="sm-filter-label" for="smManualAcademicYear">Academic Year *</label>
+          <input id="smManualAcademicYear" type="text" list="smManualAyList" class="sm-input" placeholder="e.g. 2024-2025" value="${esc(d.academic_year)}" autocomplete="off"${disabledAttr} />
+          <datalist id="smManualAyList">${ayDatalist}</datalist>
+        </div>
+        <div class="sm-manual-field">
+          <label class="sm-filter-label" for="smManualSemester">Semester *</label>
+          <select id="smManualSemester" class="sm-select"${disabledAttr}>${semOpts}</select>
+        </div>
+        <div class="sm-manual-field">
+          <label class="sm-filter-label" for="smManualTransmutedGrade">Transmuted Grade *</label>
+          <select id="smManualTransmutedGrade" class="sm-select"${disabledAttr}>${gradeOpts}</select>
+        </div>
+        <div class="sm-manual-field">
+          <label class="sm-filter-label" for="smManualAfg">AFG (Optional)</label>
+          <input id="smManualAfg" type="number" step="0.01" min="0" max="100" class="sm-input" placeholder="e.g. 88.6" value="${esc(d.afg)}"${disabledAttr} />
+        </div>
+        <div class="sm-manual-field">
+          <label class="sm-filter-label" for="smManualAfgRounded">AFG Rounded (Auto)</label>
+          <input id="smManualAfgRounded" type="number" step="1" min="0" max="100" class="sm-input" placeholder="Auto-rounded" value="${esc(d.afg_rounded)}"${disabledAttr} />
+        </div>
+        <div class="sm-manual-field">
+          <label class="sm-filter-label" for="smManualSourceInstitution">Source Institution (Optional)</label>
+          <input id="smManualSourceInstitution" type="text" class="sm-input" placeholder="e.g. Previous University / Campus" value="${esc(d.source_institution)}"${disabledAttr} />
+        </div>
+        <div class="sm-manual-field">
+          <label class="sm-filter-label" for="smManualInstructorName">Instructor Name (Optional)</label>
+          <input id="smManualInstructorName" type="text" class="sm-input" placeholder="e.g. Prof. Juan Dela Cruz" value="${esc(d.instructor_name)}"${disabledAttr} />
+        </div>
+        <div class="sm-manual-field">
+          <label class="sm-filter-label" for="smManualVerificationStatus">Verification Status</label>
+          <select id="smManualVerificationStatus" class="sm-select"${disabledAttr}>${verOpts}</select>
+        </div>
+        <div class="sm-manual-field sm-manual-field-full">
+          <label class="sm-filter-label" for="smManualNotes">Notes / Reference (Optional)</label>
+          <textarea id="smManualNotes" rows="2" class="sm-input" placeholder="e.g. Credited via transferee evaluation form, TOR ref #, or historical term note..."${disabledAttr}>${esc(d.notes)}</textarea>
+        </div>
+      </div>
+
+      <div class="sm-manual-actions">
+        <button type="button" class="sm-btn sm-btn-secondary sm-btn-sm" data-sm-tor-action="cancel-manual-grade"${disabledAttr}>Cancel</button>
+        <button type="button" class="sm-btn sm-btn-primary sm-btn-sm" data-sm-tor-action="save-manual-grade"${disabledAttr}>${state.manualFormSaving ? "Saving..." : (isEdit ? "Update Grade" : "Save Grade")}</button>
+      </div>
+    </div>`;
+  }
+
+  async function saveManualGrade() {
+    const tor = state.torData;
+    const sid = tor && tor.student_id ? String(tor.student_id).trim() : "";
+    if (!tor || !tor.can_manage_manual_grades || !sid || state.manualFormSaving) return;
+
+    syncManualDraftFromDom();
+    const d = state.manualFormDraft || {};
+    const courseCode = String(d.course_code || "").trim();
+    const courseTitle = String(d.course_title || "").trim();
+    const unitsNum = d.units === "" ? NaN : Number(d.units);
+    const academicYear = String(d.academic_year || "").trim();
+    const semester = String(d.semester || "").trim();
+    const grade = String(d.transmuted_grade || "").trim();
+
+    if (!courseCode) {
+      state.manualFormError = state.manualFormMode === "curriculum"
+        ? "Please select a course from the active curriculum list."
+        : "Course Code is required.";
+      renderTorModal();
+      return;
+    }
+    if (!courseTitle) {
+      state.manualFormError = "Course Title is required.";
+      renderTorModal();
+      return;
+    }
+    if (!Number.isFinite(unitsNum) || unitsNum <= 0) {
+      state.manualFormError = "Units must be a positive number.";
+      renderTorModal();
+      return;
+    }
+    if (!academicYear) {
+      state.manualFormError = "Academic Year is required (e.g. 2024-2025).";
+      renderTorModal();
+      return;
+    }
+    if (!MANUAL_SEMESTERS.includes(semester)) {
+      state.manualFormError = "Please select a valid Semester.";
+      renderTorModal();
+      return;
+    }
+    if (!ALLOWED_MANUAL_GRADES.includes(grade)) {
+      state.manualFormError = "Please select a valid Transmuted Grade.";
+      renderTorModal();
+      return;
+    }
+
+    let afgVal = null;
+    if (String(d.afg || "").trim() !== "") {
+      const parsedAfg = Number(d.afg);
+      if (!Number.isFinite(parsedAfg) || parsedAfg < 0 || parsedAfg > 100) {
+        state.manualFormError = "AFG must be a number between 0 and 100.";
+        renderTorModal();
+        return;
+      }
+      afgVal = parsedAfg;
+    }
+
+    let afgRoundedVal = null;
+    if (String(d.afg_rounded || "").trim() !== "") {
+      const parsedRounded = Number(d.afg_rounded);
+      if (!Number.isFinite(parsedRounded) || parsedRounded < 0 || parsedRounded > 100) {
+        state.manualFormError = "AFG Rounded must be a number between 0 and 100.";
+        renderTorModal();
+        return;
+      }
+      afgRoundedVal = Math.round(parsedRounded);
+    } else if (afgVal !== null) {
+      afgRoundedVal = Math.round(afgVal);
+    }
+
+    const payload = {
+      course_code: courseCode,
+      course_title: courseTitle,
+      units: unitsNum,
+      academic_year: academicYear,
+      semester,
+      transmuted_grade: grade,
+      afg: afgVal,
+      afg_rounded: afgRoundedVal,
+      source_mode: state.manualFormMode === "custom" ? "custom" : "curriculum",
+      program_code: String(d.program_code || (tor && tor.program_code) || "").trim(),
+      prescribed_year_level: String(d.prescribed_year_level || "").trim(),
+      prescribed_semester: String(d.prescribed_semester || "").trim(),
+      source_institution: String(d.source_institution || "").trim(),
+      instructor_name: String(d.instructor_name || "").trim(),
+      verification_status: String(d.verification_status || "Faculty Encoded").trim() || "Faculty Encoded",
+      notes: String(d.notes || "").trim(),
+    };
+
+    const isEdit = Boolean(state.manualEditEntryId);
+    const url = isEdit
+      ? `/api/student-monitoring/students/${encodeURIComponent(sid)}/manual-grades/${encodeURIComponent(state.manualEditEntryId)}`
+      : `/api/student-monitoring/students/${encodeURIComponent(sid)}/manual-grades`;
+    const method = isEdit ? "PUT" : "POST";
+    const csrf = getCsrfToken();
+
+    state.manualFormSaving = true;
+    state.manualFormError = "";
+    renderTorModal();
+
+    try {
+      const res = await fetch(url, {
+        method,
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "X-CSRFToken": csrf || "",
+          "X-CSRF-Token": csrf || "",
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        const msg = (data && (data.error || data.message)) || `Failed to save grade (HTTP ${res.status})`;
+        state.manualFormSaving = false;
+        state.manualFormError = msg;
+        renderTorModal();
+        return;
+      }
+
+      resetManualFormState();
+      if (data.tor && typeof data.tor === "object") {
+        state.torData = data.tor;
+      }
+      renderTorModal();
+      toast(isEdit ? "Manual grade updated." : "Manual grade added.", "success");
+      refresh();
+    } catch (err) {
+      state.manualFormSaving = false;
+      state.manualFormError = err && err.message ? err.message : "Network error while saving manual grade.";
+      renderTorModal();
+    }
+  }
+
+  async function deleteManualGrade(entryId) {
+    const tor = state.torData;
+    const sid = tor && tor.student_id ? String(tor.student_id).trim() : "";
+    const eid = String(entryId || "").trim();
+    if (!tor || !tor.can_manage_manual_grades || !sid || !eid) return;
+
+    const entry = findManualEntryById(eid);
+    const label = entry
+      ? `${entry.course_code || "this entry"} (${entry.academic_year || ""} ${entry.semester || ""})`
+      : "this manual grade entry";
+    const ok = typeof globalScope.confirm === "function"
+      ? globalScope.confirm(`Delete manual / external grade ${label}? This will recompute the student's standing and GWA.`)
+      : true;
+    if (!ok) return;
+
+    const csrf = getCsrfToken();
+    try {
+      const res = await fetch(
+        `/api/student-monitoring/students/${encodeURIComponent(sid)}/manual-grades/${encodeURIComponent(eid)}`,
+        {
+          method: "DELETE",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: {
+            Accept: "application/json",
+            "X-CSRFToken": csrf || "",
+            "X-CSRF-Token": csrf || "",
+          },
+        }
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        throw new Error((data && (data.error || data.message)) || `Failed to delete grade (HTTP ${res.status})`);
+      }
+
+      if (state.manualEditEntryId && String(state.manualEditEntryId) === eid) {
+        resetManualFormState();
+      }
+      if (data.tor && typeof data.tor === "object") {
+        state.torData = data.tor;
+      }
+      renderTorModal();
+      toast("Manual grade deleted.", "success");
+      refresh();
+    } catch (err) {
+      toast(err && err.message ? err.message : "Unable to delete manual grade entry.", "error");
+    }
+  }
+
   function ensureTorBackdrop() {
     const doc = getDoc();
     if (!doc || !doc.body) return null;
@@ -1645,6 +2209,77 @@
           state.torExpandedClos[rowKey] = !state.torExpandedClos[rowKey];
           renderTorModal();
         }
+      } else if (action === "open-add-grade") {
+        openAddGradeForm();
+      } else if (action === "manual-mode-curriculum") {
+        if (state.manualFormMode !== "curriculum") {
+          syncManualDraftFromDom();
+          state.manualFormMode = "curriculum";
+          state.manualFormError = "";
+          renderTorModal();
+          loadCurriculumCatalog(getActiveTorProgram());
+        }
+      } else if (action === "manual-mode-custom") {
+        if (state.manualFormMode !== "custom") {
+          syncManualDraftFromDom();
+          state.manualFormMode = "custom";
+          state.manualFormError = "";
+          renderTorModal();
+        }
+      } else if (action === "pick-curriculum-course") {
+        syncManualDraftFromDom();
+        if (!state.manualFormDraft) state.manualFormDraft = createDefaultManualDraft(state.torData);
+        state.manualFormDraft.course_code = btn.getAttribute("data-sm-course-code") || "";
+        state.manualFormDraft.course_title = btn.getAttribute("data-sm-course-title") || "";
+        state.manualFormDraft.units = btn.getAttribute("data-sm-units") || "";
+        state.manualFormDraft.prescribed_year_level = btn.getAttribute("data-sm-year-level") || "";
+        state.manualFormDraft.prescribed_semester = btn.getAttribute("data-sm-prescribed-sem") || "";
+        state.manualFormDraft.program_code = btn.getAttribute("data-sm-prog-code") || getActiveTorProgram();
+        state.manualFormError = "";
+        renderTorModal();
+      } else if (action === "save-manual-grade") {
+        saveManualGrade();
+      } else if (action === "cancel-manual-grade") {
+        resetManualFormState();
+        renderTorModal();
+      } else if (action === "edit-manual-grade") {
+        openEditGradeForm(btn.getAttribute("data-sm-entry-id") || "");
+      } else if (action === "delete-manual-grade") {
+        deleteManualGrade(btn.getAttribute("data-sm-entry-id") || "");
+      }
+    });
+
+    backdrop.addEventListener("input", (e) => {
+      const el = e && e.target;
+      if (!el || !el.id) return;
+      if (el.id === "smManualCurriculumSearch") {
+        state.curriculumSearchQuery = el.value || "";
+        updateCurriculumResultsDom();
+        return;
+      }
+      if (el.id === "smManualAfg") {
+        const doc = getDoc();
+        const roundedEl = doc ? doc.getElementById("smManualAfgRounded") : null;
+        const raw = String(el.value || "").trim();
+        if (roundedEl) {
+          if (raw === "") {
+            roundedEl.value = "";
+          } else {
+            const num = Number(raw);
+            roundedEl.value = Number.isFinite(num) ? String(Math.round(num)) : "";
+          }
+        }
+      }
+      if (el.id.startsWith("smManual")) {
+        syncManualDraftFromDom();
+      }
+    });
+
+    backdrop.addEventListener("change", (e) => {
+      const el = e && e.target;
+      if (!el || !el.id) return;
+      if (el.id.startsWith("smManual")) {
+        syncManualDraftFromDom();
       }
     });
 
@@ -1754,7 +2389,7 @@
     </tr>`;
   }
 
-  function renderTorTermCard(term, tIdx) {
+  function renderTorTermCard(term, tIdx, canManageManual) {
     const label = term.term_label || `${term.semester || ""} ${term.academic_year || ""}`.trim() || `Term ${tIdx + 1}`;
     const enrollments = Array.isArray(term.enrollments) ? term.enrollments : [];
     const pendingInc = Array.isArray(term.pending_inc_courses) ? term.pending_inc_courses : [];
@@ -1767,6 +2402,47 @@
         const expanded = Boolean(state.torExpandedClos[rowKey]);
         const cloSummary = cloPerf.summary_label || cloPerf.fallback_message || "No CLO mapping recorded yet";
         const gated = Boolean(enr.survey_gated);
+        const isManual = Boolean(enr.is_manual);
+
+        let sourceStatusHtml = "";
+        if (isManual) {
+          const verStatus = String(enr.verification_status || enr.record_status || "Faculty Encoded");
+          const verCls = verStatus === "Verified" ? "sm-pill is-regular" : "sm-pill is-warning";
+          const noteParts = [];
+          if (enr.source_institution) noteParts.push(`Inst: ${enr.source_institution}`);
+          if (enr.notes) noteParts.push(enr.notes);
+          const noteLine = noteParts.length
+            ? `<div class="sm-manual-note-line">${esc(noteParts.join(" • "))}</div>`
+            : "";
+          const encName =
+            (enr.encoded_by && (enr.encoded_by.full_name || enr.encoded_by.username)) || "";
+          const encAt = enr.encoded_at_pst || "";
+          const auditParts = [];
+          if (encName) auditParts.push(`Encoded by ${encName}`);
+          if (encAt) auditParts.push(encAt);
+          const auditLine = auditParts.length
+            ? `<div class="sm-manual-audit">${esc(auditParts.join(" • "))}</div>`
+            : "";
+          const rowActions =
+            canManageManual && enr.entry_id
+              ? `<div class="sm-row-actions">
+                  <button type="button" class="sm-btn sm-btn-edit sm-btn-xs" data-sm-tor-action="edit-manual-grade" data-sm-entry-id="${esc(enr.entry_id)}">Edit</button>
+                  <button type="button" class="sm-btn sm-btn-delete sm-btn-xs" data-sm-tor-action="delete-manual-grade" data-sm-entry-id="${esc(enr.entry_id)}">Delete</button>
+                </div>`
+              : "";
+          sourceStatusHtml = `<div class="sm-source-cell">
+            <span class="sm-src-badge is-manual-external">Manual / External Entry</span>
+            <span class="${verCls}">${esc(verStatus)}</span>
+            ${noteLine}
+            ${auditLine}
+            ${rowActions}
+          </div>`;
+        } else {
+          sourceStatusHtml = `<div class="sm-source-cell">
+            <span class="sm-src-badge is-class-record">Class Record</span>
+            <span class="sm-cell-sub">${esc(enr.record_status || "Class Record")}</span>
+          </div>`;
+        }
 
         const cloCellHtml = hasClo
           ? `<div class="sm-clo-cell">
@@ -1785,7 +2461,7 @@
           <td class="sm-cell-nowrap">${gated ? "—" : esc(fmtGrade(enr.afg_rounded))}</td>
           <td class="sm-cell-nowrap"><strong>${gated ? "—" : esc(fmtGrade(enr.transmuted_grade))}</strong></td>
           <td class="sm-col-remarks-tor"><span class="${remarksPillClass(enr.remarks, gated)} sm-pill-wrap">${esc(enr.remarks || "—")}</span></td>
-          <td><span class="sm-cell-sub">${esc(enr.record_status || "—")}</span></td>
+          <td>${sourceStatusHtml}</td>
           <td>${cloCellHtml}</td>
         </tr>`;
 
@@ -1826,7 +2502,7 @@
               <th>AFG (Rounded)</th>
               <th>Transmuted</th>
               <th class="sm-col-remarks-tor">Remarks</th>
-              <th>Record Status</th>
+              <th>Source / Status</th>
               <th>CLO Performance</th>
             </tr>
           </thead>
@@ -1859,6 +2535,7 @@
     const sid = (tor && tor.student_id) || "";
     const fullName = (tor && (tor.full_name || tor.student_name)) || "Unofficial TOR";
     const canHandoff = Boolean(tor && isIrregularOrDelinquent(tor));
+    const canManageManual = Boolean(tor && tor.can_manage_manual_grades);
 
     let bodyHtml = "";
     if (state.torLoading) {
@@ -1938,8 +2615,10 @@
           </div>
         </div>
 
+        ${renderManualGradeFormCard(tor)}
+
         <div class="sm-terms-list">
-          ${terms.length ? terms.map((t, i) => renderTorTermCard(t, i)).join("") : `<div class="sm-state-box">No chronological term enrollments found for this student.</div>`}
+          ${terms.length ? terms.map((t, i) => renderTorTermCard(t, i, canManageManual)).join("") : `<div class="sm-state-box">No chronological term enrollments found for this student.</div>`}
         </div>
       `;
     }
@@ -1951,6 +2630,7 @@
           ${sid ? `<span class="sm-meta-badge">${esc(sid)}</span>` : ""}
         </div>
         <div class="sm-modal-actions">
+          ${canManageManual ? `<button type="button" class="sm-btn sm-btn-primary sm-btn-sm" data-sm-tor-action="open-add-grade">+ Add Grade</button>` : ""}
           ${canHandoff ? `<button type="button" class="sm-btn sm-btn-pos sm-btn-sm" data-sm-tor-action="handoff-pos">Generate Plan of Study</button>` : ""}
           ${sid ? `<button type="button" class="sm-btn sm-btn-pdf sm-btn-sm" data-sm-tor-action="export-pdf" data-sm-student-id="${esc(sid)}">Export PDF (.pdf)</button>` : ""}
           ${sid ? `<button type="button" class="sm-btn sm-btn-docx sm-btn-sm" data-sm-tor-action="export-docx" data-sm-student-id="${esc(sid)}">Export Word (.docx)</button>` : ""}
@@ -1984,6 +2664,7 @@
     state.torError = "";
     state.torData = null;
     state.torExpandedClos = {};
+    resetManualFormState();
     ensureTorBackdrop();
     renderTorModal();
 
@@ -2017,6 +2698,7 @@
     state.torLoading = false;
     state.torError = "";
     state.torExpandedClos = {};
+    resetManualFormState();
     unlockBodyScrollIfNoneOpen();
     unbindGlobalListenersIfNoneOpen();
   }

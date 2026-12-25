@@ -395,6 +395,40 @@ def init_db() -> None:
             )
         """)
 
+        # 16. Student Manual Grades Overlay table (isolated from Consolidated Class Records)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS student_manual_grades (
+                entry_id TEXT PRIMARY KEY,
+                student_id TEXT NOT NULL,
+                course_code TEXT NOT NULL,
+                course_title TEXT NOT NULL,
+                units REAL NOT NULL,
+                academic_year TEXT NOT NULL,
+                semester TEXT NOT NULL,
+                transmuted_grade TEXT NOT NULL,
+                afg REAL,
+                afg_rounded INTEGER,
+                source_mode TEXT NOT NULL DEFAULT 'curriculum',
+                program_code TEXT,
+                prescribed_year_level TEXT,
+                prescribed_semester TEXT,
+                source_institution TEXT,
+                instructor_name TEXT,
+                remarks TEXT,
+                notes TEXT,
+                verification_status TEXT NOT NULL DEFAULT 'Faculty Encoded',
+                encoded_by_username TEXT NOT NULL,
+                encoded_by_name TEXT,
+                encoded_by_role TEXT,
+                encoded_at_pst TEXT NOT NULL,
+                updated_by_username TEXT,
+                updated_by_name TEXT,
+                updated_by_role TEXT,
+                updated_at_pst TEXT,
+                extra_json TEXT
+            )
+        """)
+
         # Create helpful indexes
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cr_owner ON course_records(owner);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cr_code ON course_records(course_code);")
@@ -411,6 +445,7 @@ def init_db() -> None:
         cur.execute("CREATE INDEX IF NOT EXISTS idx_att_course_id ON attendance_sessions(course_id);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_att_session_token ON attendance_sessions(session_token);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_au_course_id ON assessment_uploads(course_id);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_student_manual_grades_sid ON student_manual_grades(student_id);")
 
         # Dynamic schema migrations
         try:
@@ -3118,5 +3153,349 @@ def save_academic_policy_db(
         )
         conn.commit()
         return payload
+    finally:
+        conn.close()
+
+
+# ==============================================================================
+# STUDENT MANUAL GRADES OVERLAY PERSISTENCE (SQLite + Firestore)
+# Isolated from Consolidated Class Records (`student_course_grades` / `course_records`).
+# ==============================================================================
+
+_MANUAL_GRADE_KNOWN_KEYS = frozenset({
+    "entry_id",
+    "student_id",
+    "course_code",
+    "course_title",
+    "units",
+    "academic_year",
+    "semester",
+    "transmuted_grade",
+    "afg",
+    "afg_rounded",
+    "source_mode",
+    "program_code",
+    "prescribed_year_level",
+    "prescribed_semester",
+    "source_institution",
+    "instructor_name",
+    "remarks",
+    "notes",
+    "verification_status",
+    "encoded_by_username",
+    "encoded_by_name",
+    "encoded_by_role",
+    "encoded_at_pst",
+    "updated_by_username",
+    "updated_by_name",
+    "updated_by_role",
+    "updated_at_pst",
+    "extra",
+    "extra_json",
+})
+
+
+def _parse_manual_grade_extra(raw_val: Any) -> Dict[str, Any]:
+    if isinstance(raw_val, dict):
+        return dict(raw_val)
+    if isinstance(raw_val, str) and raw_val.strip():
+        try:
+            parsed = json.loads(raw_val)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+    return {}
+
+
+def _normalize_student_manual_grade_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
+    data = dict(entry or {})
+    entry_id = str(data.get("entry_id") or f"mg_{secrets.token_hex(8)}").strip()
+    student_id = str(data.get("student_id") or "").strip()
+    if not student_id:
+        raise ValueError("student_id is required to save a manual grade entry.")
+
+    raw_units = data.get("units")
+    if isinstance(raw_units, bool) or raw_units in (None, ""):
+        units = 0.0
+    else:
+        try:
+            units = float(raw_units)
+        except (TypeError, ValueError):
+            units = 0.0
+
+    raw_afg = data.get("afg")
+    afg: Optional[float] = None
+    if not isinstance(raw_afg, bool) and raw_afg not in (None, ""):
+        try:
+            afg = float(raw_afg)
+        except (TypeError, ValueError):
+            afg = None
+
+    raw_afg_rounded = data.get("afg_rounded")
+    afg_rounded: Optional[int] = None
+    if not isinstance(raw_afg_rounded, bool) and raw_afg_rounded not in (None, ""):
+        try:
+            afg_rounded = int(round(float(raw_afg_rounded)))
+        except (TypeError, ValueError):
+            afg_rounded = None
+
+    extra: Dict[str, Any] = {}
+    if data.get("extra_json") is not None:
+        extra.update(_parse_manual_grade_extra(data.get("extra_json")))
+    if data.get("extra") is not None:
+        extra.update(_parse_manual_grade_extra(data.get("extra")))
+    for k, v in data.items():
+        if k not in _MANUAL_GRADE_KNOWN_KEYS:
+            extra[k] = v
+
+    encoded_at_pst = str(data.get("encoded_at_pst") or "").strip() or time_utils.now_iso()
+    source_mode = str(data.get("source_mode") or "curriculum").strip() or "curriculum"
+    verification_status = str(data.get("verification_status") or "Faculty Encoded").strip() or "Faculty Encoded"
+
+    return {
+        "entry_id": entry_id,
+        "student_id": student_id,
+        "course_code": str(data.get("course_code") or "").strip(),
+        "course_title": str(data.get("course_title") or "").strip(),
+        "units": units,
+        "academic_year": str(data.get("academic_year") or "").strip(),
+        "semester": str(data.get("semester") or "").strip(),
+        "transmuted_grade": str(data.get("transmuted_grade") or "").strip(),
+        "afg": afg,
+        "afg_rounded": afg_rounded,
+        "source_mode": source_mode,
+        "program_code": str(data.get("program_code") or "").strip(),
+        "prescribed_year_level": str(data.get("prescribed_year_level") or "").strip(),
+        "prescribed_semester": str(data.get("prescribed_semester") or "").strip(),
+        "source_institution": str(data.get("source_institution") or "").strip(),
+        "instructor_name": str(data.get("instructor_name") or "").strip(),
+        "remarks": str(data.get("remarks") or "").strip(),
+        "notes": str(data.get("notes") or "").strip(),
+        "verification_status": verification_status,
+        "encoded_by_username": str(data.get("encoded_by_username") or "").strip(),
+        "encoded_by_name": str(data.get("encoded_by_name") or "").strip(),
+        "encoded_by_role": str(data.get("encoded_by_role") or "").strip(),
+        "encoded_at_pst": encoded_at_pst,
+        "updated_by_username": str(data.get("updated_by_username") or "").strip(),
+        "updated_by_name": str(data.get("updated_by_name") or "").strip(),
+        "updated_by_role": str(data.get("updated_by_role") or "").strip(),
+        "updated_at_pst": str(data.get("updated_at_pst") or "").strip(),
+        "extra": extra,
+    }
+
+
+def _row_to_student_manual_grade_dict(r: sqlite3.Row) -> Dict[str, Any]:
+    raw_units = r["units"]
+    try:
+        units = float(raw_units) if raw_units not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        units = 0.0
+
+    raw_afg = r["afg"]
+    afg: Optional[float] = None
+    if raw_afg not in (None, ""):
+        try:
+            afg = float(raw_afg)
+        except (TypeError, ValueError):
+            afg = None
+
+    raw_afg_rounded = r["afg_rounded"]
+    afg_rounded: Optional[int] = None
+    if raw_afg_rounded not in (None, ""):
+        try:
+            afg_rounded = int(round(float(raw_afg_rounded)))
+        except (TypeError, ValueError):
+            afg_rounded = None
+
+    extra = _parse_manual_grade_extra(r["extra_json"])
+
+    return {
+        "entry_id": str(r["entry_id"] or "").strip(),
+        "student_id": str(r["student_id"] or "").strip(),
+        "course_code": r["course_code"] or "",
+        "course_title": r["course_title"] or "",
+        "units": units,
+        "academic_year": r["academic_year"] or "",
+        "semester": r["semester"] or "",
+        "transmuted_grade": r["transmuted_grade"] or "",
+        "afg": afg,
+        "afg_rounded": afg_rounded,
+        "source_mode": r["source_mode"] or "curriculum",
+        "program_code": r["program_code"] or "",
+        "prescribed_year_level": r["prescribed_year_level"] or "",
+        "prescribed_semester": r["prescribed_semester"] or "",
+        "source_institution": r["source_institution"] or "",
+        "instructor_name": r["instructor_name"] or "",
+        "remarks": r["remarks"] or "",
+        "notes": r["notes"] or "",
+        "verification_status": r["verification_status"] or "Faculty Encoded",
+        "encoded_by_username": r["encoded_by_username"] or "",
+        "encoded_by_name": r["encoded_by_name"] or "",
+        "encoded_by_role": r["encoded_by_role"] or "",
+        "encoded_at_pst": r["encoded_at_pst"] or "",
+        "updated_by_username": r["updated_by_username"] or "",
+        "updated_by_name": r["updated_by_name"] or "",
+        "updated_by_role": r["updated_by_role"] or "",
+        "updated_at_pst": r["updated_at_pst"] or "",
+        "extra": extra,
+    }
+
+
+def list_student_manual_grades_db(student_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Lists manual grade overlay entries (optionally filtered by student_id, case-insensitive trimmed)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.list_student_manual_grades_db(student_id=student_id)
+
+    init_db()
+    conn = get_db_connection()
+    try:
+        if student_id is not None:
+            sid = str(student_id or "").strip()
+            if not sid:
+                return []
+            rows = conn.execute(
+                """
+                SELECT * FROM student_manual_grades
+                WHERE LOWER(TRIM(student_id)) = LOWER(?)
+                ORDER BY academic_year ASC, semester ASC, course_code ASC, encoded_at_pst ASC, entry_id ASC
+                """,
+                (sid,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM student_manual_grades
+                ORDER BY academic_year ASC, semester ASC, course_code ASC, encoded_at_pst ASC, entry_id ASC
+                """
+            ).fetchall()
+        return [_row_to_student_manual_grade_dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def get_student_manual_grade_db(entry_id: str) -> Optional[Dict[str, Any]]:
+    """Loads a single manual grade overlay entry by entry_id from SQLite (or Firestore)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.get_student_manual_grade_db(entry_id)
+
+    eid = str(entry_id or "").strip()
+    if not eid:
+        return None
+    init_db()
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT * FROM student_manual_grades WHERE entry_id = ?", (eid,)
+        ).fetchone()
+        return _row_to_student_manual_grade_dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def save_student_manual_grade_db(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Inserts or updates a manual grade overlay entry in SQLite (or Firestore)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.save_student_manual_grade_db(entry)
+
+    norm = _normalize_student_manual_grade_entry(entry)
+    extra_json = json.dumps(norm["extra"], ensure_ascii=False) if norm["extra"] else "{}"
+    init_db()
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO student_manual_grades (
+                entry_id, student_id, course_code, course_title, units,
+                academic_year, semester, transmuted_grade, afg, afg_rounded,
+                source_mode, program_code, prescribed_year_level, prescribed_semester,
+                source_institution, instructor_name, remarks, notes,
+                verification_status, encoded_by_username, encoded_by_name,
+                encoded_by_role, encoded_at_pst, updated_by_username,
+                updated_by_name, updated_by_role, updated_at_pst, extra_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(entry_id) DO UPDATE SET
+                student_id = excluded.student_id,
+                course_code = excluded.course_code,
+                course_title = excluded.course_title,
+                units = excluded.units,
+                academic_year = excluded.academic_year,
+                semester = excluded.semester,
+                transmuted_grade = excluded.transmuted_grade,
+                afg = excluded.afg,
+                afg_rounded = excluded.afg_rounded,
+                source_mode = excluded.source_mode,
+                program_code = excluded.program_code,
+                prescribed_year_level = excluded.prescribed_year_level,
+                prescribed_semester = excluded.prescribed_semester,
+                source_institution = excluded.source_institution,
+                instructor_name = excluded.instructor_name,
+                remarks = excluded.remarks,
+                notes = excluded.notes,
+                verification_status = excluded.verification_status,
+                updated_by_username = excluded.updated_by_username,
+                updated_by_name = excluded.updated_by_name,
+                updated_by_role = excluded.updated_by_role,
+                updated_at_pst = excluded.updated_at_pst,
+                extra_json = excluded.extra_json
+            """,
+            (
+                norm["entry_id"],
+                norm["student_id"],
+                norm["course_code"],
+                norm["course_title"],
+                norm["units"],
+                norm["academic_year"],
+                norm["semester"],
+                norm["transmuted_grade"],
+                norm["afg"],
+                norm["afg_rounded"],
+                norm["source_mode"],
+                norm["program_code"],
+                norm["prescribed_year_level"],
+                norm["prescribed_semester"],
+                norm["source_institution"],
+                norm["instructor_name"],
+                norm["remarks"],
+                norm["notes"],
+                norm["verification_status"],
+                norm["encoded_by_username"],
+                norm["encoded_by_name"],
+                norm["encoded_by_role"],
+                norm["encoded_at_pst"],
+                norm["updated_by_username"],
+                norm["updated_by_name"],
+                norm["updated_by_role"],
+                norm["updated_at_pst"],
+                extra_json,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM student_manual_grades WHERE entry_id = ?", (norm["entry_id"],)
+        ).fetchone()
+        return _row_to_student_manual_grade_dict(row) if row else norm
+    finally:
+        conn.close()
+
+
+def delete_student_manual_grade_db(entry_id: str) -> bool:
+    """Deletes a manual grade overlay entry by entry_id from SQLite (or Firestore)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.delete_student_manual_grade_db(entry_id)
+
+    eid = str(entry_id or "").strip()
+    if not eid:
+        return False
+    init_db()
+    conn = get_db_connection()
+    try:
+        cur = conn.execute("DELETE FROM student_manual_grades WHERE entry_id = ?", (eid,))
+        conn.commit()
+        return cur.rowcount > 0
     finally:
         conn.close()

@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" sizes="192x192" href="{{ url_for('static', filename='icons/icon-192.png') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='usep-design-tokens.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css', v='20261225c') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css', v='20261225d') }}" />
   <style>
     body {
       background:
@@ -1734,6 +1734,21 @@
                 `;
               }
 
+              const isManualEntry = Boolean(enr.is_manual || String(enr.source || "").toLowerCase() === "manual_external");
+              const srcBadgeHtml = isManualEntry
+                ? `<span class="sm-src-badge is-manual-external">Manual / External</span>`
+                : `<span class="sm-src-badge is-class-record">Class Record</span>`;
+              const manualMetaParts = [];
+              if (isManualEntry && enr.source_institution) {
+                manualMetaParts.push(`Inst: ${escapeHtml(String(enr.source_institution))}`);
+              }
+              if (isManualEntry && enr.notes) {
+                manualMetaParts.push(escapeHtml(String(enr.notes)));
+              }
+              const manualNoteHtml = manualMetaParts.length
+                ? `<div class="sm-manual-note-line">${manualMetaParts.join(" &bull; ")}</div>`
+                : "";
+
               return `
                 <tr>
                   <td><strong>${escapeHtml(enr.course_code || "—")}</strong></td>
@@ -1745,7 +1760,13 @@
                   <td class="usep-tabular-nums">${isGated ? "🔒" : (enr.afg_rounded !== null && enr.afg_rounded !== undefined ? _fmtNum(enr.afg_rounded, 0) : "—")}</td>
                   <td class="usep-tabular-nums"><strong>${isGated ? "🔒" : escapeHtml(enr.transmuted_grade !== null && enr.transmuted_grade !== undefined ? String(enr.transmuted_grade) : "—")}</strong></td>
                   <td class="sm-col-remarks-tor">${remarksHtml}</td>
-                  <td><span class="sm-pill sm-pill-wrap is-neutral">${escapeHtml(enr.record_status || "In Progress")}</span></td>
+                  <td>
+                    <div style="display:flex; flex-direction:column; gap:3px; align-items:flex-start;">
+                      ${srcBadgeHtml}
+                      <span class="sm-pill sm-pill-wrap is-neutral">${escapeHtml(enr.record_status || "In Progress")}</span>
+                      ${manualNoteHtml}
+                    </div>
+                  </td>
                   <td>${cloCellHtml}</td>
                 </tr>
                 ${cloExpandHtml}

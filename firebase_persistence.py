@@ -48,6 +48,7 @@ _ATTENDANCE_CACHE: Dict[str, Tuple[float, int, Dict[str, Any]]] = {}
 _ATTENDANCE_LIST_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
 _ASSESSMENT_UPLOADS_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
 _ASSESSMENT_UPLOAD_ITEM_CACHE: Dict[str, Tuple[float, int, Dict[str, Any]]] = {}
+_MANUAL_GRADES_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
 _COURSE_CHUNK_META: Dict[str, int] = {}
 
 
@@ -141,6 +142,19 @@ def invalidate_assessment_uploads_cache(
         _ASSESSMENT_UPLOADS_CACHE.pop("__all__", None)
 
 
+def invalidate_manual_grades_cache(student_id: Optional[str] = None) -> None:
+    """Clears cached manual grade overlay entries for student_id, or all when None."""
+    with _CACHE_LOCK:
+        if student_id is None:
+            _MANUAL_GRADES_CACHE.clear()
+            return
+        sid = str(student_id or "").strip()
+        if sid:
+            _MANUAL_GRADES_CACHE.pop(sid, None)
+            _MANUAL_GRADES_CACHE.pop(sid.lower(), None)
+        _MANUAL_GRADES_CACHE.pop("__all__", None)
+
+
 def invalidate_all_caches() -> None:
     """Clears all Firestore in-memory TTL caches."""
     global _USERS_CACHE, _STUDENTS_CACHE, _ARCHIVED_CQI_CACHE
@@ -154,6 +168,7 @@ def invalidate_all_caches() -> None:
         _ATTENDANCE_LIST_CACHE.clear()
         _ASSESSMENT_UPLOADS_CACHE.clear()
         _ASSESSMENT_UPLOAD_ITEM_CACHE.clear()
+        _MANUAL_GRADES_CACHE.clear()
         _COURSE_CHUNK_META.clear()
 
 
@@ -2158,3 +2173,149 @@ def delete_assessment_upload_blob_db(upload_id: str) -> bool:
             logger.debug("Chunked blob query cleanup skipped for %s: %s", uid, err)
 
     return deleted
+
+
+# ==============================================================================
+# STUDENT MANUAL GRADES OVERLAY (Firestore collection: student_manual_grades)
+# Isolated from Consolidated Class Records (`courses` collection).
+# ==============================================================================
+
+def _normalize_fs_manual_grade(entry: Dict[str, Any]) -> Dict[str, Any]:
+    import db_persistence as _dbp
+    return _dbp._normalize_student_manual_grade_entry(dict(entry or {}))
+
+
+def _sort_manual_grade_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    rows.sort(
+        key=lambda r: (
+            str(r.get("academic_year") or ""),
+            str(r.get("semester") or ""),
+            str(r.get("course_code") or ""),
+            str(r.get("encoded_at_pst") or ""),
+            str(r.get("entry_id") or ""),
+        )
+    )
+    return rows
+
+
+def list_student_manual_grades_db(student_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Lists manual grade overlay entries from Firestore (case-insensitive trimmed student_id filter)."""
+    sid_low = ""
+    if student_id is not None:
+        sid = str(student_id or "").strip()
+        if not sid:
+            return []
+        sid_low = sid.lower()
+    cache_key = sid_low if sid_low else "__all__"
+    db = _get_db()
+    db_ident = id(db)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _MANUAL_GRADES_CACHE.get(cache_key)
+        if cached is not None:
+            exp, cached_db_id, cached_rows = cached
+            if cached_db_id == db_ident and exp > now:
+                return copy.deepcopy(cached_rows)
+        all_cached = _MANUAL_GRADES_CACHE.get("__all__")
+        if sid_low and all_cached is not None:
+            exp, cached_db_id, cached_all = all_cached
+            if cached_db_id == db_ident and exp > now:
+                filtered = [
+                    copy.deepcopy(r)
+                    for r in cached_all
+                    if str(r.get("student_id") or "").strip().lower() == sid_low
+                ]
+                _MANUAL_GRADES_CACHE[sid_low] = (
+                    exp,
+                    db_ident,
+                    copy.deepcopy(filtered),
+                )
+                return filtered
+
+    all_rows: List[Dict[str, Any]] = []
+    for snap in db.collection("student_manual_grades").stream():
+        if not snap.exists:
+            continue
+        data = snap.to_dict() or {}
+        if not str(data.get("entry_id") or "").strip():
+            data["entry_id"] = snap.id
+        if not str(data.get("student_id") or "").strip():
+            continue
+        try:
+            norm = _normalize_fs_manual_grade(data)
+        except ValueError:
+            continue
+        all_rows.append(norm)
+
+    _sort_manual_grade_rows(all_rows)
+    expires_at = time.monotonic() + DEFAULT_CACHE_TTL_SECONDS
+    with _CACHE_LOCK:
+        _MANUAL_GRADES_CACHE["__all__"] = (
+            expires_at,
+            db_ident,
+            copy.deepcopy(all_rows),
+        )
+        if sid_low:
+            filtered = [
+                r for r in all_rows if str(r.get("student_id") or "").strip().lower() == sid_low
+            ]
+            _MANUAL_GRADES_CACHE[sid_low] = (
+                expires_at,
+                db_ident,
+                copy.deepcopy(filtered),
+            )
+            return copy.deepcopy(filtered)
+    return copy.deepcopy(all_rows)
+
+
+def get_student_manual_grade_db(entry_id: str) -> Optional[Dict[str, Any]]:
+    """Fetches a single manual grade overlay entry by entry_id from Firestore."""
+    eid = str(entry_id or "").strip()
+    if not eid:
+        return None
+    db = _get_db()
+    snap = db.collection("student_manual_grades").document(_safe_doc_id(eid)).get()
+    if not snap.exists:
+        return None
+    data = snap.to_dict() or {}
+    if not str(data.get("entry_id") or "").strip():
+        data["entry_id"] = eid
+    if not str(data.get("student_id") or "").strip():
+        return None
+    return _normalize_fs_manual_grade(data)
+
+
+def save_student_manual_grade_db(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Inserts or updates a manual grade overlay entry in Firestore `student_manual_grades`."""
+    payload = _normalize_fs_manual_grade(entry)
+    db = _get_db()
+    ref = db.collection("student_manual_grades").document(_safe_doc_id(payload["entry_id"]))
+    snap = ref.get()
+    old_sid = None
+    if snap.exists:
+        existing = snap.to_dict() or {}
+        old_sid = str(existing.get("student_id") or "").strip() or None
+        for k in ("encoded_by_username", "encoded_by_name", "encoded_by_role", "encoded_at_pst"):
+            if existing.get(k):
+                payload[k] = existing[k]
+    ref.set(payload)
+    invalidate_manual_grades_cache(student_id=payload["student_id"])
+    if old_sid and old_sid.lower() != payload["student_id"].lower():
+        invalidate_manual_grades_cache(student_id=old_sid)
+    return copy.deepcopy(payload)
+
+
+def delete_student_manual_grade_db(entry_id: str) -> bool:
+    """Deletes a manual grade overlay entry from Firestore `student_manual_grades`."""
+    eid = str(entry_id or "").strip()
+    if not eid:
+        return False
+    db = _get_db()
+    ref = db.collection("student_manual_grades").document(_safe_doc_id(eid))
+    snap = ref.get()
+    existed = snap.exists
+    sid = (snap.to_dict() or {}).get("student_id") if existed else None
+    ref.delete()
+    if existed:
+        invalidate_manual_grades_cache(student_id=sid or None)
+    return bool(existed)

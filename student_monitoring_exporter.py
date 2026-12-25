@@ -72,6 +72,44 @@ def _pst_timestamp(payload: Dict[str, Any]) -> str:
     return time_utils.format_pst(time_utils.now_manila())
 
 
+def _format_enrollment_source_status(enr: Dict[str, Any]) -> str:
+    """Returns a clear provenance label for the TOR Status / Source column."""
+    if enr.get("is_manual"):
+        ver = str(enr.get("verification_status") or enr.get("record_status") or "Faculty Encoded").strip()
+        return f"Manual / External ({ver})"
+    return "Class Record"
+
+
+def _format_manual_detail_subline(enr: Dict[str, Any]) -> str:
+    """Formats optional institution, notes, and audit attribution for manual/external rows."""
+    if not enr.get("is_manual"):
+        return ""
+    parts: List[str] = ["Source: Manual / External Entry"]
+    inst = str(enr.get("source_institution") or "").strip()
+    if inst:
+        parts.append(f"Institution: {inst}")
+    notes = str(enr.get("notes") or "").strip()
+    if notes:
+        parts.append(f"Notes: {notes}")
+    enc = enr.get("encoded_by")
+    enc_name = ""
+    if isinstance(enc, dict):
+        enc_name = str(enc.get("full_name") or enc.get("username") or "").strip()
+    elif enc:
+        enc_name = str(enc).strip()
+    enc_pst = str(enr.get("encoded_at_pst") or "").strip()
+    if enc_name:
+        parts.append(f"Encoded by {enc_name}" + (f" ({enc_pst})" if enc_pst else ""))
+    return " | ".join(parts)
+
+
+SOURCE_LEGEND_TEXT = (
+    "Source Legend:  [Class Record] Auto-synced read-only from Consolidated Class Record.  "
+    "[Manual / External] Faculty- or leadership-encoded external, transferred, or historical grade "
+    "(non-destructive overlay; does not alter Class Records)."
+)
+
+
 def _resolve_cohort_groups(directory_payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     """
     Returns non-empty cohort groups from `directory_payload["cohort_groups"]`,
@@ -390,8 +428,8 @@ def export_student_tor_pdf(tor_record: Dict[str, Any]) -> bytes:
         pdf.set_font("Helvetica", "I", 8.5)
         pdf.cell(0, 8, "No enrolled term records found.", border=1, align="C", new_x="LMARGIN", new_y="NEXT")
 
-    col_headers = ["Code", "Course Title", "Units", "Sec", "Mid", "Fin", "AFG", "Grade", "Remarks", "Status"]
-    col_widths = [18, 48, 11, 16, 12, 12, 13, 13, 21, 26]
+    col_headers = ["Code", "Course Title", "Units", "Sec", "Mid", "Fin", "AFG", "Grade", "Remarks", "Status / Source"]
+    col_widths = [18, 44, 10, 15, 11, 11, 12, 13, 19, 37]  # sum = 190 mm
 
     for t in terms:
         if pdf.get_y() > 245:
@@ -443,11 +481,12 @@ def export_student_tor_pdf(tor_record: Dict[str, Any]) -> bytes:
                 _latin1("-" if is_gated else _fmt_num(enr.get("afg_rounded"), 0, "-")),
                 _latin1("-" if is_gated else str(enr.get("transmuted_grade") or "-")),
                 _latin1(enr.get("remarks") or ""),
-                _latin1(enr.get("record_status") or ""),
+                _latin1(_format_enrollment_source_status(enr)),
             ]
             pdf.set_font("Helvetica", "", 6.3)
             row_h = _pdf_measure_row_height(pdf, vals, col_widths, line_h=3.2, pad_x=0.8, pad_y=0.9, min_h=4.8)
 
+            manual_detail = _format_manual_detail_subline(enr)
             clo_perf = enr.get("clo_performance") if isinstance(enr.get("clo_performance"), dict) else {}
             if clo_perf.get("has_clo_mapping"):
                 clo_line = f"CLO Summary: {clo_perf.get('summary_label', '')}"
@@ -461,7 +500,7 @@ def export_student_tor_pdf(tor_record: Dict[str, Any]) -> bytes:
                     clo_line += " | " + "; ".join(detail_parts)
             else:
                 clo_line = f"CLO Summary: {clo_perf.get('fallback_message') or 'No CLO mapping recorded yet'}"
-            clo_text = _latin1(f"   {clo_line}")
+            clo_text = _latin1(f"   {manual_detail}  ||  {clo_line}") if manual_detail else _latin1(f"   {clo_line}")
             pdf.set_font("Helvetica", "I", 5.9)
             clo_lines = _pdf_count_wrapped_lines(pdf, clo_text, usable_w - 1.6, 3.0)
             clo_h = max(3.8, clo_lines * 3.0 + 1.2)
@@ -511,6 +550,24 @@ def export_student_tor_pdf(tor_record: Dict[str, Any]) -> bytes:
         )
         pdf.cell(0, 4.6, _latin1(t_foot), border=1, fill=True, new_x="LMARGIN", new_y="NEXT")
         pdf.ln(2.5)
+
+    # Source Legend box
+    if pdf.get_y() + 14.0 > pdf.page_break_trigger:
+        pdf.add_page()
+    pdf.set_fill_color(248, 250, 252)
+    pdf.set_draw_color(203, 213, 225)
+    pdf.set_text_color(51, 65, 85)
+    pdf.set_font("Helvetica", "B", 6.5)
+    pdf.multi_cell(
+        usable_w,
+        4.0,
+        _latin1(SOURCE_LEGEND_TEXT),
+        border=1,
+        fill=True,
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.ln(1.8)
 
     # Policy reference note
     pol = tor_record.get("policy") if isinstance(tor_record.get("policy"), dict) else {}
@@ -660,8 +717,8 @@ def export_student_tor_docx(tor_record: Dict[str, Any]) -> bytes:
             )
             rc_val.font.size = Pt(8.2)
 
-        headers = ["Course Code", "Course Title", "Units", "Section", "Mid", "Fin", "AFG", "Grade", "Remarks", "Status"]
-        col_widths_in = [0.72, 1.72, 0.42, 0.62, 0.48, 0.48, 0.46, 0.48, 1.12, 0.90]  # sum = 7.40 in
+        headers = ["Course Code", "Course Title", "Units", "Section", "Mid", "Fin", "AFG", "Grade", "Remarks", "Status / Source"]
+        col_widths_in = [0.70, 1.52, 0.40, 0.58, 0.44, 0.44, 0.44, 0.46, 1.00, 1.42]  # sum = 7.40 in
         enrs = t.get("enrollments") or []
         tbl = doc.add_table(rows=max(1, len(enrs)) + 1, cols=len(headers))
         tbl.style = "Table Grid"
@@ -709,7 +766,7 @@ def export_student_tor_docx(tor_record: Dict[str, Any]) -> bytes:
                 "-" if is_gated else _fmt_num(enr.get("afg_rounded"), 0, "-"),
                 "-" if is_gated else str(enr.get("transmuted_grade") or "-"),
                 str(enr.get("remarks") or ""),
-                str(enr.get("record_status") or ""),
+                _format_enrollment_source_status(enr),
             ]
             row_tr = tbl.rows[r_i]._tr.get_or_add_trPr()
             row_tr.append(OxmlElement("w:cantSplit"))
@@ -743,6 +800,31 @@ def export_student_tor_docx(tor_record: Dict[str, Any]) -> bytes:
                 clo_line = str(clo_perf.get("fallback_message") or "No CLO mapping recorded yet")
             r_line = clo_p.add_run(f"• {prefix}{clo_line}\n")
             r_line.font.size = Pt(7.4)
+            manual_detail = _format_manual_detail_subline(enr)
+            if manual_detail:
+                r_md = clo_p.add_run(f"    {manual_detail}\n")
+                r_md.italic = True
+                r_md.font.size = Pt(7.0)
+                r_md.font.color.rgb = slate
+
+    # Source Legend box at the bottom of the DOCX TOR
+    legend_tbl = doc.add_table(rows=1, cols=1)
+    legend_tbl.style = "Table Grid"
+    legend_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    l_cell = legend_tbl.cell(0, 0)
+    _shade_cell(l_cell, "F8FAFC")
+    lp = l_cell.paragraphs[0]
+    lr_lbl = lp.add_run("Source Legend: ")
+    lr_lbl.bold = True
+    lr_lbl.font.size = Pt(7.8)
+    lr_lbl.font.color.rgb = navy
+    lr_body = lp.add_run(
+        "[Class Record] Auto-synced read-only from Consolidated Class Record. "
+        "[Manual / External] Faculty- or leadership-encoded external, transferred, or historical grade "
+        "(non-destructive overlay; does not alter Class Records)."
+    )
+    lr_body.font.size = Pt(7.6)
+    lr_body.font.color.rgb = slate
 
     buf = io.BytesIO()
     doc.save(buf)

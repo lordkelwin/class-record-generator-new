@@ -56,6 +56,8 @@
       ".srr-btn-pdf{background:#b91c1c;color:#ffffff;}",
       ".srr-btn-docx{background:#1d4ed8;color:#ffffff;}",
       ".srr-btn-xlsx{background:#047857;color:#ffffff;}",
+      ".srr-btn-refresh{background:#0f766e;color:#ffffff;}",
+      "[data-theme='dark'] .srr-btn-refresh{background:#0d9488;color:#f8fafc;}",
       ".srr-btn-close{background:#e2e8f0;color:#0f172a;}",
       "[data-theme='dark'] .srr-btn-close{background:#334155;color:#f8fafc;}",
       ".srr-body-scroll-lock{overflow:hidden !important;}",
@@ -71,6 +73,8 @@
       "[data-theme='dark'] .srr-meta-badge{background:#334155;color:#f1f5f9;border-color:#475569;}",
       ".srr-meta-badge-muted{background:#f1f5f9;color:#475569;border-color:#cbd5e1;}",
       "[data-theme='dark'] .srr-meta-badge-muted{background:rgba(15,23,42,.55);color:#cbd5e1;border-color:#475569;}",
+      ".srr-freshness-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;background:#ecfdf5;color:#065f46;border:1px solid #6ee7b7;white-space:nowrap;}",
+      "[data-theme='dark'] .srr-freshness-badge{background:rgba(16,185,129,.18);color:#6ee7b7;border-color:rgba(52,211,153,.45);}",
       ".srr-modal-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;flex-shrink:0;}",
       ".srr-btn-icon-close{width:34px;height:34px;padding:0;justify-content:center;font-size:20px;line-height:1;background:#e2e8f0;color:#0f172a;border-radius:8px;}",
       "[data-theme='dark'] .srr-btn-icon-close{background:#334155;color:#f8fafc;}",
@@ -119,7 +123,22 @@
       ".srr-ok-pill{display:inline-block;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:700;background:#dcfce7;color:#166534;border:1px solid #86efac;white-space:nowrap;}",
       "[data-theme='dark'] .srr-ok-pill{background:rgba(16,185,129,.18);color:#6ee7b7;border-color:rgba(52,211,153,.4);}",
       ".srr-muted-pill{display:inline-block;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:600;background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;white-space:nowrap;}",
-      "[data-theme='dark'] .srr-muted-pill{background:#1e293b;color:#cbd5e1;border-color:#475569;}"
+      "[data-theme='dark'] .srr-muted-pill{background:#1e293b;color:#cbd5e1;border-color:#475569;}",
+      ".srr-standing-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-top:10px;}",
+      ".srr-standing-card{padding:10px 12px;border-radius:9px;border:1px solid #e2e8f0;background:#f8fafc;}",
+      "[data-theme='dark'] .srr-standing-card{background:#1e293b;border-color:#334155;}",
+      ".srr-standing-label{font-size:10.5px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.03em;}",
+      "[data-theme='dark'] .srr-standing-label{color:#94a3b8;}",
+      ".srr-standing-value{font-size:19px;font-weight:800;color:#1e3a8a;margin-top:2px;}",
+      "[data-theme='dark'] .srr-standing-value{color:#60a5fa;}",
+      ".srr-standing-card.is-warning .srr-standing-value{color:#b45309;}",
+      "[data-theme='dark'] .srr-standing-card.is-warning .srr-standing-value{color:#fbbf24;}",
+      ".srr-standing-card.is-probation .srr-standing-value{color:#c2410c;}",
+      "[data-theme='dark'] .srr-standing-card.is-probation .srr-standing-value{color:#fb923c;}",
+      ".srr-standing-card.is-dismissal .srr-standing-value{color:#b91c1c;}",
+      "[data-theme='dark'] .srr-standing-card.is-dismissal .srr-standing-value{color:#f87171;}",
+      ".srr-standing-card.is-good .srr-standing-value{color:#047857;}",
+      "[data-theme='dark'] .srr-standing-card.is-good .srr-standing-value{color:#34d399;}"
     ].join("\n");
     document.head.appendChild(style);
     _state.stylesInjected = true;
@@ -167,7 +186,8 @@
       format: String(format || "pdf").toLowerCase(),
       program: f.program || "ALL",
       academic_year: f.academic_year || "2026-2027",
-      semester: f.semester || "1st Semester"
+      semester: f.semester || "1st Semester",
+      _ts: String(Date.now())
     });
     return "/api/reports/semestral-program/export?" + params.toString();
   }
@@ -255,6 +275,7 @@
     var s5 = report.clo_assessment_rollups || {};
     var s6 = report.cdio_iga_rollups || {};
     var s7 = report.evidence_and_cqi || {};
+    var s8 = report.student_standing_rollup || {};
     var mid02 = s1.mid02_summary || {};
     var tb = s3.transmuted_breakdown || {};
     var cdio = s6.cdio || {};
@@ -363,6 +384,31 @@
       "</div></div>"
     ].join("");
 
+    // Section 8: Student Academic Standing & Delinquency Rollup
+    var s8Status = s8.status || "Live (Includes Class Records & Manual TOR Entries)";
+    var standingCards = [
+      { label: "Total Students", value: s8.total_students || 0, cls: "" },
+      { label: "Regular", value: s8.regular || 0, cls: "is-good" },
+      { label: "Irregular", value: s8.irregular || 0, cls: "is-warning" },
+      { label: "Good Standing", value: s8.good_standing || 0, cls: "is-good" },
+      { label: "Warning", value: s8.warning || 0, cls: "is-warning" },
+      { label: "Probation", value: s8.probation || 0, cls: "is-probation" },
+      { label: "Dismissal / Under Advisement", value: s8.dismissal || 0, cls: "is-dismissal" },
+      { label: "Residency Alerts", value: s8.residency_alert || 0, cls: "is-warning" }
+    ];
+    var standingGridHtml = standingCards.map(function (c) {
+      return '<div class="srr-standing-card ' + c.cls + '"><div class="srr-standing-label">' + esc(c.label) + '</div><div class="srr-standing-value">' + esc(c.value) + "</div></div>";
+    }).join("");
+    var sec8Note = s8.includes_manual_grades === false
+      ? "Derived from live Class Records."
+      : "Includes live Class Records &amp; Manual / External TOR Entries.";
+    var sec8 = [
+      '<div class="srr-section"><h4>8. Student Academic Standing &amp; Delinquency Rollup</h4>',
+      '<div class="srr-sec-copy"><strong>Status:</strong> ' + statusPill(s8Status) + " &nbsp;|&nbsp; " + sec8Note + "</div>",
+      '<div class="srr-standing-grid">' + standingGridHtml + "</div>",
+      "</div>"
+    ].join("");
+
     // Per-course table
     var courseRowsHtml = rows.length
       ? rows.map(function (r) {
@@ -388,7 +434,7 @@
       "<tbody>" + courseRowsHtml + "</tbody></table></div></div>"
     ].join("");
 
-    return kpiHtml + sec1 + sec2 + sec3 + sec4 + sec5 + sec6 + sec7 + courseTbl;
+    return kpiHtml + sec1 + sec2 + sec3 + sec4 + sec5 + sec6 + sec7 + sec8 + courseTbl;
   }
 
   function showModal(report) {
@@ -401,8 +447,11 @@
     var ayLabel = report.academic_year ? "A.Y. " + report.academic_year : "A.Y. —";
     var semLabel = report.semester || "Term";
     var scopePart = report.scope_label || report.scope || "OBE Scope";
-    var genPart = report.generated_at_pst ? "Generated " + report.generated_at_pst : "";
-    var mutedBadgeText = genPart ? (scopePart + " • " + genPart) : scopePart;
+    var dataAsOf = report.data_as_of_pst || report.generated_at_pst || "";
+    var freshnessBadge = dataAsOf
+      ? '<span class="srr-freshness-badge">Data As Of: ' + esc(dataAsOf) + "</span>"
+      : "";
+    var footerFreshness = dataAsOf ? (" • Data As Of: " + esc(dataAsOf)) : "";
 
     var backdrop = document.createElement("div");
     backdrop.id = "srrModalBackdrop";
@@ -420,10 +469,12 @@
       '        <span class="srr-meta-badge">' + esc(ayLabel) + "</span>",
       '        <span class="srr-meta-badge">' + esc(semLabel) + "</span>",
       '        <span class="srr-meta-badge">' + esc(programLabel) + "</span>",
-      '        <span class="srr-meta-badge srr-meta-badge-muted">' + esc(mutedBadgeText) + "</span>",
+      '        <span class="srr-meta-badge srr-meta-badge-muted">' + esc(scopePart) + "</span>",
+      "        " + freshnessBadge,
       "      </div>",
       "    </div>",
       '    <div class="srr-modal-actions">',
+      '      <button type="button" class="srr-btn srr-btn-refresh" data-srr-refresh="1">↻ Refresh Latest Data</button>',
       '      <button type="button" class="srr-btn srr-btn-pdf" data-srr-export="pdf">Export PDF</button>',
       '      <button type="button" class="srr-btn srr-btn-docx" data-srr-export="docx">Export Word (.docx)</button>',
       '      <button type="button" class="srr-btn srr-btn-xlsx" data-srr-export="xlsx">Export Excel (.xlsx)</button>',
@@ -432,7 +483,7 @@
       "  </div>",
       '  <div class="srr-modal-body" tabindex="0">' + renderReportHtml(report) + "</div>",
       '  <div class="srr-modal-footer">',
-      '    <span class="srr-footer-note">Read-only OBE consolidation snapshot • Scrollable preview</span>',
+      '    <span class="srr-footer-note">Read-only live OBE consolidation snapshot' + footerFreshness + " • Scrollable preview</span>",
       '    <button type="button" class="srr-btn srr-btn-close" data-srr-close="1">Close</button>',
       "  </div>",
       "</div>"
@@ -446,6 +497,43 @@
       var closeTarget = findAttrTarget(ev.target, "data-srr-close");
       if (closeTarget && closeTarget.getAttribute("data-srr-close") === "1") {
         closeModal();
+        return;
+      }
+      var refreshTarget = findAttrTarget(ev.target, "data-srr-refresh");
+      if (refreshTarget && refreshTarget.getAttribute("data-srr-refresh") === "1") {
+        if (refreshTarget.disabled) return;
+        var origRefreshText = refreshTarget.textContent;
+        refreshTarget.disabled = true;
+        refreshTarget.textContent = "Refreshing…";
+        var rf = getSelectedFilters();
+        var rParams = new URLSearchParams({
+          program: report.program_code || rf.program || "ALL",
+          academic_year: report.academic_year || rf.academic_year || "2026-2027",
+          semester: report.semester || rf.semester || "1st Semester",
+          _ts: String(Date.now())
+        });
+        fetch("/api/reports/semestral-program?" + rParams.toString(), {
+          credentials: "same-origin",
+          cache: "no-store"
+        })
+          .then(function (res) {
+            return res.json().then(function (body) {
+              if (!res.ok) {
+                throw new Error((body && body.error) || ("HTTP " + res.status));
+              }
+              return body;
+            });
+          })
+          .then(function (freshReport) {
+            showModal(freshReport);
+          })
+          .catch(function (err) {
+            refreshTarget.disabled = false;
+            refreshTarget.textContent = origRefreshText || "↻ Refresh Latest Data";
+            if (global.alert) {
+              global.alert("Unable to refresh Semestral Program Report: " + (err.message || err));
+            }
+          });
         return;
       }
       var exportTarget = findAttrTarget(ev.target, "data-srr-export");
@@ -509,7 +597,8 @@
     var params = new URLSearchParams({
       program: f.program || "ALL",
       academic_year: f.academic_year || "2026-2027",
-      semester: f.semester || "1st Semester"
+      semester: f.semester || "1st Semester",
+      _ts: String(Date.now())
     });
     return fetch("/api/reports/semestral-program?" + params.toString(), {
       credentials: "same-origin",
@@ -571,6 +660,15 @@
       '<div class="srr-field"><label for="srrProgramSelect">Degree Program</label><select id="srrProgramSelect" class="srr-select"' + lockProg + ">" + progOptions + "</select></div>",
       '<button type="button" id="srrGenerateBtn" class="srr-btn srr-btn-primary">📊 Generate Semestral Program Report</button>'
     ].join("");
+
+    ["srrAcademicYearSelect", "srrSemesterSelect", "srrProgramSelect"].forEach(function (selId) {
+      var selEl = document.getElementById(selId);
+      if (selEl) {
+        selEl.addEventListener("change", function () {
+          _state.lastReport = null;
+        });
+      }
+    });
 
     var btn = document.getElementById("srrGenerateBtn");
     if (btn) {

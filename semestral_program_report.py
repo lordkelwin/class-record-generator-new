@@ -2,7 +2,7 @@
 Semestral Report per Program — Cross-Source Consolidation Engine & White-Paper Exporters.
 
 Strictly READ-ONLY against course documents, SQLite, and Firestore.
-Aggregates 7 institutional OBE data sources for a selected (Program, Academic Year, Semester)
+Aggregates 8 institutional OBE data sources for a selected (Program, Academic Year, Semester)
 with strict 3-tier RBAC scoping:
   - student        -> PermissionError (403)
   - faculty        -> scope="faculty" (owned / co-authored courses only)
@@ -18,7 +18,9 @@ White-paper exporters (zero theme bleed):
 from __future__ import annotations
 
 import io
+import json
 import logging
+import os
 import re
 from collections import Counter, defaultdict
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -287,18 +289,179 @@ def _resolve_rbac_scope(user: Optional[Dict[str, Any]], all_courses: List[Dict[s
     }
 
 
-def _load_courses_readonly(courses: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
-    """Loads full course docs in read-only mode only when `courses` is None."""
+def _format_data_as_of_pst() -> str:
+    """Formats current Asia/Manila time as 'MMM DD, YYYY h:mm:ss A PST' (no leading hour zero)."""
+    dt = time_utils.now_manila()
+    hour = dt.hour % 12 or 12
+    ampm = "AM" if dt.hour < 12 else "PM"
+    return f"{dt.strftime('%b %d, %Y')} {hour}:{dt.strftime('%M:%S')} {ampm} PST"
+
+
+def _invalidate_live_caches() -> None:
+    """Safely invalidates Firestore TTL caches when force_refresh is requested."""
+    modules: List[Any] = []
+    try:
+        import db_persistence
+        modules.append(db_persistence)
+    except Exception:
+        pass
+    try:
+        import firebase_persistence
+        modules.append(firebase_persistence)
+    except Exception:
+        pass
+
+    inv_names = (
+        "invalidate_course_cache",
+        "invalidate_attendance_cache",
+        "invalidate_assessment_uploads_cache",
+        "invalidate_archived_cqi_cache",
+        "invalidate_students_cache",
+        "invalidate_manual_grades_cache",
+    )
+    for mod in modules:
+        for fn_name in inv_names:
+            fn = getattr(mod, fn_name, None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception as exc:
+                    logger.debug("Cache invalidation %s.%s failed: %s", getattr(mod, "__name__", mod), fn_name, exc)
+
+
+def _unwrap_course_doc(doc: Any) -> Optional[Dict[str, Any]]:
+    """Unwraps summary wrappers that store the raw course record in `doc_raw`."""
+    if not isinstance(doc, dict):
+        return None
+    raw = doc.get("doc_raw")
+    if isinstance(raw, dict):
+        return raw
+    return doc
+
+
+def _course_dedup_section_key(doc: Dict[str, Any]) -> Optional[Tuple[str, str, str, str, str]]:
+    """
+    Returns (norm_course_code, norm_section, ay, sem, owner_lower) for deduplicating
+    identical duplicate drafts/revisions of the same class section by the same owner.
+    Returns None when course_code or section is empty so distinct untitled drafts remain intact.
+    """
+    bp = doc.get("blueprint") if isinstance(doc.get("blueprint"), dict) else {}
+    meta = bp.get("metadata") if isinstance(bp.get("metadata"), dict) else {}
+    norm_code = re.sub(r"\s+", " ", str(doc.get("course_code") or meta.get("course_code") or "").strip().upper())
+    norm_sec = re.sub(r"\s+", " ", str(doc.get("section") or meta.get("section") or "").strip().upper())
+    if not norm_code or not norm_sec:
+        return None
+    ay, sem = _extract_course_ay_sem(doc)
+    owner_lower = str(doc.get("owner") or "").strip().lower()
+    return (norm_code, norm_sec, ay, sem, owner_lower)
+
+
+def _deduplicate_course_docs(raw_docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Deduplicates course docs strictly read-only:
+      1) By course_id (preferring fresher `_course_doc_priority_key`)
+      2) By (norm_course_code, norm_section, ay, sem, owner_lower) to eliminate
+         stale duplicate drafts/revisions without collapsing distinct sections/instructors.
+    """
+    by_id: Dict[str, Dict[str, Any]] = {}
+    without_id: List[Dict[str, Any]] = []
+
+    for doc in raw_docs:
+        unwrapped = _unwrap_course_doc(doc)
+        if not unwrapped:
+            continue
+        cid = str(unwrapped.get("id") or unwrapped.get("course_id") or "").strip()
+        if cid:
+            if cid in by_id:
+                by_id[cid] = courses_store._prefer_fresher_course_doc(by_id[cid], unwrapped) or unwrapped
+            else:
+                by_id[cid] = unwrapped
+        else:
+            without_id.append(unwrapped)
+
+    candidates: List[Dict[str, Any]] = list(by_id.values()) + without_id
+    by_section_key: Dict[Tuple[str, str, str, str, str], Dict[str, Any]] = {}
+    passthrough: List[Dict[str, Any]] = []
+
+    for doc in candidates:
+        skey = _course_dedup_section_key(doc)
+        if skey is None:
+            passthrough.append(doc)
+        elif skey in by_section_key:
+            by_section_key[skey] = courses_store._prefer_fresher_course_doc(by_section_key[skey], doc) or doc
+        else:
+            by_section_key[skey] = doc
+
+    return list(by_section_key.values()) + passthrough
+
+
+def _load_courses_readonly(
+    courses: Optional[List[Dict[str, Any]]],
+    force_refresh: bool = False,
+) -> List[Dict[str, Any]]:
+    """
+    Loads full raw course docs strictly READ-ONLY (never calls list_all_workflow_courses,
+    which wraps docs in doc_raw and triggers save_course_doc writes).
+    """
+    raw_docs: List[Dict[str, Any]] = []
     if courses is None:
+        use_fb = False
         try:
-            loaded = courses_store.list_all_workflow_courses()
-            return [d for d in (loaded or []) if isinstance(d, dict)]
+            import db_persistence
+            use_fb = bool(db_persistence._use_firebase())
         except Exception as exc:
-            logger.warning("Failed to list courses for semestral report: %s", exc)
-            return []
-    if isinstance(courses, dict) and isinstance(courses.get("courses"), list):
-        return [d for d in courses["courses"] if isinstance(d, dict)]
-    return [d for d in courses if isinstance(d, dict)]
+            logger.debug("Could not import db_persistence._use_firebase: %s", exc)
+            db_persistence = None  # type: ignore[assignment]
+
+        if use_fb and force_refresh:
+            _invalidate_live_caches()
+
+        # 1. Load directly from DB (Firestore or SQLite)
+        if db_persistence is not None:
+            try:
+                db_loaded = db_persistence.list_all_courses_from_db() or []
+                for d in db_loaded:
+                    unwrapped = _unwrap_course_doc(d)
+                    if unwrapped:
+                        raw_docs.append(unwrapped)
+            except Exception as exc:
+                logger.warning("Failed to list courses from DB for semestral report: %s", exc)
+
+        # 2. ONLY in local (non-Firebase) mode, also scan local JSON files and merge fresher
+        if not use_fb:
+            base_dir = getattr(courses_store, "COURSES_BASE_DIR", "")
+            if base_dir and os.path.exists(base_dir):
+                for uname in os.listdir(base_dir):
+                    user_dir = os.path.join(base_dir, uname)
+                    if not os.path.isdir(user_dir):
+                        continue
+                    for fn in os.listdir(user_dir):
+                        if not fn.endswith(".json"):
+                            continue
+                        fp = os.path.join(user_dir, fn)
+                        try:
+                            with open(fp, "r", encoding="utf-8") as f:
+                                doc = json.load(f)
+                            unwrapped = _unwrap_course_doc(doc)
+                            if unwrapped:
+                                if not (unwrapped.get("id") or unwrapped.get("course_id")):
+                                    unwrapped = dict(unwrapped)
+                                    unwrapped["id"] = fn[:-5]
+                                raw_docs.append(unwrapped)
+                        except Exception:
+                            continue
+    else:
+        source_list = (
+            courses["courses"]
+            if isinstance(courses, dict) and isinstance(courses.get("courses"), list)
+            else courses
+        )
+        for d in (source_list or []):
+            unwrapped = _unwrap_course_doc(d)
+            if unwrapped:
+                raw_docs.append(unwrapped)
+
+    return _deduplicate_course_docs(raw_docs)
 
 
 def _safe_load_attendance_sessions(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -371,8 +534,13 @@ def _course_has_recorded_scores(doc: Dict[str, Any]) -> bool:
     for st in students:
         if not isinstance(st, dict):
             continue
-        scores = st.get("scores")
-        if isinstance(scores, dict) and any(v not in (None, "", " ") for v in scores.values()):
+        for score_key in ("scores", "clo_scores"):
+            scores = st.get(score_key)
+            if isinstance(scores, dict) and any(
+                v is not None and str(v).strip() != "" for v in scores.values()
+            ):
+                return True
+        if models.normalize_student_special_status(st) in ("INC", "DRP"):
             return True
     return False
 
@@ -389,19 +557,79 @@ def _compute_avg_afg(doc: Dict[str, Any]) -> Tuple[Optional[float], List[float]]
     except (TypeError, ValueError):
         passing_pct = 75.0
     ttable = models.build_transmutation_table(passing_pct)
+    has_recorded = _course_has_recorded_scores(doc)
     vals: List[float] = []
     for st in students:
         try:
-            res = models.compute_student_afg_fields(st, cats, ttable)
+            res = models.compute_student_afg_fields(st, cats, meta, ttable=ttable)
             raw_afg = res.get("afg_rounded")
             if raw_afg is not None and res.get("outcome_category") not in ("dropped", "incomplete"):
                 f_val = float(raw_afg)
-                if f_val > 0 or _course_has_recorded_scores(doc):
+                if f_val > 0 or has_recorded:
                     vals.append(f_val)
         except Exception:
             continue
     avg = round(sum(vals) / len(vals), 2) if vals else None
     return avg, vals
+
+
+def _build_student_standing_rollup(
+    user: Dict[str, Any],
+    resolved_program: str,
+    norm_ay: str,
+    norm_sem: str,
+    all_courses: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """
+    Computes Section 8 live student standing & delinquency rollup via lazy import
+    to avoid circular imports with student_monitoring_engine.
+    """
+    try:
+        import student_monitoring_engine
+
+        directory = student_monitoring_engine.get_student_monitoring_directory(
+            user,
+            filters={
+                "program": resolved_program,
+                "academic_year": norm_ay,
+                "semester": norm_sem,
+            },
+            courses_override=all_courses,
+        )
+        kpis = (directory or {}).get("kpis") or {}
+        total_students = int(kpis.get("total_students") or 0)
+        return {
+            "total_students": total_students,
+            "regular": int(kpis.get("regular") or 0),
+            "irregular": int(kpis.get("irregular") or 0),
+            "good_standing": int(kpis.get("good_standing") or 0),
+            "warning": int(kpis.get("warning") or 0),
+            "probation": int(kpis.get("probation") or 0),
+            "dismissal": int(kpis.get("dismissal") or 0),
+            "residency_alert": int(kpis.get("residency_alert") or 0),
+            "includes_manual_grades": True,
+            "status": (
+                "Live (Includes Class Records & Manual TOR Entries)"
+                if total_students > 0
+                else "No Enrolled Students"
+            ),
+        }
+    except PermissionError as exc:
+        logger.debug("Student standing rollup unauthorized for %s: %s", (user or {}).get("username"), exc)
+    except Exception as exc:
+        logger.warning("Failed to compute student standing rollup: %s", exc)
+    return {
+        "total_students": 0,
+        "regular": 0,
+        "irregular": 0,
+        "good_standing": 0,
+        "warning": 0,
+        "probation": 0,
+        "dismissal": 0,
+        "residency_alert": 0,
+        "includes_manual_grades": True,
+        "status": "Unavailable",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -411,12 +639,13 @@ def _compute_avg_afg(doc: Dict[str, Any]) -> Tuple[Optional[float], List[float]]
 def get_semestral_report_options(
     user: Dict[str, Any],
     courses: Optional[List[Dict[str, Any]]] = None,
+    force_refresh: bool = False,
 ) -> Dict[str, Any]:
     """
     Returns RBAC-scoped filter options (Academic Years, Semesters, Degree Programs)
     for the Semestral Report per Program dashboard ribbon.
     """
-    all_courses = _load_courses_readonly(courses)
+    all_courses = _load_courses_readonly(courses, force_refresh=force_refresh)
     scope_info = _resolve_rbac_scope(user, all_courses)
     accessible = scope_info["accessible_courses"]
 
@@ -450,7 +679,7 @@ def get_semestral_report_options(
 
 
 # ---------------------------------------------------------------------------
-# Public API 2: Full 7-Section Consolidation Report
+# Public API 2: Full 8-Section Consolidation Report
 # ---------------------------------------------------------------------------
 
 def build_semestral_program_report(
@@ -459,13 +688,14 @@ def build_semestral_program_report(
     semester: str,
     user: Dict[str, Any],
     courses: Optional[List[Dict[str, Any]]] = None,
+    force_refresh: bool = True,
 ) -> Dict[str, Any]:
     """
-    Consolidates all 7 cross-source sections strictly read-only for the requested
+    Consolidates all 8 cross-source sections strictly read-only for the requested
     (program_code, academic_year, semester) under the caller's RBAC scope.
     Never crashes when sub-reports are missing; reports clear Pending/Not Uploaded/Not Recorded flags.
     """
-    all_courses = _load_courses_readonly(courses)
+    all_courses = _load_courses_readonly(courses, force_refresh=force_refresh)
     scope_info = _resolve_rbac_scope(user, all_courses)
     scope = scope_info["scope"]
     allowed_programs = scope_info["allowed_programs"]
@@ -1025,8 +1255,17 @@ def build_semestral_program_report(
         "cqi_status": STATUS_RECORDED if cqi_submitted > 0 else STATUS_PENDING_SUBMISSION,
     }
 
+    # --- Section 8: Student Academic Standing & Delinquency Rollup ---
+    section_8 = _build_student_standing_rollup(
+        user=user,
+        resolved_program=req_prog,
+        norm_ay=req_ay,
+        norm_sem=req_sem,
+        all_courses=all_courses,
+    )
+
     generated_by = str(user.get("full_name") or user.get("username") or "Academic User").strip()
-    now_pst = time_utils.format_pst(time_utils.now_iso())
+    data_as_of_pst = _format_data_as_of_pst()
 
     return {
         "program_code": req_prog,
@@ -1036,7 +1275,8 @@ def build_semestral_program_report(
         "scope": scope,
         "scope_label": scope_info["scope_label"],
         "generated_by": generated_by,
-        "generated_at_pst": now_pst,
+        "data_as_of_pst": data_as_of_pst,
+        "generated_at_pst": data_as_of_pst,
         "offered_courses_count": offered_count,
         "curriculum_syllabus_compliance": section_1,
         "student_acknowledgment": section_2,
@@ -1045,6 +1285,7 @@ def build_semestral_program_report(
         "clo_assessment_rollups": section_5,
         "cdio_iga_rollups": section_6,
         "evidence_and_cqi": section_7,
+        "student_standing_rollup": section_8,
         "course_rows": course_rows,
         "missing_sources_summary": missing_summary,
     }
@@ -1061,7 +1302,7 @@ def export_semestral_report_pdf(report: Dict[str, Any]) -> bytes:
     prog_lbl = _latin1(report.get("program_label") or report.get("program_code") or "ALL")
     ay_lbl = _latin1(report.get("academic_year") or "")
     sem_lbl = _latin1(report.get("semester") or "")
-    gen_pst = _latin1(report.get("generated_at_pst") or time_utils.format_pst(time_utils.now_iso()))
+    data_as_of_pst = _latin1(report.get("data_as_of_pst") or report.get("generated_at_pst") or _format_data_as_of_pst())
     gen_by = _latin1(report.get("generated_by") or "Academic User")
 
     class _SemestralPDF(FPDF):
@@ -1116,7 +1357,7 @@ def export_semestral_report_pdf(report: Dict[str, Any]) -> bytes:
     pdf.set_font("Helvetica", "", 8)
     pdf.set_text_color(51, 65, 85)
     pdf.cell(100, 4.5, _latin1(f"Program: {prog_lbl} ({report.get('program_code', '')})"))
-    pdf.cell(90, 4.5, _latin1(f"Generated On: {gen_pst}"), align="R", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(90, 4.5, _latin1(f"Data As Of: {data_as_of_pst}"), align="R", new_x="LMARGIN", new_y="NEXT")
     pdf.cell(100, 4.5, _latin1(f"Term: {sem_lbl}  |  A.Y. {ay_lbl}"))
     pdf.cell(90, 4.5, _latin1(f"Prepared By: {gen_by}"), align="R", new_x="LMARGIN", new_y="NEXT")
     pdf.cell(0, 4.5, _latin1(f"Scope: {report.get('scope_label') or report.get('scope')}"), new_x="LMARGIN", new_y="NEXT")
@@ -1129,6 +1370,7 @@ def export_semestral_report_pdf(report: Dict[str, Any]) -> bytes:
     s5 = report.get("clo_assessment_rollups") or {}
     s6 = report.get("cdio_iga_rollups") or {}
     s7 = report.get("evidence_and_cqi") or {}
+    s8 = report.get("student_standing_rollup") or {}
 
     # 1. Curriculum & Syllabus Compliance
     _section_heading("1", "Curriculum & Syllabus Compliance")
@@ -1246,6 +1488,29 @@ def export_semestral_report_pdf(report: Dict[str, Any]) -> bytes:
         rev_txt = ", ".join(f"{k.replace('_', ' ').title()}: {v}" for k, v in sorted(rev.items()))
         pdf.multi_cell(0, 4.5, _latin1(f"CQI Revisit Statuses: {rev_txt}"))
 
+    # 8. Student Academic Standing & Delinquency Rollup
+    _section_heading("8", "Student Academic Standing & Delinquency Rollup")
+    _kv_row([
+        ("Total Students", str(s8.get("total_students", 0))),
+        ("Regular", str(s8.get("regular", 0))),
+        ("Irregular", str(s8.get("irregular", 0))),
+        ("Good Standing", str(s8.get("good_standing", 0))),
+    ])
+    _kv_row([
+        ("Warning", str(s8.get("warning", 0))),
+        ("Probation", str(s8.get("probation", 0))),
+        ("Dismissal / Advisement", str(s8.get("dismissal", 0))),
+        ("Residency Alerts", str(s8.get("residency_alert", 0))),
+    ])
+    pdf.set_font("Helvetica", "I", 7)
+    pdf.set_text_color(71, 85, 105)
+    s8_status = s8.get("status") or "Unavailable"
+    pdf.multi_cell(
+        0,
+        4.2,
+        _latin1(f"Status: {s8_status}. Note: Standing rollup includes live Class Record grades and Manual/External Transcript (TOR) entries."),
+    )
+
     # Page 2 (Landscape): Per-Course Consolidated Matrix
     pdf.add_page(orientation="L")
     pdf.set_font("Helvetica", "B", 9.5)
@@ -1327,8 +1592,9 @@ def export_semestral_report_docx(report: Dict[str, Any]) -> bytes:
     meta_tbl = doc.add_table(rows=2, cols=2)
     meta_tbl.style = "Table Grid"
     meta_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    data_as_of = report.get("data_as_of_pst") or report.get("generated_at_pst") or ""
     meta_cells = [
-        (f"Program: {report.get('program_label', report.get('program_code', ''))}", f"Generated On: {report.get('generated_at_pst', '')}"),
+        (f"Program: {report.get('program_label', report.get('program_code', ''))}", f"Data As Of: {data_as_of}"),
         (f"Term: {report.get('semester', '')} | A.Y. {report.get('academic_year', '')}", f"Prepared By: {report.get('generated_by', '')} ({report.get('scope', '')})"),
     ]
     for r_idx, (left, right) in enumerate(meta_cells):
@@ -1417,6 +1683,20 @@ def export_semestral_report_docx(report: Dict[str, Any]) -> bytes:
         ("CQI Revisit Statuses", ", ".join(f"{k}: {v}" for k, v in (s7.get("cqi_revisit_statuses") or {}).items()) or "None"),
     ])
 
+    s8 = report.get("student_standing_rollup") or {}
+    _add_kv_section("8. Student Academic Standing & Delinquency Rollup", [
+        ("Total Students", str(s8.get("total_students", 0))),
+        ("Regular", str(s8.get("regular", 0))),
+        ("Irregular", str(s8.get("irregular", 0))),
+        ("Good Standing", str(s8.get("good_standing", 0))),
+        ("Warning", str(s8.get("warning", 0))),
+        ("Probation", str(s8.get("probation", 0))),
+        ("Dismissal / Under Advisement", str(s8.get("dismissal", 0))),
+        ("Residency Alerts", str(s8.get("residency_alert", 0))),
+        ("Status", str(s8.get("status", "Unavailable"))),
+        ("Note", "Includes live Class Record grades and Manual/External Transcript (TOR) entries."),
+    ])
+
     h_courses = doc.add_heading("Per-Course Consolidated Matrix", level=2)
     for run in h_courses.runs:
         run.font.color.rgb = navy
@@ -1496,6 +1776,8 @@ def export_semestral_report_xlsx(report: Dict[str, Any]) -> bytes:
     s5 = report.get("clo_assessment_rollups") or {}
     s6 = report.get("cdio_iga_rollups") or {}
     s7 = report.get("evidence_and_cqi") or {}
+    s8 = report.get("student_standing_rollup") or {}
+    data_as_of = report.get("data_as_of_pst") or report.get("generated_at_pst") or ""
 
     # Sheet 1: Summary
     ws1 = wb.active
@@ -1513,7 +1795,8 @@ def export_semestral_report_xlsx(report: Dict[str, Any]) -> bytes:
         ("Semester", report.get("semester", "")),
         ("RBAC Scope", report.get("scope_label", report.get("scope", ""))),
         ("Generated By", report.get("generated_by", "")),
-        ("Generated At (PST)", report.get("generated_at_pst", "")),
+        ("Data As Of (PST)", data_as_of),
+        ("Generated At (PST)", report.get("generated_at_pst", data_as_of)),
         ("Offered Courses", s1.get("offered_courses", 0)),
         ("Approved Syllabi", f"{s1.get('approved_count', 0)} ({s1.get('approved_pct', 0.0):.1f}%)"),
         ("Avg Review Turnaround (Days)", s1.get("avg_review_turnaround_days") if s1.get("avg_review_turnaround_days") is not None else "N/A"),
@@ -1527,6 +1810,14 @@ def export_semestral_report_xlsx(report: Dict[str, Any]) -> bytes:
         ("IGA Avg Attainment %", (s6.get("iga") or {}).get("avg_attainment_pct") if (s6.get("iga") or {}).get("avg_attainment_pct") is not None else "N/A"),
         ("Upload Slots Completed / Total", f"{s7.get('upload_slots_completed', 0)} / {s7.get('upload_slots_total', 0)} ({s7.get('upload_completion_pct', 0.0):.1f}%)"),
         ("CQI Plans Submitted / Pending", f"{s7.get('cqi_plans_submitted', 0)} / {s7.get('cqi_plans_pending', 0)}"),
+        ("Section 8: Total Students", s8.get("total_students", 0)),
+        ("Section 8: Regular / Irregular", f"{s8.get('regular', 0)} / {s8.get('irregular', 0)}"),
+        ("Section 8: Good Standing", s8.get("good_standing", 0)),
+        ("Section 8: Warning / Probation", f"{s8.get('warning', 0)} / {s8.get('probation', 0)}"),
+        ("Section 8: Dismissal / Under Advisement", s8.get("dismissal", 0)),
+        ("Section 8: Residency Alerts", s8.get("residency_alert", 0)),
+        ("Section 8: Status", s8.get("status", "Unavailable")),
+        ("Section 8: Includes Manual/External TOR", "Yes" if s8.get("includes_manual_grades", True) else "No"),
     ]
     for k, v in summary_rows:
         ws1.append([k, v])
@@ -1647,6 +1938,25 @@ def export_semestral_report_xlsx(report: Dict[str, Any]) -> bytes:
         ws5.cell(ws5.max_row, 1).fill = sub_fill
     for rk, rv in (s7.get("cqi_revisit_statuses") or {}).items():
         ws5.append([f"CQI Revisit: {rk}", rv])
+    ws5.append([])
+    ws5.append(["Section 8: Student Academic Standing & Delinquency Rollup", "Value"])
+    _style_header_row(ws5, ws5.max_row, 2)
+    standing_rows = [
+        ("Total Students", s8.get("total_students", 0)),
+        ("Regular", s8.get("regular", 0)),
+        ("Irregular", s8.get("irregular", 0)),
+        ("Good Standing", s8.get("good_standing", 0)),
+        ("Warning", s8.get("warning", 0)),
+        ("Probation", s8.get("probation", 0)),
+        ("Dismissal / Under Advisement", s8.get("dismissal", 0)),
+        ("Residency Alerts", s8.get("residency_alert", 0)),
+        ("Status", s8.get("status", "Unavailable")),
+        ("Includes Manual/External TOR Entries", "Yes" if s8.get("includes_manual_grades", True) else "No"),
+    ]
+    for k, v in standing_rows:
+        ws5.append([k, v])
+        ws5.cell(ws5.max_row, 1).font = bold_font
+        ws5.cell(ws5.max_row, 1).fill = sub_fill
     _auto_fit(ws5)
 
     buf = io.BytesIO()

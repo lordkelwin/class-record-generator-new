@@ -19,6 +19,7 @@ import logging
 import math
 import os
 import re
+import uuid
 from collections import Counter, defaultdict
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -58,6 +59,67 @@ DEFAULT_DELINQUENCY_POLICY: Dict[str, Any] = {
 
 POLICY_EDIT_ROLES: Set[str] = {"program_head", "qa_head", "associate_dean", "dean", "admin"}
 COLLEGE_OVERSIGHT_ROLES: Set[str] = {"qa_head", "associate_dean", "dean", "admin", "staff"}
+MANUAL_GRADE_MANAGE_ROLES: Set[str] = {"faculty", "program_head", "qa_head", "associate_dean", "dean", "admin"}
+
+ALLOWED_MANUAL_GRADES: Tuple[str, ...] = (
+    "1.00", "1.25", "1.50", "1.75", "2.00", "2.25", "2.50", "2.75", "3.00", "5.00", "INC", "DRP"
+)
+_PASSING_MANUAL_GRADES: Set[str] = {
+    "1.00", "1.25", "1.50", "1.75", "2.00", "2.25", "2.50", "2.75", "3.00"
+}
+ALLOWED_VERIFICATION_STATUSES: Tuple[str, ...] = ("Faculty Encoded", "Verified")
+ALLOWED_SOURCE_MODES: Tuple[str, ...] = ("curriculum", "custom")
+
+
+class DuplicateGradeError(ValueError):
+    """Raised when a manual/external grade conflicts with an existing grade in the same term (HTTP 409)."""
+
+
+def _normalize_manual_grade(raw: Any) -> str:
+    """
+    Normalizes a manual/external grade string or number into one of `ALLOWED_MANUAL_GRADES`.
+    Examples: `"1.5"` -> `"1.50"`, `"3"` -> `"3.00"`, `"inc"` -> `"INC"`, `"drp"` -> `"DRP"`.
+    Rejects invalid values with `ValueError`.
+    """
+    if isinstance(raw, bool) or raw is None:
+        raise ValueError(f"Grade is required. Allowed values: {', '.join(ALLOWED_MANUAL_GRADES)}.")
+    s = str(raw).strip().upper()
+    if not s:
+        raise ValueError(f"Grade is required. Allowed values: {', '.join(ALLOWED_MANUAL_GRADES)}.")
+    if s in ("INC", "DRP"):
+        return s
+    try:
+        num = float(s)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"Invalid grade '{raw}'. Allowed values: {', '.join(ALLOWED_MANUAL_GRADES)}."
+        ) from exc
+    if math.isnan(num) or math.isinf(num):
+        raise ValueError(
+            f"Invalid grade '{raw}'. Allowed values: {', '.join(ALLOWED_MANUAL_GRADES)}."
+        )
+    formatted = f"{num:.2f}"
+    if formatted not in ALLOWED_MANUAL_GRADES:
+        raise ValueError(
+            f"Invalid grade '{raw}'. Allowed values: {', '.join(ALLOWED_MANUAL_GRADES)}."
+        )
+    return formatted
+
+
+def _derive_manual_outcome(transmuted_grade: str) -> Tuple[str, str]:
+    """Maps a normalized manual grade to `(outcome_category, remarks)`."""
+    norm = _normalize_manual_grade(transmuted_grade)
+    if norm in _PASSING_MANUAL_GRADES:
+        return ("passed", "Passed")
+    if norm == "5.00":
+        return ("failed", "Failed")
+    if norm == "INC":
+        return ("incomplete", "INC")
+    return ("dropped", "DRP")
+
+
+def _pst_now_with_seconds() -> str:
+    return time_utils.format_pst(time_utils.now_manila(), "%b %d, %Y %I:%M:%S %p PST")
 
 SEMESTER_ORDER_MAP: Dict[str, int] = {
     "1st Semester": 0,
@@ -374,6 +436,21 @@ def update_delinquency_policy(
 # Task 2.2: RBAC Scoping
 # ---------------------------------------------------------------------------
 
+def can_manage_manual_grades(user: Optional[Dict[str, Any]]) -> bool:
+    """
+    Returns True for authorized faculty and academic leadership roles:
+      faculty, program_head, qa_head, associate_dean, dean, admin.
+    Returns False for students, pure staff, or unauthenticated users.
+    """
+    if not isinstance(user, dict) or not str(user.get("username") or "").strip():
+        return False
+    base_role = str(user.get("role") or "").strip().lower()
+    if base_role == "student" or user.get("is_pure_staff"):
+        return False
+    merged = _user_merged_roles(user)
+    return bool(merged.intersection(MANUAL_GRADE_MANAGE_ROLES))
+
+
 def resolve_monitoring_scope(
     user: Optional[Dict[str, Any]],
     all_courses: List[Dict[str, Any]],
@@ -397,6 +474,7 @@ def resolve_monitoring_scope(
         raise PermissionError("Forbidden: Students cannot access other students' academic monitoring records.")
 
     courses_list = [d for d in (all_courses or []) if isinstance(d, dict)]
+    can_manage = can_manage_manual_grades(user)
 
     # College-wide oversight
     if merged_roles.intersection(COLLEGE_OVERSIGHT_ROLES):
@@ -413,6 +491,7 @@ def resolve_monitoring_scope(
             "accessible_courses": list(courses_list),
             "can_export_summary": True,
             "can_edit_policy": (not pure_staff) and can_edit_delinquency_policy(user),
+            "can_manage_manual_grades": can_manage,
         }
 
     # Program Head
@@ -438,6 +517,7 @@ def resolve_monitoring_scope(
             "accessible_courses": accessible,
             "can_export_summary": True,
             "can_edit_policy": True,
+            "can_manage_manual_grades": can_manage,
         }
 
     # Faculty (strict course/section isolation)
@@ -458,6 +538,7 @@ def resolve_monitoring_scope(
         "accessible_courses": accessible,
         "can_export_summary": False,
         "can_edit_policy": False,
+        "can_manage_manual_grades": can_manage,
     }
 
 
@@ -494,29 +575,65 @@ def _load_all_courses_readonly(
     except Exception as exc:
         logger.debug("Read-only DB course scan failed: %s", exc)
 
-    base_dir = getattr(courses_store, "COURSES_BASE_DIR", "")
-    if base_dir and os.path.exists(base_dir):
-        for root, _, files in os.walk(base_dir):
-            for fn in files:
-                if not fn.endswith(".json"):
-                    continue
-                fp = os.path.join(root, fn)
-                try:
-                    with open(fp, "r", encoding="utf-8") as f:
-                        doc = json.load(f)
-                    if not isinstance(doc, dict):
+    if not db_persistence._use_firebase():
+        base_dir = getattr(courses_store, "COURSES_BASE_DIR", "")
+        if base_dir and os.path.exists(base_dir):
+            for root, _, files in os.walk(base_dir):
+                for fn in files:
+                    if not fn.endswith(".json"):
                         continue
-                    cid = str(doc.get("id") or doc.get("course_id") or fn[:-5]).strip()
-                    if not cid:
+                    fp = os.path.join(root, fn)
+                    try:
+                        with open(fp, "r", encoding="utf-8") as f:
+                            doc = json.load(f)
+                        if not isinstance(doc, dict):
+                            continue
+                        cid = str(doc.get("id") or doc.get("course_id") or fn[:-5]).strip()
+                        if not cid:
+                            continue
+                        if cid not in docs_by_id:
+                            docs_by_id[cid] = doc
+                        else:
+                            docs_by_id[cid] = courses_store._prefer_fresher_course_doc(docs_by_id[cid], doc) or doc
+                    except Exception:
                         continue
-                    if cid not in docs_by_id:
-                        docs_by_id[cid] = doc
-                    else:
-                        docs_by_id[cid] = courses_store._prefer_fresher_course_doc(docs_by_id[cid], doc) or doc
-                except Exception:
-                    continue
 
     return list(docs_by_id.values())
+
+
+def _load_manual_grades_readonly(
+    target_student_id: Optional[str] = None,
+    manual_grades_override: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Loads manual/external transcript grade overlay entries strictly READ-ONLY.
+    Gracefully returns `[]` if the DB helper is absent or raises an error.
+    """
+    norm_target = student_store.normalize_student_id(str(target_student_id or "")) if target_student_id else None
+
+    if manual_grades_override is not None:
+        raw_list = [e for e in (manual_grades_override or []) if isinstance(e, dict)]
+    else:
+        list_fn = getattr(db_persistence, "list_student_manual_grades_db", None)
+        if not callable(list_fn):
+            return []
+        try:
+            loaded = list_fn(student_id=norm_target) if norm_target else list_fn()
+            raw_list = [e for e in (loaded or []) if isinstance(e, dict)]
+        except Exception as exc:
+            logger.debug("Read-only manual grades load failed: %s", exc)
+            return []
+
+    if not norm_target:
+        return raw_list
+
+    target_low = norm_target.lower()
+    out: List[Dict[str, Any]] = []
+    for entry in raw_list:
+        sid = student_store.normalize_student_id(str(entry.get("student_id") or ""))
+        if sid and sid.lower() == target_low:
+            out.append(entry)
+    return out
 
 
 def _load_all_students_readonly(
@@ -1106,6 +1223,136 @@ def _build_enrollment_dict(
         "survey_completed": survey_completed,
         "survey_gated": survey_gated,
         "clo_performance": clo_perf,
+        "source": "class_record",
+        "source_label": "Class Record",
+        "is_manual": False,
+        "editable": False,
+        "entry_id": None,
+        "notes": "",
+        "source_institution": "",
+        "verification_status": "Class Record",
+    }
+
+
+def _build_manual_enrollment_dict(
+    entry: Dict[str, Any],
+    can_edit: bool = False,
+) -> Dict[str, Any]:
+    """Converts a persisted `student_manual_grades` overlay record into the exact TOR enrollment schema."""
+    entry_id = str(entry.get("entry_id") or "").strip()
+    t_grade_raw = entry.get("transmuted_grade")
+    try:
+        transmuted_grade = _normalize_manual_grade(t_grade_raw)
+        outcome_cat, remarks = _derive_manual_outcome(transmuted_grade)
+    except ValueError:
+        transmuted_grade = str(t_grade_raw or "").strip().upper()
+        if transmuted_grade == "INC":
+            outcome_cat, remarks = "incomplete", "INC"
+        elif transmuted_grade == "DRP":
+            outcome_cat, remarks = "dropped", "DRP"
+        elif transmuted_grade == "5.00":
+            outcome_cat, remarks = "failed", "Failed"
+        else:
+            outcome_cat, remarks = "passed", str(entry.get("remarks") or "Passed")
+
+    try:
+        units = round(float(entry.get("units") or 0.0), 1)
+    except (TypeError, ValueError):
+        units = 0.0
+
+    afg_val = entry.get("afg")
+    if afg_val is not None and afg_val != "":
+        try:
+            afg_float: Optional[float] = float(afg_val)
+        except (TypeError, ValueError):
+            afg_float = None
+    else:
+        afg_float = None
+
+    afg_r_val = entry.get("afg_rounded")
+    if afg_r_val is not None and afg_r_val != "":
+        try:
+            afg_rounded: Optional[int] = int(round(float(afg_r_val)))
+        except (TypeError, ValueError):
+            afg_rounded = None
+    elif afg_float is not None:
+        afg_rounded = models.round_afg_half_up(afg_float)
+    else:
+        afg_rounded = None
+
+    ver_status = str(entry.get("verification_status") or "Faculty Encoded").strip()
+    if ver_status not in ALLOWED_VERIFICATION_STATUSES:
+        ver_status = "Faculty Encoded"
+
+    source_mode = str(entry.get("source_mode") or "External").strip() or "External"
+    prog_raw = str(entry.get("program_code") or "").strip()
+    prog_code = cdio_iga_engine.normalize_program_bs(prog_raw) if prog_raw else "BSEE"
+    ay_norm = semestral_program_report._normalize_academic_year(str(entry.get("academic_year") or "")) or str(entry.get("academic_year") or "").strip()
+    sem_norm = semestral_program_report._normalize_semester(str(entry.get("semester") or "")) or str(entry.get("semester") or "").strip()
+
+    enc_user = str(entry.get("encoded_by_username") or "").strip()
+    enc_name = str(entry.get("encoded_by_name") or enc_user or "").strip()
+    enc_role = str(entry.get("encoded_by_role") or "").strip()
+    encoded_by = {
+        "username": enc_user,
+        "full_name": enc_name,
+        "role": enc_role,
+    }
+
+    upd_user = str(entry.get("updated_by_username") or "").strip()
+    updated_by: Optional[Dict[str, str]] = None
+    if upd_user:
+        updated_by = {
+            "username": upd_user,
+            "full_name": str(entry.get("updated_by_name") or upd_user).strip(),
+            "role": str(entry.get("updated_by_role") or "").strip(),
+        }
+
+    return {
+        "source": "manual_external",
+        "source_label": "Manual / External Entry",
+        "is_manual": True,
+        "editable": bool(can_edit),
+        "entry_id": entry_id,
+        "course_id": entry_id,
+        "course_code": str(entry.get("course_code") or "").strip(),
+        "course_title": str(entry.get("course_title") or "").strip(),
+        "units": units,
+        "section": source_mode,
+        "source_mode": source_mode,
+        "source_institution": str(entry.get("source_institution") or "").strip(),
+        "instructor": str(entry.get("instructor_name") or "").strip(),
+        "program_code": prog_code,
+        "academic_year": ay_norm,
+        "semester": sem_norm,
+        "prescribed_year_level": str(entry.get("prescribed_year_level") or "").strip(),
+        "prescribed_semester": str(entry.get("prescribed_semester") or "").strip(),
+        "midterm_grade": None,
+        "final_grade": None,
+        "afg": afg_float,
+        "afg_rounded": afg_rounded,
+        "transmuted_grade": transmuted_grade,
+        "remarks": remarks,
+        "outcome_category": outcome_cat,
+        "notes": str(entry.get("notes") or "").strip(),
+        "verification_status": ver_status,
+        "record_status": ver_status,
+        "is_finalized": (ver_status == "Verified"),
+        "survey_completed": True,
+        "survey_gated": False,
+        "encoded_by": encoded_by,
+        "encoded_at_pst": str(entry.get("encoded_at_pst") or "").strip(),
+        "updated_by": updated_by,
+        "updated_at_pst": str(entry.get("updated_at_pst") or "").strip() or None,
+        "clo_performance": {
+            "has_clo_mapping": False,
+            "clos": [],
+            "met_count": 0,
+            "total_clos": 0,
+            "avg_score_pct": None,
+            "summary_label": "External / Manual Grade (No CLO breakdown)",
+            "fallback_message": "External / Manual Grade (No CLO breakdown)",
+        },
     }
 
 
@@ -1499,6 +1746,8 @@ def _evaluate_student_tor(
         "elapsed_years": residency_years,
     }
 
+    manual_grades_count = sum(1 for e in enrollments if e.get("is_manual"))
+
     return {
         "student_id": student_id,
         "student_name": student_name,
@@ -1506,6 +1755,7 @@ def _evaluate_student_tor(
         "program_code": program_code,
         "year_level": year_level,
         "is_self_view": bool(apply_survey_gate),
+        "manual_grades_count": manual_grades_count,
         "standing": current_standing,
         "current_standing": current_standing,
         "standing_reasons": current_standing_reasons,
@@ -1571,6 +1821,532 @@ def _collect_student_enrollments_from_courses(
     return enr_by_sid, roster_by_sid
 
 
+def _merge_manual_grades_into_map(
+    enr_by_sid: Dict[str, List[Dict[str, Any]]],
+    roster_by_sid: Dict[str, Dict[str, Any]],
+    profiles: Dict[str, Dict[str, Any]],
+    manual_entries: List[Dict[str, Any]],
+    can_edit: bool = False,
+    allow_new_students_for_scope: Optional[str] = None,
+    allowed_programs: Optional[List[str]] = None,
+) -> None:
+    """
+    Merges manual/external grade overlay entries into `enr_by_sid` in place.
+    Respects RBAC scope when deciding whether manual-only entries for students with zero
+    Class Records should appear in the directory.
+    """
+    if not manual_entries:
+        return
+
+    existing_key_by_low: Dict[str, str] = {k.lower(): k for k in enr_by_sid}
+    profiles_key_by_low: Dict[str, str] = {k.lower(): k for k in profiles}
+    allowed_prog_set = {cdio_iga_engine.normalize_program_bs(p) for p in (allowed_programs or []) if p}
+
+    for entry in manual_entries:
+        norm_sid = student_store.normalize_student_id(str(entry.get("student_id") or ""))
+        if not norm_sid:
+            continue
+        low_sid = norm_sid.lower()
+        target_key = existing_key_by_low.get(low_sid)
+
+        if target_key is None:
+            if allow_new_students_for_scope is None:
+                continue
+            if allow_new_students_for_scope == "faculty":
+                # Strict course/section isolation: faculty never see manual-only students outside their roster.
+                continue
+            if allow_new_students_for_scope == "program_head":
+                e_prog = cdio_iga_engine.normalize_program_bs(str(entry.get("program_code") or "")) if entry.get("program_code") else ""
+                if not e_prog or e_prog not in allowed_prog_set:
+                    continue
+            prof_key = profiles_key_by_low.get(low_sid)
+            if allow_new_students_for_scope != "student_self" and prof_key is None:
+                continue
+            target_key = prof_key or norm_sid
+            existing_key_by_low[low_sid] = target_key
+            if target_key not in roster_by_sid:
+                prof = profiles.get(target_key) or {}
+                roster_by_sid[target_key] = dict(prof) if isinstance(prof, dict) else {"student_id": target_key}
+
+        enr_by_sid[target_key].append(_build_manual_enrollment_dict(entry, can_edit=can_edit))
+
+
+# ---------------------------------------------------------------------------
+# Curriculum Course Catalog & Manual Grade CRUD API
+# ---------------------------------------------------------------------------
+
+def get_curriculum_course_catalog(program_code: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Returns deduplicated curriculum course options from `curriculum_flowchart.build_curriculum_graph`
+    sorted by `(year_level, semester, course_code)`.
+    """
+    raw_prog = str(program_code or "").strip()
+    is_all = (not raw_prog) or raw_prog.upper() in ("ALL", "*")
+
+    if is_all:
+        catalog_progs = [
+            str(p.get("code") or "").strip()
+            for p in (getattr(cdio_iga_engine, "PROGRAM_DISPLAY_CATALOG", []) or [])
+            if str(p.get("code") or "").strip()
+        ] or ["BSEE"]
+        resp_prog = "ALL"
+    else:
+        norm_prog = cdio_iga_engine.normalize_program_bs(raw_prog) or "BSEE"
+        catalog_progs = [norm_prog]
+        resp_prog = norm_prog
+
+    dedup_courses: Dict[str, Dict[str, Any]] = {}
+    for p_code in catalog_progs:
+        try:
+            graph = curriculum_flowchart.build_curriculum_graph(p_code)
+        except Exception as exc:
+            logger.debug("Failed building curriculum catalog for %s: %s", p_code, exc)
+            continue
+        courses_map = (graph or {}).get("courses_by_code") or {}
+        if not isinstance(courses_map, dict):
+            continue
+        for c_key, c_info in courses_map.items():
+            if not isinstance(c_info, dict):
+                continue
+            code = str(c_info.get("code") or c_key or "").strip()
+            if not code:
+                continue
+            canon = re.sub(r"\s+", " ", code.upper()).strip()
+            if canon in dedup_courses:
+                continue
+            units_val = plan_of_study_engine._safe_float_units(c_info)
+            if units_val <= 0:
+                raw_u = c_info.get("units_numeric") or c_info.get("units")
+                try:
+                    units_val = float(raw_u) if raw_u is not None else 0.0
+                except (TypeError, ValueError):
+                    units_val = 0.0
+            dedup_courses[canon] = {
+                "course_code": code,
+                "course_title": str(c_info.get("title") or "").strip(),
+                "units": round(float(units_val), 1),
+                "year_level": str(c_info.get("year_level") or "").strip(),
+                "semester": str(c_info.get("semester") or "").strip(),
+                "program_code": p_code,
+            }
+
+    sorted_courses = sorted(
+        dedup_courses.values(),
+        key=lambda c: (
+            str(c.get("year_level") or ""),
+            SEMESTER_ORDER_MAP.get(str(c.get("semester") or ""), 99),
+            str(c.get("course_code") or ""),
+        ),
+    )
+    return {
+        "program_code": resp_prog,
+        "courses": sorted_courses,
+    }
+
+
+def _compact_course_key(code: str, graph: Optional[Dict[str, Any]] = None) -> str:
+    canon = _resolve_canonical_code(code, graph)
+    return re.sub(r"[^A-Z0-9]+", "", str(canon or code or "").upper())
+
+
+def _check_manual_grade_duplicate(
+    student_id: str,
+    course_code: str,
+    academic_year: str,
+    semester: str,
+    class_record_enrollments: List[Dict[str, Any]],
+    existing_manual_entries: List[Dict[str, Any]],
+    graph: Optional[Dict[str, Any]] = None,
+    exclude_entry_id: Optional[str] = None,
+) -> None:
+    """
+    Prevents duplicate grades for the same `(student_id, canonical_course_code, normalized_ay, normalized_sem)`
+    across BOTH live Class Records AND existing manual/external overlay entries.
+    Retakes in a different academic year or semester are explicitly permitted.
+    """
+    target_key = _compact_course_key(course_code, graph)
+    norm_ay = semestral_program_report._normalize_academic_year(academic_year)
+    norm_sem = semestral_program_report._normalize_semester(semester)
+    excl = str(exclude_entry_id or "").strip()
+
+    for enr in class_record_enrollments:
+        if enr.get("is_manual"):
+            continue
+        e_ay = semestral_program_report._normalize_academic_year(str(enr.get("academic_year") or ""))
+        e_sem = semestral_program_report._normalize_semester(str(enr.get("semester") or ""))
+        e_key = _compact_course_key(str(enr.get("course_code") or ""), graph)
+        if e_key and e_key == target_key and e_ay == norm_ay and e_sem == norm_sem:
+            raise DuplicateGradeError(
+                f"Duplicate grade entry: {course_code} is already recorded for {student_id} "
+                f"in {norm_sem}, A.Y. {norm_ay} (source: Class Record)."
+            )
+
+    for entry in existing_manual_entries:
+        eid = str(entry.get("entry_id") or "").strip()
+        if excl and eid == excl:
+            continue
+        e_ay = semestral_program_report._normalize_academic_year(str(entry.get("academic_year") or ""))
+        e_sem = semestral_program_report._normalize_semester(str(entry.get("semester") or ""))
+        e_key = _compact_course_key(str(entry.get("course_code") or ""), graph)
+        if e_key and e_key == target_key and e_ay == norm_ay and e_sem == norm_sem:
+            raise DuplicateGradeError(
+                f"Duplicate grade entry: {course_code} is already recorded for {student_id} "
+                f"in {norm_sem}, A.Y. {norm_ay} (source: Manual / External Entry)."
+            )
+
+
+def _validate_manual_grade_payload(
+    payload: Dict[str, Any],
+    default_program: str = "BSEE",
+    existing_entry: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("Manual grade payload must be a JSON object.")
+
+    def _pick(field: str, fallback: Any = "") -> Any:
+        if field in payload:
+            return payload.get(field)
+        if existing_entry is not None and field in existing_entry:
+            return existing_entry.get(field)
+        return fallback
+
+    course_code = str(_pick("course_code") or "").strip()
+    if not course_code:
+        raise ValueError("Field 'course_code' is required.")
+
+    course_title = str(_pick("course_title") or "").strip()
+    if not course_title:
+        raise ValueError("Field 'course_title' is required.")
+
+    units = _coerce_float(_pick("units"), "units")
+    if units <= 0.0:
+        raise ValueError("Field 'units' must be greater than 0.")
+    units = round(units, 2)
+
+    raw_ay = str(_pick("academic_year") or "").strip()
+    norm_ay = semestral_program_report._normalize_academic_year(raw_ay)
+    if not norm_ay or norm_ay.upper() == "ALL":
+        raise ValueError("Field 'academic_year' is required (e.g., '2025-2026').")
+
+    raw_sem = str(_pick("semester") or "").strip()
+    norm_sem = semestral_program_report._normalize_semester(raw_sem)
+    if not norm_sem or norm_sem.upper() == "ALL":
+        raise ValueError("Field 'semester' is required (e.g., '1st Semester', '2nd Semester', 'Midyear Term').")
+
+    transmuted_grade = _normalize_manual_grade(_pick("transmuted_grade"))
+    outcome_cat, remarks = _derive_manual_outcome(transmuted_grade)
+
+    # Optional numeric AFG & half-up rounding
+    afg_val: Optional[float] = None
+    raw_afg = _pick("afg", None)
+    if raw_afg is not None and str(raw_afg).strip() != "":
+        afg_val = _coerce_float(raw_afg, "afg")
+        if afg_val < 0.0 or afg_val > 100.0:
+            raise ValueError("Field 'afg' must be between 0 and 100.")
+        afg_val = round(afg_val, 2)
+
+    afg_rounded: Optional[int] = None
+    raw_afg_r = payload.get("afg_rounded") if "afg_rounded" in payload else (
+        existing_entry.get("afg_rounded") if (existing_entry is not None and "afg" not in payload) else None
+    )
+    if raw_afg_r is not None and str(raw_afg_r).strip() != "":
+        afg_rounded = _coerce_int(raw_afg_r, "afg_rounded")
+    elif afg_val is not None:
+        afg_rounded = models.round_afg_half_up(afg_val)
+
+    raw_mode = str(_pick("source_mode", "curriculum") or "curriculum").strip().lower()
+    if raw_mode not in ALLOWED_SOURCE_MODES:
+        raw_mode = "custom" if raw_mode in ("external", "transfer", "transferred", "elective") else "curriculum"
+
+    raw_ver = str(_pick("verification_status", "Faculty Encoded") or "Faculty Encoded").strip()
+    if raw_ver not in ALLOWED_VERIFICATION_STATUSES:
+        raise ValueError(
+            f"Invalid verification_status '{raw_ver}'. Allowed values: {', '.join(ALLOWED_VERIFICATION_STATUSES)}."
+        )
+
+    raw_prog = str(_pick("program_code", default_program) or default_program).strip()
+    prog_code = cdio_iga_engine.normalize_program_bs(raw_prog) if raw_prog else default_program
+
+    return {
+        "course_code": course_code,
+        "course_title": course_title,
+        "units": units,
+        "academic_year": norm_ay,
+        "semester": norm_sem,
+        "transmuted_grade": transmuted_grade,
+        "afg": afg_val,
+        "afg_rounded": afg_rounded,
+        "source_mode": raw_mode,
+        "program_code": prog_code,
+        "prescribed_year_level": str(_pick("prescribed_year_level") or "").strip(),
+        "prescribed_semester": str(_pick("prescribed_semester") or "").strip(),
+        "source_institution": str(_pick("source_institution") or "").strip(),
+        "instructor_name": str(_pick("instructor_name") or "").strip(),
+        "remarks": remarks,
+        "outcome_category": outcome_cat,
+        "notes": str(_pick("notes") or "").strip(),
+        "verification_status": raw_ver,
+    }
+
+
+def _assert_student_accessible_for_manual_grades(
+    user: Dict[str, Any],
+    student_id: str,
+    courses_override: Optional[List[Dict[str, Any]]] = None,
+    students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Tuple[Dict[str, Any], str, List[Dict[str, Any]], Dict[str, Dict[str, Any]], Dict[str, Any]]:
+    all_courses = _load_all_courses_readonly(courses_override)
+    scope_info = resolve_monitoring_scope(user, all_courses)
+    if not can_manage_manual_grades(user):
+        raise PermissionError(
+            "Forbidden: Only faculty and academic leadership can manage manual/external transcript grades."
+        )
+
+    norm_sid = student_store.normalize_student_id(str(student_id or ""))
+    if not norm_sid:
+        raise KeyError("Student ID is required.")
+
+    scoped_enrs, scoped_rosters = _collect_student_enrollments_from_courses(
+        scope_info["accessible_courses"],
+        apply_survey_gate=False,
+        target_student_id=norm_sid,
+    )
+    matched_sid = None
+    for k in scoped_enrs:
+        if k.lower() == norm_sid.lower():
+            matched_sid = k
+            break
+
+    profiles = _load_all_students_readonly(students_override)
+    profile_key = None
+    for pk in profiles:
+        if pk.lower() == norm_sid.lower():
+            profile_key = pk
+            break
+
+    all_enrs_map, _ = _collect_student_enrollments_from_courses(
+        all_courses, apply_survey_gate=False, target_student_id=norm_sid
+    )
+    if not matched_sid:
+        if any(k.lower() == norm_sid.lower() for k in all_enrs_map):
+            raise PermissionError(
+                f"Forbidden: Student '{norm_sid}' is outside your RBAC monitoring scope."
+            )
+        if profile_key and scope_info["scope"] in ("college", "program_head"):
+            matched_sid = profile_key
+        else:
+            raise KeyError(f"Student '{norm_sid}' was not found.")
+
+    dup_check_enrs = list(scoped_enrs.get(matched_sid, []))
+    for k, v in all_enrs_map.items():
+        if k.lower() == matched_sid.lower() and v is not scoped_enrs.get(matched_sid):
+            seen_cids = {str(e.get("course_id") or "") for e in dup_check_enrs}
+            for e in v:
+                if str(e.get("course_id") or "") not in seen_cids:
+                    dup_check_enrs.append(e)
+            break
+
+    profile = profiles.get(matched_sid) or (profiles.get(profile_key) if profile_key else None) or {}
+    return scope_info, matched_sid, dup_check_enrs, profiles, profile
+
+
+def _actor_audit_fields(user: Dict[str, Any]) -> Tuple[str, str, str]:
+    username = str(user.get("username") or "").strip()
+    full_name = str(user.get("full_name") or username).strip()
+    role = str(user.get("role") or "").strip().lower()
+    return username, full_name, role
+
+
+def add_student_manual_grade(
+    user: Dict[str, Any],
+    student_id: str,
+    payload: Dict[str, Any],
+    courses_override: Optional[List[Dict[str, Any]]] = None,
+    students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Adds a non-destructive manual/external transcript grade overlay entry for `student_id`.
+    Returns `{"entry": saved, "tor": updated_tor}`.
+    """
+    save_fn = getattr(db_persistence, "save_student_manual_grade_db", None)
+    if not callable(save_fn):
+        raise RuntimeError("Manual grades persistence is not available (save_student_manual_grade_db missing).")
+
+    scope_info, matched_sid, cr_enrs, _profiles, profile = _assert_student_accessible_for_manual_grades(
+        user, student_id, courses_override=courses_override, students_override=students_override
+    )
+    default_prog = _infer_student_program(profile, cr_enrs)
+    validated = _validate_manual_grade_payload(payload, default_program=default_prog)
+
+    if scope_info["scope"] == "program_head" and not cr_enrs:
+        allowed_set = {cdio_iga_engine.normalize_program_bs(p) for p in scope_info.get("allowed_programs") or []}
+        if validated["program_code"] not in allowed_set:
+            raise PermissionError(
+                f"Forbidden: Program '{validated['program_code']}' is outside your Program Head scope."
+            )
+
+    graph_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+    graph = _load_curriculum_graph_safe(validated["program_code"], graph_cache)
+    existing_entries = _load_manual_grades_readonly(target_student_id=matched_sid)
+
+    _check_manual_grade_duplicate(
+        student_id=matched_sid,
+        course_code=validated["course_code"],
+        academic_year=validated["academic_year"],
+        semester=validated["semester"],
+        class_record_enrollments=cr_enrs,
+        existing_manual_entries=existing_entries,
+        graph=graph,
+    )
+
+    actor_user, actor_name, actor_role = _actor_audit_fields(user)
+    now_pst = _pst_now_with_seconds()
+    entry_id = f"mg_{uuid.uuid4().hex[:16]}"
+    entry: Dict[str, Any] = {
+        "entry_id": entry_id,
+        "student_id": matched_sid,
+        **validated,
+        "encoded_by_username": actor_user,
+        "encoded_by_name": actor_name,
+        "encoded_by_role": actor_role,
+        "encoded_at_pst": now_pst,
+        "updated_by_username": None,
+        "updated_by_name": None,
+        "updated_by_role": None,
+        "updated_at_pst": None,
+    }
+    saved = save_fn(entry) or entry
+    updated_tor = get_student_tor_record(
+        user,
+        matched_sid,
+        courses_override=courses_override,
+        students_override=students_override,
+    )
+    return {"entry": saved, "tor": updated_tor}
+
+
+def update_student_manual_grade(
+    user: Dict[str, Any],
+    student_id: str,
+    entry_id: str,
+    payload: Dict[str, Any],
+    courses_override: Optional[List[Dict[str, Any]]] = None,
+    students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Updates an existing manual/external transcript grade overlay entry while preserving
+    original `encoded_by_*` / `encoded_at_pst` audit fields.
+    Returns `{"entry": saved, "tor": updated_tor}`.
+    """
+    get_fn = getattr(db_persistence, "get_student_manual_grade_db", None)
+    save_fn = getattr(db_persistence, "save_student_manual_grade_db", None)
+    if not callable(get_fn) or not callable(save_fn):
+        raise RuntimeError("Manual grades persistence is not available.")
+
+    scope_info, matched_sid, cr_enrs, _profiles, profile = _assert_student_accessible_for_manual_grades(
+        user, student_id, courses_override=courses_override, students_override=students_override
+    )
+    clean_eid = str(entry_id or "").strip()
+    if not clean_eid:
+        raise KeyError("Entry ID is required.")
+
+    existing = get_fn(clean_eid)
+    if not isinstance(existing, dict):
+        raise KeyError(f"Manual grade entry '{clean_eid}' was not found.")
+    existing_sid = student_store.normalize_student_id(str(existing.get("student_id") or ""))
+    if existing_sid.lower() != matched_sid.lower():
+        raise KeyError(f"Manual grade entry '{clean_eid}' does not belong to student '{matched_sid}'.")
+
+    default_prog = str(existing.get("program_code") or _infer_student_program(profile, cr_enrs))
+    validated = _validate_manual_grade_payload(payload, default_program=default_prog, existing_entry=existing)
+
+    if scope_info["scope"] == "program_head" and not cr_enrs:
+        allowed_set = {cdio_iga_engine.normalize_program_bs(p) for p in scope_info.get("allowed_programs") or []}
+        if validated["program_code"] not in allowed_set:
+            raise PermissionError(
+                f"Forbidden: Program '{validated['program_code']}' is outside your Program Head scope."
+            )
+
+    graph_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+    graph = _load_curriculum_graph_safe(validated["program_code"], graph_cache)
+    existing_entries = _load_manual_grades_readonly(target_student_id=matched_sid)
+
+    _check_manual_grade_duplicate(
+        student_id=matched_sid,
+        course_code=validated["course_code"],
+        academic_year=validated["academic_year"],
+        semester=validated["semester"],
+        class_record_enrollments=cr_enrs,
+        existing_manual_entries=existing_entries,
+        graph=graph,
+        exclude_entry_id=clean_eid,
+    )
+
+    actor_user, actor_name, actor_role = _actor_audit_fields(user)
+    now_pst = _pst_now_with_seconds()
+    updated_entry: Dict[str, Any] = {
+        "entry_id": clean_eid,
+        "student_id": matched_sid,
+        **validated,
+        "encoded_by_username": existing.get("encoded_by_username") or actor_user,
+        "encoded_by_name": existing.get("encoded_by_name") or existing.get("encoded_by_username") or actor_name,
+        "encoded_by_role": existing.get("encoded_by_role") or "",
+        "encoded_at_pst": existing.get("encoded_at_pst") or now_pst,
+        "updated_by_username": actor_user,
+        "updated_by_name": actor_name,
+        "updated_by_role": actor_role,
+        "updated_at_pst": now_pst,
+    }
+    saved = save_fn(updated_entry) or updated_entry
+    updated_tor = get_student_tor_record(
+        user,
+        matched_sid,
+        courses_override=courses_override,
+        students_override=students_override,
+    )
+    return {"entry": saved, "tor": updated_tor}
+
+
+def delete_student_manual_grade(
+    user: Dict[str, Any],
+    student_id: str,
+    entry_id: str,
+    courses_override: Optional[List[Dict[str, Any]]] = None,
+    students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Deletes a manual/external transcript grade overlay entry belonging to `student_id`.
+    Returns `{"deleted": True, "entry_id": entry_id, "tor": updated_tor}`.
+    """
+    get_fn = getattr(db_persistence, "get_student_manual_grade_db", None)
+    del_fn = getattr(db_persistence, "delete_student_manual_grade_db", None)
+    if not callable(get_fn) or not callable(del_fn):
+        raise RuntimeError("Manual grades persistence is not available.")
+
+    _scope_info, matched_sid, _cr_enrs, _profiles, _profile = _assert_student_accessible_for_manual_grades(
+        user, student_id, courses_override=courses_override, students_override=students_override
+    )
+    clean_eid = str(entry_id or "").strip()
+    if not clean_eid:
+        raise KeyError("Entry ID is required.")
+
+    existing = get_fn(clean_eid)
+    if not isinstance(existing, dict):
+        raise KeyError(f"Manual grade entry '{clean_eid}' was not found.")
+    existing_sid = student_store.normalize_student_id(str(existing.get("student_id") or ""))
+    if existing_sid.lower() != matched_sid.lower():
+        raise KeyError(f"Manual grade entry '{clean_eid}' does not belong to student '{matched_sid}'.")
+
+    del_fn(clean_eid)
+    updated_tor = get_student_tor_record(
+        user,
+        matched_sid,
+        courses_override=courses_override,
+        students_override=students_override,
+    )
+    return {"deleted": True, "entry_id": clean_eid, "tor": updated_tor}
+
+
 # ---------------------------------------------------------------------------
 # Task 2.6: Public API Functions
 # ---------------------------------------------------------------------------
@@ -1580,6 +2356,7 @@ def get_student_monitoring_directory(
     filters: Optional[Dict[str, Any]] = None,
     courses_override: Optional[List[Dict[str, Any]]] = None,
     students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+    manual_grades_override: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Returns RBAC-scoped student academic monitoring directory with KPIs, filter options,
@@ -1603,6 +2380,18 @@ def get_student_monitoring_directory(
             _cc = _resolve_canonical_code(_e.get("course_code") or "", _g)
             if _cc:
                 offered_canon_codes.add(_cc)
+
+    # Merge non-destructive manual/external transcript grade overlay before TOR evaluation
+    manual_entries = _load_manual_grades_readonly(manual_grades_override=manual_grades_override)
+    _merge_manual_grades_into_map(
+        enr_by_sid=enr_by_sid,
+        roster_by_sid=roster_by_sid,
+        profiles=profiles,
+        manual_entries=manual_entries,
+        can_edit=bool(scope_info.get("can_manage_manual_grades")),
+        allow_new_students_for_scope=scope_info["scope"],
+        allowed_programs=scope_info.get("allowed_programs"),
+    )
 
     all_records: List[Dict[str, Any]] = []
     prog_opts: Set[str] = set()
@@ -1681,6 +2470,7 @@ def get_student_monitoring_directory(
             "residency_label": tor["residency_label"],
             "residency_alert": tor["residency_alert"],
             "terms_count": len(tor["terms"]),
+            "manual_grades_count": tor["manual_grades_count"],
             "latest_academic_year": tor["latest_academic_year"],
             "latest_semester": tor["latest_semester"],
             "previous_term_comparison": tor["latest_previous_term_comparison"],
@@ -1814,6 +2604,7 @@ def get_student_monitoring_directory(
         "scope_label": scope_info["scope_label"],
         "can_export_summary": scope_info["can_export_summary"],
         "can_edit_policy": scope_info["can_edit_policy"],
+        "can_manage_manual_grades": bool(scope_info.get("can_manage_manual_grades")),
         "policy": policy,
         "filters_options": {
             "batches": batches_opts,
@@ -1836,6 +2627,7 @@ def get_student_tor_record(
     student_id: str,
     courses_override: Optional[List[Dict[str, Any]]] = None,
     students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+    manual_grades_override: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Returns full chronological unofficial Transcript of Records (TOR) for `student_id`.
@@ -1844,6 +2636,7 @@ def get_student_tor_record(
     """
     all_courses = _load_all_courses_readonly(courses_override)
     scope_info = resolve_monitoring_scope(user, all_courses)
+    can_manage = bool(scope_info.get("can_manage_manual_grades"))
     norm_sid = student_store.normalize_student_id(str(student_id or ""))
     if not norm_sid:
         raise KeyError("Student ID is required.")
@@ -1860,6 +2653,18 @@ def get_student_tor_record(
             matched_sid = k
             break
 
+    profiles = _load_all_students_readonly(students_override)
+    profile_key = None
+    for pk in profiles:
+        if pk.lower() == norm_sid.lower():
+            profile_key = pk
+            break
+
+    manual_entries = _load_manual_grades_readonly(
+        target_student_id=norm_sid,
+        manual_grades_override=manual_grades_override,
+    )
+
     if not matched_sid:
         # Distinguish 403 (exists outside scope) vs 404 (not found anywhere)
         all_enrs, _ = _collect_student_enrollments_from_courses(
@@ -1869,15 +2674,36 @@ def get_student_tor_record(
             raise PermissionError(
                 f"Forbidden: Student '{norm_sid}' is outside your RBAC monitoring scope."
             )
-        raise KeyError(f"Student '{norm_sid}' was not found.")
+        # Allow college oversight / program head to view known students with manual-only entries
+        if manual_entries and profile_key and scope_info["scope"] in ("college", "program_head"):
+            if scope_info["scope"] == "program_head":
+                allowed_set = {cdio_iga_engine.normalize_program_bs(p) for p in scope_info.get("allowed_programs") or []}
+                has_in_prog = any(
+                    cdio_iga_engine.normalize_program_bs(str(e.get("program_code") or "")) in allowed_set
+                    for e in manual_entries
+                )
+                if not has_in_prog:
+                    raise PermissionError(
+                        f"Forbidden: Student '{norm_sid}' is outside your RBAC monitoring scope."
+                    )
+            matched_sid = profile_key
+            scoped_enrs[matched_sid] = []
+            scoped_rosters[matched_sid] = dict(profiles.get(profile_key) or {})
+        else:
+            raise KeyError(f"Student '{norm_sid}' was not found.")
 
-    profiles = _load_all_students_readonly(students_override)
     profile = profiles.get(matched_sid)
-    if profile is None:
-        for pk, pv in profiles.items():
-            if pk.lower() == matched_sid.lower():
-                profile = pv
-                break
+    if profile is None and profile_key:
+        profile = profiles.get(profile_key)
+
+    _merge_manual_grades_into_map(
+        enr_by_sid=scoped_enrs,
+        roster_by_sid=scoped_rosters,
+        profiles=profiles,
+        manual_entries=manual_entries,
+        can_edit=can_manage,
+        allow_new_students_for_scope=None,
+    )
 
     policy = get_delinquency_policy()
     graph_cache: Dict[str, Optional[Dict[str, Any]]] = {}
@@ -1903,6 +2729,7 @@ def get_student_tor_record(
     )
     tor["scope"] = scope_info["scope"]
     tor["scope_label"] = scope_info["scope_label"]
+    tor["can_manage_manual_grades"] = can_manage
     return tor
 
 
@@ -1910,6 +2737,7 @@ def get_student_self_tor_record(
     student_user: Dict[str, Any],
     courses_override: Optional[List[Dict[str, Any]]] = None,
     students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+    manual_grades_override: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Strictly self-scoped unofficial TOR for the authenticated student.
@@ -1917,6 +2745,7 @@ def get_student_self_tor_record(
     masks `final_grade`, `afg`, `afg_rounded`, `transmuted_grade` as None, sets
     `remarks = "Survey Required"`, `survey_gated = True`, and excludes gated courses
     from Term GWA / CGWA numeric divisors.
+    Manual/external transcript grades are always read-only (`can_edit=False`) and never survey-gated.
     """
     if not isinstance(student_user, dict):
         raise PermissionError("Authentication required to view your academic progress record.")
@@ -1931,15 +2760,39 @@ def get_student_self_tor_record(
         apply_survey_gate=True,
         target_student_id=norm_sid,
     )
+    profiles = _load_all_students_readonly(students_override)
+    manual_entries = _load_manual_grades_readonly(
+        target_student_id=norm_sid,
+        manual_grades_override=manual_grades_override,
+    )
+
     matched_sid = None
     for k in enrs_map:
         if k.lower() == norm_sid.lower():
             matched_sid = k
             break
-    if not matched_sid:
-        raise KeyError(f"No enrolled academic records found for student '{norm_sid}'.")
 
-    profiles = _load_all_students_readonly(students_override)
+    if not matched_sid:
+        if manual_entries:
+            matched_sid = norm_sid
+            for pk in profiles:
+                if pk.lower() == norm_sid.lower():
+                    matched_sid = pk
+                    break
+            enrs_map[matched_sid] = []
+            rosters_map[matched_sid] = dict(profiles.get(matched_sid) or {})
+        else:
+            raise KeyError(f"No enrolled academic records found for student '{norm_sid}'.")
+
+    _merge_manual_grades_into_map(
+        enr_by_sid=enrs_map,
+        roster_by_sid=rosters_map,
+        profiles=profiles,
+        manual_entries=manual_entries,
+        can_edit=False,
+        allow_new_students_for_scope=None,
+    )
+
     profile = profiles.get(matched_sid)
     if profile is None:
         for pk, pv in profiles.items():
@@ -1971,4 +2824,5 @@ def get_student_self_tor_record(
     )
     tor["scope"] = "student_self"
     tor["scope_label"] = f"Student Self-View ({matched_sid})"
+    tor["can_manage_manual_grades"] = False
     return tor
