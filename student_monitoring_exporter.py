@@ -187,6 +187,7 @@ def _resolve_cohort_groups(directory_payload: Dict[str, Any]) -> List[Dict[str, 
                 if r.get("delinquency_tier") in ("Dismissed from the Academic Unit", "Dismissal / Under Advisement")
             ),
             "residency_alert_count": sum(1 for r in grp_students if r.get("residency_alert")),
+            "on_loa_count": sum(1 for r in grp_students if r.get("is_on_approved_loa")),
             "summary_text": f"{total} student{'s' if total != 1 else ''} \u2022 {reg} Regular \u2022 {irreg} Irregular",
             "students": grp_students,
         })
@@ -211,12 +212,110 @@ def _student_remarks_text(student: Dict[str, Any]) -> str:
         basis = str(student.get("delinquency_basis") or "").strip()
         if basis and basis not in parts:
             parts.append(basis)
+    if student.get("is_on_approved_loa"):
+        if "On Approved LOA" not in parts:
+            parts.append("On Approved LOA")
+    loa_excl = float(student.get("loa_excluded_years") or 0.0)
+    if loa_excl > 0.0:
+        yr_u = "yr" if loa_excl <= 1.0 + 1e-6 else "yrs"
+        excl_txt = f"LOA excluded: {loa_excl:.1f} {yr_u}"
+        if excl_txt not in parts:
+            parts.append(excl_txt)
     if student.get("residency_alert"):
         res_lbl = str(student.get("residency_label") or "").strip()
         res_txt = f"Residency alert: {res_lbl}" if res_lbl else "Residency alert"
         if res_txt not in parts:
             parts.append(res_txt)
     return "; ".join(parts) if parts else "Regular \u2022 Good Standing"
+
+
+def _format_residency_cell_text(student: Dict[str, Any], multiline: bool = True) -> str:
+    """Formats Residency column text including counted residency and LOA exclusion note."""
+    res_lbl = str(student.get("residency_label") or "").strip()
+    counted_val = student.get("counted_residency_years")
+    if counted_val is None:
+        counted_val = student.get("residency_years")
+    excl_yrs = float(student.get("loa_excluded_years") or 0.0)
+    excl_sems = int(student.get("loa_excluded_semesters") or 0)
+    sep = "\n" if multiline else " "
+    parts: List[str] = []
+    if res_lbl:
+        parts.append(res_lbl)
+    elif counted_val is not None:
+        parts.append(f"{_fmt_num(counted_val, 1)} yrs")
+    if excl_yrs > 0.0:
+        yr_u = "yr" if excl_yrs <= 1.0 + 1e-6 else "yrs"
+        sem_lbl = f"{excl_sems} sem" if excl_sems == 1 else f"{excl_sems} sems"
+        parts.append(f"({excl_yrs:.1f} {yr_u} / {sem_lbl} LOA excl.)" if excl_sems else f"({excl_yrs:.1f} {yr_u} LOA excl.)")
+    if student.get("is_on_approved_loa"):
+        parts.append("[On Approved LOA]")
+    if student.get("exceeds_loa_allowance"):
+        parts.append("[LOA Limit Exceeded]")
+    return sep.join(parts) if parts else "-"
+
+
+def _format_tor_residency_summary_line(tor_record: Dict[str, Any]) -> str:
+    """Builds transparent Residency Summary string for TOR PDF/DOCX exports."""
+    counted = tor_record.get("counted_residency_years")
+    if counted is None:
+        counted = tor_record.get("residency_years")
+    excl_yrs = float(tor_record.get("loa_excluded_years") or 0.0)
+    excl_sems = int(tor_record.get("loa_excluded_semesters") or 0)
+    cal_span = tor_record.get("calendar_span_years")
+    if cal_span is None:
+        cal_span = float(counted or 0.0) + excl_yrs
+    sem_word = "sem" if excl_sems == 1 else "sems"
+    line = (
+        f"Residency Summary: Counted Residency: {_fmt_num(counted, 1)} yrs "
+        f"({tor_record.get('residency_label', '')}) | "
+        f"Approved LOA Excluded: {excl_yrs:.1f} yrs ({excl_sems} {sem_word}) | "
+        f"Total Calendar Span: {_fmt_num(cal_span, 1)} yrs"
+    )
+    if tor_record.get("pending_loa_semesters"):
+        p_n = int(tor_record.get("pending_loa_semesters") or 0)
+        line += f" | Pending LOA: {p_n} {'sem' if p_n == 1 else 'sems'} (not deducted)"
+    if tor_record.get("exceeds_loa_allowance") and tor_record.get("loa_allowance_warning"):
+        line += f" | WARNING: {tor_record['loa_allowance_warning']}"
+    return line
+
+
+def _format_loa_banner_details(t: Dict[str, Any]) -> Tuple[str, str]:
+    """Returns `(banner_title, detail_text)` for a pure LOA term card."""
+    loa_rec = t.get("loa_record") if isinstance(t.get("loa_record"), dict) else {}
+    loa_status = str(t.get("loa_status") or loa_rec.get("loa_status") or "Approved LOA")
+    if loa_status == "Approved LOA":
+        banner_title = "APPROVED LEAVE OF ABSENCE (NOT COUNTED IN RESIDENCY)"
+    else:
+        banner_title = "PENDING LEAVE OF ABSENCE (RESIDENCY NOT DEDUCTED)"
+    dur_lbl = str(t.get("loa_duration_label") or loa_rec.get("duration_label") or "").strip()
+    if not dur_lbl:
+        dur_type = str(loa_rec.get("duration_type") or "1_semester")
+        if dur_type == "1_school_year":
+            dur_lbl = "1 School Year (-1.0 yr)" if loa_status == "Approved LOA" else "1 School Year (Pending)"
+        elif str(t.get("semester") or "") == "Midyear Term":
+            dur_lbl = "Midyear (Supplemental)"
+        else:
+            dur_lbl = "1 Semester (-0.5 yr)" if loa_status == "Approved LOA" else "1 Semester (Pending)"
+    parts: List[str] = [f"Duration: {dur_lbl}"]
+    ref_no = str(loa_rec.get("reference_no") or "").strip()
+    if ref_no:
+        parts.append(f"Ref/Memo No.: {ref_no}")
+    app_date = str(loa_rec.get("approval_date") or "").strip()
+    if app_date:
+        parts.append(f"Approval Date: {app_date}")
+    ret_term = str(loa_rec.get("return_term") or "").strip()
+    if ret_term:
+        parts.append(f"Return Term: {ret_term}")
+    cat = str(loa_rec.get("category") or "").strip()
+    if cat:
+        parts.append(f"Category: {cat}")
+    rem = str(loa_rec.get("remarks") or "").strip()
+    if rem:
+        parts.append(f"Remarks: {rem}")
+    att = str(loa_rec.get("attachment_filename") or "").strip()
+    if att:
+        parts.append(f"Attachment: {att}")
+    return banner_title, " | ".join(parts)
 
 
 def _estimate_wrapped_lines(text: Any, col_width_chars: float) -> int:
@@ -405,6 +504,16 @@ def export_student_tor_pdf(tor_record: Dict[str, Any]) -> bytes:
         pdf.cell(half_w, 5.2, _latin1(right), border=1, fill=True, new_x="LMARGIN", new_y="NEXT")
 
     pdf.set_font("Helvetica", "", 7.0)
+    pdf.set_text_color(30, 58, 138)
+    pdf.multi_cell(
+        usable_w,
+        4.2,
+        _latin1(_format_tor_residency_summary_line(tor_record)),
+        border="LRB",
+        fill=True,
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
     pdf.set_text_color(51, 65, 85)
     pdf.multi_cell(
         usable_w,
@@ -437,6 +546,54 @@ def export_student_tor_pdf(tor_record: Dict[str, Any]) -> bytes:
     for t in terms:
         if pdf.get_y() > 245:
             pdf.add_page()
+
+        # Pure Leave of Absence (LOA) banner block (zero course rows)
+        if t.get("is_loa_term"):
+            loa_status = str(t.get("loa_status") or "Approved LOA")
+            is_app = (loa_status == "Approved LOA")
+            banner_title, detail_txt = _format_loa_banner_details(t)
+            pdf.set_fill_color(240, 249, 255) if is_app else pdf.set_fill_color(255, 251, 235)
+            pdf.set_draw_color(14, 116, 144) if is_app else pdf.set_draw_color(217, 119, 6)
+            pdf.set_text_color(12, 74, 110) if is_app else pdf.set_text_color(146, 64, 14)
+            pdf.set_font("Helvetica", "B", 8.2)
+            pdf.cell(
+                0,
+                5.8,
+                _latin1(f"  {t.get('term_label', '')}  |  {banner_title}"),
+                border="LTR",
+                fill=True,
+                new_x="LMARGIN",
+                new_y="NEXT",
+            )
+            pdf.set_font("Helvetica", "", 6.9)
+            pdf.set_text_color(30, 41, 59)
+            pdf.multi_cell(
+                usable_w,
+                4.2,
+                _latin1(detail_txt),
+                border="LR",
+                fill=True,
+                new_x="LMARGIN",
+                new_y="NEXT",
+            )
+            pdf.set_font("Helvetica", "I", 6.5)
+            pdf.set_text_color(71, 85, 105)
+            pdf.multi_cell(
+                usable_w,
+                4.0,
+                _latin1(
+                    f"Standing Preserved: {t.get('standing', 'Regular')} | "
+                    f"Delinquency: {t.get('delinquency_tier', 'Good Standing')} | "
+                    f"{t.get('delinquency_basis', '')}"
+                ),
+                border="LRB",
+                fill=True,
+                new_x="LMARGIN",
+                new_y="NEXT",
+            )
+            pdf.ln(2.5)
+            continue
+
         # Term heading strip
         pdf.set_fill_color(239, 246, 255)
         pdf.set_draw_color(30, 58, 138)
@@ -448,18 +605,21 @@ def export_student_tor_pdf(tor_record: Dict[str, Any]) -> bytes:
         )
         pdf.cell(0, 6.0, _latin1(t_head), border="L", fill=True, new_x="LMARGIN", new_y="NEXT")
 
-        # Prior-semester comparison callout
+        # Prior-semester comparison callout (including post-LOA label when present)
         cmp_obj = t.get("previous_term_comparison")
         if isinstance(cmp_obj, dict):
             pdf.set_fill_color(248, 250, 252)
             pdf.set_draw_color(203, 213, 225)
             pdf.set_text_color(51, 65, 85)
             pdf.set_font("Helvetica", "I", 6.8)
+            f_loa_lbl = str(cmp_obj.get("following_loa_label") or t.get("following_loa_label") or "").strip()
             cmp_txt = (
                 f"Prior Term Delta: Standing [{cmp_obj.get('standing_transition', '')}] | "
                 f"Delinquency [{cmp_obj.get('delinquency_transition', '')}] | "
                 f"GWA [{cmp_obj.get('gwa_trend_label', 'N/A')}]"
             )
+            if f_loa_lbl:
+                cmp_txt += f" | [{f_loa_lbl}]"
             pdf.multi_cell(usable_w, 4.2, _latin1(cmp_txt), border=1, fill=True, new_x="LMARGIN", new_y="NEXT")
 
         # Grade table header
@@ -680,6 +840,15 @@ def export_student_tor_docx(tor_record: Dict[str, Any]) -> bytes:
                 cell.paragraphs[0].runs[0].font.size = Pt(8.5)
                 cell.paragraphs[0].runs[0].bold = True
 
+    p_res = doc.add_paragraph()
+    rr_lbl = p_res.add_run("Residency Summary: ")
+    rr_lbl.bold = True
+    rr_lbl.font.size = Pt(8.5)
+    rr_lbl.font.color.rgb = navy
+    rr_body = _format_tor_residency_summary_line(tor_record).replace("Residency Summary: ", "", 1)
+    rr_val = p_res.add_run(rr_body)
+    rr_val.font.size = Pt(8.3)
+
     p_basis = doc.add_paragraph()
     rb_lbl = p_basis.add_run("Policy Basis: ")
     rb_lbl.bold = True
@@ -697,6 +866,34 @@ def export_student_tor_docx(tor_record: Dict[str, Any]) -> bytes:
 
     # Chronological term sections
     for t in (tor_record.get("terms") or []):
+        # Pure Leave of Absence (LOA) banner block (zero course rows)
+        if t.get("is_loa_term"):
+            loa_status = str(t.get("loa_status") or "Approved LOA")
+            is_app = (loa_status == "Approved LOA")
+            banner_title, detail_txt = _format_loa_banner_details(t)
+            loa_tbl = doc.add_table(rows=1, cols=1)
+            loa_tbl.style = "Table Grid"
+            loa_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+            lc = loa_tbl.cell(0, 0)
+            _shade_cell(lc, "F0F9FF" if is_app else "FFFBEB")
+            lp1 = lc.paragraphs[0]
+            rt1 = lp1.add_run(f"{t.get('term_label', '')} — {banner_title}\n")
+            rt1.bold = True
+            rt1.font.size = Pt(9.0)
+            rt1.font.color.rgb = RGBColor(12, 74, 110) if is_app else RGBColor(146, 64, 14)
+            rt2 = lp1.add_run(f"{detail_txt}\n")
+            rt2.font.size = Pt(8.0)
+            rt3 = lp1.add_run(
+                f"Standing Preserved: {t.get('standing', 'Regular')} | "
+                f"Delinquency: {t.get('delinquency_tier', 'Good Standing')} | "
+                f"{t.get('delinquency_basis', '')}"
+            )
+            rt3.italic = True
+            rt3.font.size = Pt(7.6)
+            rt3.font.color.rgb = slate
+            doc.add_paragraph()
+            continue
+
         h = doc.add_heading(
             f"{t.get('term_label', '')} — GWA: {_fmt_num(t.get('term_gwa'), 2, 'N/A')} | "
             f"{t.get('standing', '')} | {t.get('delinquency_tier', '')}",
@@ -713,11 +910,15 @@ def export_student_tor_docx(tor_record: Dict[str, Any]) -> bytes:
             rc_lbl.bold = True
             rc_lbl.font.size = Pt(8.2)
             rc_lbl.font.color.rgb = navy
-            rc_val = pc.add_run(
+            f_loa_lbl = str(cmp_obj.get("following_loa_label") or t.get("following_loa_label") or "").strip()
+            delta_txt = (
                 f"Standing [{cmp_obj.get('standing_transition', '')}] | "
                 f"Delinquency [{cmp_obj.get('delinquency_transition', '')}] | "
                 f"GWA [{cmp_obj.get('gwa_trend_label', 'N/A')}]"
             )
+            if f_loa_lbl:
+                delta_txt += f" | [{f_loa_lbl}]"
+            rc_val = pc.add_run(delta_txt)
             rc_val.font.size = Pt(8.2)
 
         headers = ["Course Code", "Course Title", "Units", "Section", "Mid", "Fin", "AFG", "Grade", "Remarks", "Status / Source"]
@@ -932,7 +1133,12 @@ def export_program_monitoring_summary_xlsx(directory_payload: Dict[str, Any]) ->
         ws.cell(2, 1).font = title_font
         ws.row_dimensions[2].height = 22
 
-        ws.append([f"Scope: {scope_lbl} | Generated: {gen_pst} | Policy: {pol.get('policy_name', 'Default')}"])
+        kpis_xlsx = directory_payload.get("kpis") if isinstance(directory_payload.get("kpis"), dict) else {}
+        on_loa_kpi = kpis_xlsx.get("on_loa")
+        meta_line = f"Scope: {scope_lbl} | Generated: {gen_pst} | Policy: {pol.get('policy_name', 'Default')}"
+        if on_loa_kpi is not None:
+            meta_line += f" | On Approved LOA: {on_loa_kpi}"
+        ws.append([meta_line])
         ws.merge_cells(start_row=3, start_column=1, end_row=3, end_column=num_cols)
         ws.cell(3, 1).font = Font(size=9, color="475569")
         ws.cell(3, 1).fill = sub_fill
@@ -1011,7 +1217,7 @@ def export_program_monitoring_summary_xlsx(directory_payload: Dict[str, Any]) ->
                 s.get("total_units_dropped", 0.0),
                 s.get("total_units_inc", 0.0),
                 s.get("completion_pct", 0.0),
-                s.get("residency_label", ""),
+                _format_residency_cell_text(s, multiline=True),
                 "Yes" if s.get("residency_alert") else "No",
                 cmp_obj.get("gwa_trend_label") or "N/A",
                 _student_remarks_text(s),
@@ -1228,6 +1434,7 @@ def export_program_monitoring_summary_pdf(directory_payload: Dict[str, Any]) -> 
             f"Warning: {kpis.get('warning', 0)}   |   "
             f"Probation: {kpis.get('probation', 0)}   |   "
             f"Dismissal: {kpis.get('dismissal', 0)}   |   "
+            f"On Approved LOA: {kpis.get('on_loa', 0)}   |   "
             f"Residency Alerts: {kpis.get('residency_alert', 0)}"
         )
         pdf.set_font("Helvetica", "B", 6.8)
@@ -1306,9 +1513,9 @@ def export_program_monitoring_summary_pdf(directory_payload: Dict[str, Any]) -> 
 
             for idx, s in enumerate(grp_students):
                 remarks_txt = _student_remarks_text(s)
-                res_lbl = str(s.get("residency_label") or "")
+                res_lbl = _format_residency_cell_text(s, multiline=True)
                 if s.get("residency_alert"):
-                    res_lbl = f"{res_lbl} [ALERT]" if res_lbl else "[ALERT]"
+                    res_lbl = f"{res_lbl}\n[ALERT]" if res_lbl and res_lbl != "-" else "[ALERT]"
                 vals = [
                     _latin1(s.get("student_id") or ""),
                     _latin1(s.get("student_name") or ""),

@@ -4,8 +4,13 @@
    Modals portal-mounted on document.body with body scroll lock & reliable cleanup.
    Relies on .sm-* semantic classes from static/theme_and_shell.css (Light & Dark).
    Consumes:
-     GET /api/student-monitoring/directory?search=&program=&year_level=&academic_year=&semester=&standing=&delinquency=&batch=&batch_order=&sort_by=
+     GET /api/student-monitoring/directory?search=&program=&year_level=&academic_year=&semester=&standing=&delinquency=&loa_status=&batch=&batch_order=&sort_by=
      GET /api/student-monitoring/students/<id>/tor
+     GET /api/student-monitoring/students/<id>/loa
+     POST /api/student-monitoring/students/<id>/loa
+     PUT /api/student-monitoring/students/<id>/loa/<loa_id>
+     DELETE /api/student-monitoring/students/<id>/loa/<loa_id>
+     GET /api/student-monitoring/students/<id>/loa/<loa_id>/attachment
      GET /api/student-monitoring/students/<id>/export?format=pdf|docx
      GET /api/student-monitoring/export-summary?format=xlsx|pdf&...
      POST /api/student-monitoring/students/<id>/transcript-overrides
@@ -18,6 +23,7 @@
      window.StudentMonitoring = {
        init, refresh, openTorModal, closeTorModal,
        openPolicyModal, closePolicyModal, openNoticeModal, closeNoticeModal,
+       openLoaModal, closeLoaModal,
        handoffToPlanOfStudy, exportTor, exportSummaryXlsx, exportSummaryPdf,
        expandAllCohorts, collapseAllCohorts, parseStudentIdCohort,
        formatYearLevel, isStudentDelinquent, showBasisPopover, hideBasisPopover
@@ -30,11 +36,16 @@
   const TOR_BACKDROP_ID = "smTorModalBackdrop";
   const POLICY_BACKDROP_ID = "smPolicyModalBackdrop";
   const NOTICE_BACKDROP_ID = "smNoticeModalBackdrop";
+  const LOA_BACKDROP_ID = "smLoaModalBackdrop";
   const BASIS_POPOVER_ID = "smBasisPopover";
   const BODY_LOCK_CLASS = "sm-body-scroll-lock";
   const UNOFFICIAL_BANNER_TEXT =
     "UNOFFICIAL TRANSCRIPT — FOR INTERNAL ACADEMIC MONITORING ONLY (NOT FOR OFFICIAL REGISTRAR ISSUANCE)";
   const OFFICIAL_DISMISSED_TIER = "Dismissed from the Academic Unit";
+  const LOA_STATUS_OPTIONS = ["Approved LOA", "Pending LOA"];
+  const LOA_CATEGORIES = ["Personal", "Financial", "Family", "Medical/Health", "Other"];
+  const LOA_ALLOWED_ATTACHMENT_EXTS = [".pdf", ".png", ".jpg", ".jpeg"];
+  const MAX_LOA_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 
   const DELINQUENCY_SUB_BASIS_LABELS = {
     warning_25_50:
@@ -69,6 +80,7 @@
     semester: "",
     standing: "",
     delinquency: "",
+    loa_status: "",
     batch: "",
     batch_order: "newest",
     sort_by: "id_asc",
@@ -103,6 +115,18 @@
     torError: "",
     torExpandedClos: {}, // { [rowKey]: boolean }
     torRemovedCoursesExpanded: false,
+    torRevokedLoaExpanded: false,
+
+    // Leave of Absence (LOA) modal state (portal-mounted on document.body)
+    loaModalEl: null,
+    loaStudentId: "",
+    loaEditRecord: null,
+    loaSaving: false,
+    loaError: "",
+    loaConflicts: [],
+    loaConflictMessage: "",
+    loaDraft: null,
+    loaAttachmentFile: null,
 
     // Manual / External Grade form state inside Unofficial TOR modal
     manualFormOpen: false,
@@ -350,7 +374,7 @@
      Body Scroll Lock & Global Dismissal Listeners
      ========================================================================== */
   function hasOpenModal() {
-    return Boolean(state.torModalEl || state.policyModalEl || state.noticeModalEl);
+    return Boolean(state.torModalEl || state.policyModalEl || state.noticeModalEl || state.loaModalEl);
   }
 
   function lockBodyScroll() {
@@ -378,7 +402,10 @@
 
   function handleGlobalKeydown(e) {
     if (!e || e.key !== "Escape") return;
-    if (state.noticeModalEl) {
+    if (state.loaModalEl) {
+      e.preventDefault();
+      closeLoaModal();
+    } else if (state.noticeModalEl) {
       e.preventDefault();
       closeNoticeModal();
     } else if (state.policyModalEl) {
@@ -391,6 +418,7 @@
   }
 
   function handleGlobalNavigation() {
+    if (state.loaModalEl) closeLoaModal();
     if (state.noticeModalEl) closeNoticeModal();
     if (state.policyModalEl) closePolicyModal();
     if (state.torModalEl) closeTorModal();
@@ -524,9 +552,24 @@
     }
   }
 
+  function closeAllResidencyPopovers(exceptEl) {
+    const doc = getDoc();
+    if (!doc || typeof doc.querySelectorAll !== "function") return;
+    const openWraps = doc.querySelectorAll(".sm-residency-wrap.is-open");
+    openWraps.forEach((wrap) => {
+      if (exceptEl && wrap === exceptEl) return;
+      wrap.classList.remove("is-open");
+      wrap.setAttribute("aria-expanded", "false");
+    });
+  }
+
   function handlePopoverOutsideClick(e) {
-    if (!state.basisPopoverEl) return;
     const target = e && e.target;
+    const resWrap = findClosest(target, ".sm-residency-wrap");
+    if (!resWrap) {
+      closeAllResidencyPopovers(null);
+    }
+    if (!state.basisPopoverEl) return;
     if (nodeContains(state.basisPopoverEl, target)) return;
     if (nodeContains(state.basisPopoverTrigger, target)) return;
     hideBasisPopover();
@@ -534,6 +577,7 @@
 
   function handlePopoverKeydown(e) {
     if (!e || e.key !== "Escape") return;
+    closeAllResidencyPopovers(null);
     if (state.basisPopoverEl) {
       hideBasisPopover();
     }
@@ -704,6 +748,7 @@
     params.set("semester", String(f.semester || "").trim());
     params.set("standing", String(f.standing || "").trim());
     params.set("delinquency", String(f.delinquency || "").trim());
+    params.set("loa_status", String(f.loa_status || "").trim());
     params.set("batch", String(f.batch || "").trim());
     params.set("batch_order", f.batch_order === "oldest" ? "oldest" : "newest");
     params.set("sort_by", String(f.sort_by || "id_asc").trim() || "id_asc");
@@ -1076,6 +1121,7 @@
     if (kpiKey === "total") {
       state.filters.standing = "";
       state.filters.delinquency = "";
+      state.filters.loa_status = "";
       state.filters.residency_alert = false;
       refresh();
       return;
@@ -1118,6 +1164,12 @@
       refresh();
       return;
     }
+    if (kpiKey === "on_loa") {
+      state.filters.loa_status = state.filters.loa_status === "on_loa" ? "" : "on_loa";
+      state.filters.residency_alert = false;
+      refresh();
+      return;
+    }
     if (kpiKey === "residency_alert") {
       state.filters.residency_alert = !state.filters.residency_alert;
       renderRoot();
@@ -1150,13 +1202,14 @@
     const f = state.filters;
     const total = k.total_students != null ? k.total_students : (k.total_monitored != null ? k.total_monitored : state.students.length);
     const cards = [
-      { key: "total", label: "Total Monitored", value: total || 0, active: !f.standing && !f.delinquency && !f.residency_alert, tone: "" },
+      { key: "total", label: "Total Monitored", value: total || 0, active: !f.standing && !f.delinquency && !f.loa_status && !f.residency_alert, tone: "" },
       { key: "regular", label: "Regular", value: k.regular || 0, active: f.standing === "Regular", tone: "is-regular" },
       { key: "irregular", label: "Irregular", value: k.irregular || 0, active: f.standing === "Irregular", tone: "is-irregular" },
       { key: "good_standing", label: "Good Standing", value: k.good_standing || 0, active: f.delinquency === "Good Standing", tone: "is-good" },
       { key: "warning", label: "Warning", value: k.warning || 0, active: f.delinquency === "Warning", tone: "is-warning" },
       { key: "probation", label: "Probation", value: k.probation || 0, active: f.delinquency === "Probation", tone: "is-probation" },
       { key: "dismissal", label: OFFICIAL_DISMISSED_TIER, value: k.dismissal || 0, active: String(f.delinquency || "").toLowerCase().includes("dismiss"), tone: "is-dismissal" },
+      { key: "on_loa", label: "On Approved LOA", value: k.on_loa || 0, active: f.loa_status === "on_loa", tone: "sm-kpi-loa" },
       { key: "residency_alert", label: "Residency Alert", value: k.residency_alert || 0, active: Boolean(f.residency_alert), tone: "is-residency" },
     ];
     return `<div class="sm-kpi-strip" role="group" aria-label="Student monitoring summary KPIs">
@@ -1245,7 +1298,18 @@
           ${renderSelectOptions(delinquencyTiers, f.delinquency, "All Statuses")}
         </select>
       </div>
+      <div class="sm-filter-field">
+        <label class="sm-filter-label" for="smLoaStatusSelect">LOA Status</label>
+        <select id="smLoaStatusSelect" class="sm-select" data-sm-filter="loa_status">
+          ${renderSelectOptions([
+            { value: "on_loa", label: "On Approved LOA" },
+            { value: "has_loa", label: "Has LOA History" },
+            { value: "no_loa", label: "No LOA History" },
+          ], f.loa_status, "All Students")}
+        </select>
+      </div>
       <div class="sm-filter-actions">
+        <button type="button" class="sm-loa-filter-chip${f.loa_status === "on_loa" ? " is-active" : ""}" data-sm-action="toggle-loa-chip" aria-pressed="${f.loa_status === "on_loa" ? "true" : "false"}">On Approved LOA</button>
         <button type="button" class="sm-btn sm-btn-secondary" data-sm-action="clear-filters">Clear Filters</button>
       </div>
     </div>`;
@@ -1354,6 +1418,18 @@
     const residencyYears = st.residency_years != null ? Number(st.residency_years) : null;
     const residencyLabel = st.residency_label || (residencyYears != null ? `Year ${Math.max(1, Math.ceil(residencyYears))} of ${maxRes}` : "—");
     const resAlert = Boolean(st.residency_alert);
+    const isOnApprovedLoa = Boolean(st.is_on_approved_loa);
+    const loaExcludedYears = Number(st.loa_excluded_years || 0);
+    const loaExcludedSems = Number(st.loa_excluded_semesters || 0);
+    const calSpanYears = st.calendar_span_years != null ? Number(st.calendar_span_years) : null;
+    const exceedsLoaAllowance = Boolean(st.exceeds_loa_allowance);
+    const loaAllowanceWarning = String(st.loa_allowance_warning || "Exceeds max cumulative LOA allowance");
+    const residencyBreakdownLabel = String(
+      st.residency_breakdown_label ||
+      (loaExcludedYears > 0
+        ? `${loaExcludedYears.toFixed(1)} yr (${loaExcludedSems} ${loaExcludedSems === 1 ? "sem" : "sems"}) Approved LOA excluded${calSpanYears != null ? ` • Calendar span: ${calSpanYears.toFixed(1)} yrs` : ""}`
+        : "")
+    );
     const earned = st.total_units_earned != null ? st.total_units_earned : st.units_earned;
     const required = st.curriculum_required_units != null ? st.curriculum_required_units : st.required_units;
     const unitsText = required ? `${fmtUnits(earned)} / ${fmtUnits(required)}` : fmtUnits(earned);
@@ -1364,6 +1440,30 @@
     const noticeCountPill = noticeCount > 0
       ? `<span class="sm-notice-count-pill">Issued (${esc(noticeCount)})</span>`
       : "";
+    const loaRowBadge = isOnApprovedLoa
+      ? ` <span class="sm-tor-loa-badge sm-pill">On Approved LOA</span>`
+      : "";
+
+    let residencyCellHtml = "";
+    if (loaExcludedYears > 0) {
+      const countedText = residencyYears != null ? `${residencyYears.toFixed(1)} / ${Number(maxRes).toFixed(1)} yrs` : residencyLabel;
+      const exclSub = `${loaExcludedYears.toFixed(1)} yr LOA excl.`;
+      residencyCellHtml = `<div class="sm-residency-wrap" tabindex="0" role="button" aria-expanded="false" aria-label="View residency breakdown for ${esc(fullName)}" data-sm-action="toggle-residency-popover">
+          <div class="sm-cell-main">${esc(residencyLabel)}</div>
+          <div class="sm-residency-sub">${esc(exclSub)}</div>
+          <div class="sm-residency-popover" role="tooltip">
+            <div><strong>Counted Residency:</strong> ${esc(countedText)}</div>
+            <div>${esc(residencyBreakdownLabel)}</div>
+            ${exceedsLoaAllowance ? `<div class="sm-loa-warning-badge">${esc(loaAllowanceWarning)}</div>` : ""}
+          </div>
+        </div>
+        ${resAlert ? `<span class="sm-pill is-residency">Residency Alert</span>` : ""}
+        ${exceedsLoaAllowance ? `<span class="sm-loa-warning-badge" title="${esc(loaAllowanceWarning)}">LOA Limit Exceeded</span>` : ""}`;
+    } else {
+      residencyCellHtml = `<div class="sm-cell-main">${esc(residencyLabel)}</div>
+        ${resAlert ? `<span class="sm-pill is-residency">Residency Alert</span>` : ""}
+        ${exceedsLoaAllowance ? `<span class="sm-loa-warning-badge" title="${esc(loaAllowanceWarning)}">LOA Limit Exceeded</span>` : ""}`;
+    }
 
     const remarkItems = collectStudentRemarks(st, standing, delinq, basis, resAlert, residencyLabel);
     let remarksHtml = "";
@@ -1395,7 +1495,7 @@
 
     return `<tr>
       <td class="sm-cell-nowrap"><strong>${esc(sid)}</strong></td>
-      <td>${esc(fullName)}</td>
+      <td>${esc(fullName)}${loaRowBadge}</td>
       <td>
         <div class="sm-cell-main">${esc(prog)}</div>
         <div class="sm-cell-sub">${esc(yearLbl)}</div>
@@ -1409,10 +1509,7 @@
           <button type="button" class="sm-basis-info-btn" data-sm-action="toggle-basis-popover" data-sm-basis="${esc(basis)}" data-sm-delinq="${esc(delinq)}" data-sm-student-name="${esc(fullName)}" aria-label="View calculation basis for ${esc(fullName)}" aria-expanded="false" aria-haspopup="dialog" title="View calculation basis">&#9432;</button>
         </div>
       </td>
-      <td class="sm-cell-nowrap">
-        <div class="sm-cell-main">${esc(residencyLabel)}</div>
-        ${resAlert ? `<span class="sm-pill is-residency">Residency Alert</span>` : ""}
-      </td>
+      <td class="sm-cell-nowrap">${residencyCellHtml}</td>
       <td class="sm-cell-nowrap">${esc(unitsText)}</td>
       <td class="sm-cell-nowrap"><strong>${esc(cgwaText)}</strong></td>
       <td class="sm-col-remarks">${remarksHtml}</td>
@@ -1549,7 +1646,19 @@
     const target = e.target && e.target.closest ? e.target.closest("[data-sm-action]") : null;
     if (!target) return;
     const action = target.getAttribute("data-sm-action");
-    if (action === "toggle-basis-popover") {
+    if (action === "toggle-residency-popover") {
+      if (typeof e.stopPropagation === "function") e.stopPropagation();
+      const willOpen = !target.classList.contains("is-open");
+      closeAllResidencyPopovers(willOpen ? target : null);
+      target.classList.toggle("is-open", willOpen);
+      target.setAttribute("aria-expanded", willOpen ? "true" : "false");
+      return;
+    } else if (action === "toggle-loa-chip") {
+      state.filters.loa_status = state.filters.loa_status === "on_loa" ? "" : "on_loa";
+      state.filters.residency_alert = false;
+      refresh();
+      return;
+    } else if (action === "toggle-basis-popover") {
       if (typeof e.stopPropagation === "function") e.stopPropagation();
       if (
         state.basisPopoverEl &&
@@ -2414,6 +2523,15 @@
         }
       } else if (action === "open-add-grade") {
         openAddGradeForm();
+      } else if (action === "open-record-loa") {
+        openLoaModal(null);
+      } else if (action === "edit-loa") {
+        openLoaModal(btn.getAttribute("data-sm-loa-id") || "");
+      } else if (action === "revoke-loa") {
+        revokeLoaRecord(btn.getAttribute("data-sm-loa-id") || "");
+      } else if (action === "toggle-revoked-loa") {
+        state.torRevokedLoaExpanded = !state.torRevokedLoaExpanded;
+        renderTorModal();
       } else if (action === "open-add-grade-term") {
         openAddGradeForm({
           academic_year: btn.getAttribute("data-sm-ay") || "",
@@ -2531,7 +2649,13 @@
     if (stLow.includes("restored")) standCls = "sm-delta-improved";
     else if (stLow.includes("regular → irregular") || stLow.includes("regular -> irregular")) standCls = "sm-delta-declined";
 
+    const followingLoaLabel = comp.following_loa_label ? String(comp.following_loa_label) : "";
+    const loaTagHtml = followingLoaLabel
+      ? `<span class="sm-delta-loa-tag">${esc(followingLoaLabel)}</span>`
+      : "";
+
     return `<div class="sm-delta-bar">
+      ${loaTagHtml}
       <div class="sm-delta-item ${standCls}">
         <span class="sm-delta-lbl">Standing:</span>
         <span>${esc(standingTrans)}</span>
@@ -2607,10 +2731,214 @@
     </tr>`;
   }
 
-  function renderTorTermCard(term, tIdx, canManageManual) {
+  function deriveNextAcademicYear(ayStr) {
+    const m = /^(\d{4})\s*-\s*(\d{4})$/.exec(String(ayStr || "").trim());
+    if (!m) return "";
+    const s = parseInt(m[1], 10);
+    const e = parseInt(m[2], 10);
+    if (!Number.isFinite(s) || !Number.isFinite(e)) return "";
+    return `${s + 1}-${e + 1}`;
+  }
+
+  function formatLoaDurationBadge(rec, fallbackSem) {
+    if (!rec || typeof rec !== "object") {
+      if (String(fallbackSem || "").toLowerCase().includes("midyear")) {
+        return "Midyear (Supplemental)";
+      }
+      return "1 Semester (-0.5 yr)";
+    }
+    const status = String(rec.loa_status || "Approved LOA");
+    const isPending = status !== "Approved LOA";
+    const durType = String(rec.duration_type || "1_semester");
+    const sem = String(rec.semester || fallbackSem || "").trim();
+    const isCross = Boolean(rec.is_cross_ay);
+
+    if (durType === "1_school_year") {
+      const base = isCross ? "1 School Year — Cross-AY (-1.0 yr)" : "1 School Year (-1.0 yr)";
+      return isPending ? `1 School Year${isCross ? " — Cross-AY" : ""} (Not deducted)` : base;
+    }
+    if (sem.toLowerCase().includes("midyear")) {
+      return "Midyear (Supplemental)";
+    }
+    return isPending ? "1 Semester (Not deducted)" : "1 Semester (-0.5 yr)";
+  }
+
+  function formatLoaCoveredSpan(rec) {
+    if (!rec || !Array.isArray(rec.covered_terms) || !rec.covered_terms.length) return "";
+    return rec.covered_terms
+      .map((ct) => {
+        if (!ct || typeof ct !== "object") return String(ct || "").trim();
+        return ct.term_label || [ct.semester, ct.academic_year].filter(Boolean).join(" ");
+      })
+      .filter(Boolean)
+      .join(" + ");
+  }
+
+  function findLoaRecordById(loaId) {
+    const targetId = String(loaId || "").trim();
+    const tor = state.torData;
+    if (!targetId || !tor) return null;
+    const activeList = Array.isArray(tor.loa_records) ? tor.loa_records : [];
+    for (let i = 0; i < activeList.length; i += 1) {
+      if (activeList[i] && String(activeList[i].loa_id || "") === targetId) {
+        return activeList[i];
+      }
+    }
+    const terms = Array.isArray(tor.terms) ? tor.terms : [];
+    for (let i = 0; i < terms.length; i += 1) {
+      const rec = terms[i] && terms[i].loa_record;
+      if (rec && String(rec.loa_id || "") === targetId) {
+        return rec;
+      }
+    }
+    return null;
+  }
+
+  function renderTorLoaCard(term, canManageLoa, studentId) {
+    const rec = term && term.loa_record && typeof term.loa_record === "object" ? term.loa_record : {};
+    const status = String((term && term.loa_status) || rec.loa_status || "Approved LOA");
+    const isApproved = status === "Approved LOA";
+    const cardCls = isApproved
+      ? "sm-tor-loa-card sm-tor-loa-card--approved"
+      : "sm-tor-loa-card sm-tor-loa-card--pending";
+    const bannerHeading = isApproved
+      ? "APPROVED LEAVE OF ABSENCE (NOT COUNTED IN RESIDENCY)"
+      : "PENDING LEAVE OF ABSENCE (RESIDENCY NOT DEDUCTED)";
+    const termLabel = (term && term.term_label) || [term && term.semester, term && term.academic_year].filter(Boolean).join(" ") || "LOA Term";
+    const durBadge = formatLoaDurationBadge(rec, term && term.semester);
+    const coveredSpan = formatLoaCoveredSpan(rec);
+    const loaId = String(rec.loa_id || "").trim();
+    const sid = String(studentId || (state.torData && state.torData.student_id) || "").trim();
+
+    const metaItems = [];
+    if (coveredSpan && rec.duration_type === "1_school_year") {
+      metaItems.push(`<span><strong>Covered Terms:</strong> ${esc(coveredSpan)}</span>`);
+    }
+    if (rec.reference_no) {
+      metaItems.push(`<span><strong>Ref / Memo No.:</strong> ${esc(rec.reference_no)}</span>`);
+    }
+    if (rec.approval_date) {
+      metaItems.push(`<span><strong>Approval Date:</strong> ${esc(rec.approval_date)}</span>`);
+    }
+    if (rec.return_term) {
+      metaItems.push(`<span><strong>Return Term:</strong> ${esc(rec.return_term)}</span>`);
+    }
+    if (rec.category) {
+      metaItems.push(`<span><strong>Category:</strong> ${esc(rec.category)}</span>`);
+    }
+    if (rec.remarks) {
+      metaItems.push(`<span><strong>Remarks:</strong> ${esc(rec.remarks)}</span>`);
+    }
+
+    const recBy = formatActorLabel(rec.recorded_by, rec.recorded_by_name || rec.recorded_by_username || "");
+    const recAt = String(rec.recorded_at_pst || rec.created_at_pst || "").trim();
+    const updBy = formatActorLabel(rec.updated_by, rec.updated_by_name || rec.updated_by_username || "");
+    const updAt = String(rec.updated_at_pst || "").trim();
+    const auditParts = [];
+    if (recBy || recAt) {
+      auditParts.push(`Recorded${recBy ? ` by ${recBy}` : ""}${recAt ? ` • ${recAt}` : ""}`);
+    }
+    if ((updBy || updAt) && updAt !== recAt) {
+      auditParts.push(`Updated${updBy ? ` by ${updBy}` : ""}${updAt ? ` • ${updAt}` : ""}`);
+    }
+
+    const attachHtml = rec.attachment_filename && loaId && sid
+      ? `<a class="sm-tor-loa-attach" href="/api/student-monitoring/students/${encodeURIComponent(sid)}/loa/${encodeURIComponent(loaId)}/attachment" target="_blank" rel="noopener noreferrer">&#128206; ${esc(rec.attachment_filename)}</a>`
+      : "";
+
+    const actionsHtml = canManageLoa && loaId
+      ? `<div class="sm-tor-loa-actions">
+          <button type="button" class="sm-btn sm-btn-edit sm-btn-xs" data-sm-tor-action="edit-loa" data-sm-loa-id="${esc(loaId)}">Edit</button>
+          <button type="button" class="sm-btn sm-btn-delete sm-btn-xs" data-sm-tor-action="revoke-loa" data-sm-loa-id="${esc(loaId)}">Revoke</button>
+        </div>`
+      : "";
+
+    const carriedStanding = term && term.standing ? String(term.standing) : "";
+    const carriedDelinq = term && (term.delinquency_tier || term.delinquency_status)
+      ? String(term.delinquency_tier || term.delinquency_status)
+      : "";
+
+    return `<section class="${cardCls}" data-sm-loa-id="${esc(loaId)}">
+      <div class="sm-term-head">
+        <div>
+          <div class="sm-tor-loa-badge">${esc(bannerHeading)}</div>
+          <h4 class="sm-term-title">${esc(termLabel)}</h4>
+        </div>
+        <div class="sm-term-head-actions">
+          <span class="sm-tor-loa-badge">${esc(durBadge)}</span>
+          ${carriedStanding ? `<span class="${standingPillClass(carriedStanding)}">${esc(carriedStanding)}</span>` : ""}
+          ${carriedDelinq ? `<span class="${delinquencyPillClass(carriedDelinq)}">${esc(carriedDelinq)}</span>` : ""}
+          ${actionsHtml}
+        </div>
+      </div>
+      <div class="sm-tor-loa-meta">
+        ${metaItems.join("") || "<span>No additional LOA remarks recorded.</span>"}
+      </div>
+      ${attachHtml || auditParts.length ? `<div class="sm-tor-loa-meta">
+        ${attachHtml}
+        ${auditParts.length ? `<span class="sm-cell-sub">${esc(auditParts.join(" | "))}</span>` : ""}
+      </div>` : ""}
+    </section>`;
+  }
+
+  function renderTorRevokedLoaPanel(tor) {
+    const revoked = tor && Array.isArray(tor.revoked_loa_records) ? tor.revoked_loa_records : [];
+    if (!revoked.length) return "";
+    const expanded = Boolean(state.torRevokedLoaExpanded);
+
+    const cardsHtml = revoked
+      .map((rec) => {
+        const coveredSpan = formatLoaCoveredSpan(rec) || [rec.semester, rec.academic_year].filter(Boolean).join(" ") || "LOA Record";
+        const durBadge = formatLoaDurationBadge(rec, rec.semester);
+        const revBy = formatActorLabel(rec.revoked_by, rec.revoked_by_name || rec.revoked_by_username || "");
+        const revAt = String(rec.revoked_at_pst || "").trim();
+        const revMeta = [
+          rec.reference_no ? `Ref: ${rec.reference_no}` : "",
+          rec.loa_status ? `Original Status: ${rec.loa_status}` : "",
+          rec.category ? `Category: ${rec.category}` : "",
+          rec.revoke_reason ? `Reason: ${rec.revoke_reason}` : "",
+          (revBy || revAt) ? `Revoked${revBy ? ` by ${revBy}` : ""}${revAt ? ` • ${revAt}` : ""}` : "",
+        ].filter(Boolean);
+
+        return `<div class="sm-tor-loa-card sm-tor-loa-card--revoked">
+          <div class="sm-term-head">
+            <div>
+              <span class="sm-tor-loa-badge">REVOKED LOA</span>
+              <strong>${esc(coveredSpan)}</strong>
+            </div>
+            <span class="sm-cell-sub">${esc(durBadge)}</span>
+          </div>
+          <div class="sm-tor-loa-meta">
+            <span>${esc(revMeta.join(" • ") || "No revocation details recorded.")}</span>
+          </div>
+        </div>`;
+      })
+      .join("");
+
+    return `<section class="sm-removed-courses-card" aria-label="Revoked LOA history">
+      <button type="button" class="sm-removed-toggle" data-sm-tor-action="toggle-revoked-loa" aria-expanded="${expanded ? "true" : "false"}">
+        <span>${expanded ? "▾" : "▸"} Revoked LOA History (${esc(revoked.length)})</span>
+        <span class="sm-cell-sub">Revoked leaves do not deduct residency</span>
+      </button>
+      <div class="sm-removed-body"${expanded ? "" : " hidden"}>
+        ${cardsHtml}
+      </div>
+    </section>`;
+  }
+
+  function renderTorTermCard(term, tIdx, canManageManual, canManageLoa) {
     const label = term.term_label || `${term.semester || ""} ${term.academic_year || ""}`.trim() || `Term ${tIdx + 1}`;
     const enrollments = Array.isArray(term.enrollments) ? term.enrollments : [];
     const pendingInc = Array.isArray(term.pending_inc_courses) ? term.pending_inc_courses : [];
+    const overlapRec = term.has_loa_overlap_warning && term.loa_record && typeof term.loa_record === "object"
+      ? term.loa_record
+      : null;
+    const overlapBannerHtml = term.has_loa_overlap_warning
+      ? `<div class="sm-loa-conflict-box" role="note">
+          <strong>LOA Overlap Warning:</strong> This enrolled term overlaps with an active <strong>${esc((overlapRec && overlapRec.loa_status) || term.loa_status || "LOA")}</strong>${overlapRec && overlapRec.reference_no ? ` (Ref: ${esc(overlapRec.reference_no)})` : ""}. Enrolled course grades remain counted.
+          ${canManageLoa && overlapRec && overlapRec.loa_id ? ` <button type="button" class="sm-btn sm-btn-edit sm-btn-xs" data-sm-tor-action="edit-loa" data-sm-loa-id="${esc(overlapRec.loa_id)}">Edit LOA</button> <button type="button" class="sm-btn sm-btn-delete sm-btn-xs" data-sm-tor-action="revoke-loa" data-sm-loa-id="${esc(overlapRec.loa_id)}">Revoke LOA</button>` : ""}
+        </div>`
+      : "";
 
     const rowsHtml = enrollments
       .map((enr, eIdx) => {
@@ -2719,6 +3047,7 @@
       </div>
 
       ${tIdx > 0 && term.previous_term_comparison ? renderDeltaBar(term.previous_term_comparison) : ""}
+      ${overlapBannerHtml}
 
       <div class="sm-table-wrap">
         <table class="sm-table sm-table-tor">
@@ -2853,7 +3182,9 @@
     const fullName = (tor && (tor.full_name || tor.student_name)) || "Unofficial TOR";
     const canHandoff = Boolean(tor && isIrregularOrDelinquent(tor));
     const canManageManual = Boolean(tor && tor.can_manage_manual_grades);
+    const canManageLoa = Boolean(tor && tor.can_manage_loa);
     const canIssueNotice = Boolean(tor && isStudentDelinquent(tor));
+    const isOnApprovedLoa = Boolean(tor && tor.is_on_approved_loa);
     const torNotices = tor && Array.isArray(tor.delinquency_notices) ? tor.delinquency_notices : [];
     const torNoticeCount = Number((tor && tor.delinquency_notices_count != null) ? tor.delinquency_notices_count : torNotices.length);
 
@@ -2871,10 +3202,33 @@
       const delinq = String(tor.current_delinquency_status || tor.delinquency_status || "Good Standing");
       const basis = String(tor.delinquency_basis || "No delinquency rules triggered under current policy.");
       const maxRes = (state.policy && Number(state.policy.max_residency_years)) || 6;
-      const residencyLabel = tor.residency_label || (tor.residency_years != null ? `Year ${Math.max(1, Math.ceil(Number(tor.residency_years)))} of ${maxRes}` : "—");
+      const countedRes = tor.counted_residency_years != null
+        ? Number(tor.counted_residency_years)
+        : (tor.residency_years != null ? Number(tor.residency_years) : null);
+      const loaExclYrs = Number(tor.loa_excluded_years || 0);
+      const loaExclSems = Number(tor.loa_excluded_semesters || 0);
+      const pendingLoaSems = Number(tor.pending_loa_semesters || 0);
+      const calSpanYrs = tor.calendar_span_years != null ? Number(tor.calendar_span_years) : null;
+      const exceedsLoaAllowance = Boolean(tor.exceeds_loa_allowance);
+      const loaAllowanceWarning = String(tor.loa_allowance_warning || "Exceeds maximum cumulative LOA allowance.");
+      const residencyLabel = tor.residency_label || (countedRes != null ? `Year ${Math.max(1, Math.ceil(countedRes))} of ${maxRes}` : "—");
       const earned = tor.total_units_earned != null ? tor.total_units_earned : 0;
       const required = tor.curriculum_required_units != null ? tor.curriculum_required_units : 0;
       const terms = Array.isArray(tor.terms) ? tor.terms : [];
+
+      const residencyLines = [];
+      if (countedRes != null) {
+        residencyLines.push(`Counted Residency: ${countedRes.toFixed(1)} / ${Number(maxRes).toFixed(1)} yrs`);
+      }
+      if (loaExclYrs > 0 || loaExclSems > 0) {
+        residencyLines.push(`Approved LOA Excluded: ${loaExclYrs.toFixed(1)} yrs (${loaExclSems} ${loaExclSems === 1 ? "sem" : "sems"})`);
+      }
+      if (calSpanYrs != null) {
+        residencyLines.push(`Calendar Span: ${calSpanYrs.toFixed(1)} yrs`);
+      }
+      if (pendingLoaSems > 0) {
+        residencyLines.push(`Pending LOA (not deducted): ${pendingLoaSems} ${pendingLoaSems === 1 ? "sem" : "sems"}`);
+      }
 
       bodyHtml = `
         <div class="sm-unofficial-banner" role="note">${esc(UNOFFICIAL_BANNER_TEXT)}</div>
@@ -2908,6 +3262,7 @@
             <span class="sm-meta-lbl">Current Standing</span>
             <div class="sm-meta-val">
               <span class="${standingPillClass(standing)}">${esc(standing)}</span>
+              ${isOnApprovedLoa ? ` <span class="sm-tor-loa-badge sm-pill">On Approved LOA</span>` : ""}
               ${reasons.length ? `<ul class="sm-reasons-list">${reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : `<span class="sm-cell-sub">On track with prescribed curriculum progression.</span>`}
             </div>
           </div>
@@ -2923,6 +3278,8 @@
             <div class="sm-meta-val">
               ${esc(residencyLabel)}
               ${tor.residency_alert ? ` <span class="sm-pill is-residency">Residency Alert</span>` : ""}
+              ${exceedsLoaAllowance ? ` <span class="sm-loa-warning-badge">${esc(loaAllowanceWarning)}</span>` : ""}
+              ${residencyLines.length ? `<div class="sm-residency-sub">${residencyLines.map((ln) => `<div>${esc(ln)}</div>`).join("")}</div>` : ""}
             </div>
           </div>
           <div class="sm-meta-box">
@@ -2938,9 +3295,10 @@
         ${renderManualGradeFormCard(tor)}
 
         <div class="sm-terms-list">
-          ${terms.length ? terms.map((t, i) => renderTorTermCard(t, i, canManageManual)).join("") : `<div class="sm-state-box">No chronological term enrollments found for this student.</div>`}
+          ${terms.length ? terms.map((t, i) => (t && t.is_loa_term ? renderTorLoaCard(t, canManageLoa, sid) : renderTorTermCard(t, i, canManageManual, canManageLoa))).join("") : `<div class="sm-state-box">No chronological term enrollments found for this student.</div>`}
         </div>
 
+        ${renderTorRevokedLoaPanel(tor)}
         ${renderRemovedCoursesPanel(tor, canManageManual)}
         ${renderTorNoticeHistorySection(tor)}
       `;
@@ -2951,9 +3309,11 @@
         <div class="sm-modal-title-wrap">
           <h3 id="smTorModalTitle" class="sm-modal-title">Unofficial Transcript of Records — ${esc(fullName)}</h3>
           ${sid ? `<span class="sm-meta-badge">${esc(sid)}</span>` : ""}
+          ${isOnApprovedLoa ? `<span class="sm-tor-loa-badge sm-pill">On Approved LOA</span>` : ""}
           ${torNoticeCount > 0 ? `<span class="sm-notice-count-pill">Issued (${esc(torNoticeCount)})</span>` : ""}
         </div>
         <div class="sm-modal-actions">
+          ${canManageLoa ? `<button type="button" class="sm-btn sm-btn-loa sm-btn-sm" data-sm-tor-action="open-record-loa">+ Record Leave of Absence</button>` : ""}
           ${canManageManual ? `<button type="button" class="sm-btn sm-btn-primary sm-btn-sm" data-sm-tor-action="open-add-grade">+ Add Semester / Term</button>` : ""}
           ${canIssueNotice ? `<button type="button" class="sm-btn sm-btn-notice sm-btn-sm" data-sm-tor-action="open-delinq-notice" data-sm-student-id="${esc(sid)}">Issue Notice of Scholastic Delinquency</button>` : ""}
           ${canHandoff ? `<button type="button" class="sm-btn sm-btn-pos sm-btn-sm" data-sm-tor-action="handoff-pos">Generate Plan of Study</button>` : ""}
@@ -2990,6 +3350,7 @@
     state.torData = null;
     state.torExpandedClos = {};
     state.torRemovedCoursesExpanded = false;
+    state.torRevokedLoaExpanded = false;
     resetManualFormState();
     ensureTorBackdrop();
     renderTorModal();
@@ -3016,6 +3377,7 @@
   }
 
   function closeTorModal() {
+    if (state.loaModalEl) closeLoaModal();
     if (state.torModalEl && state.torModalEl.parentNode) {
       state.torModalEl.parentNode.removeChild(state.torModalEl);
     }
@@ -3025,9 +3387,577 @@
     state.torError = "";
     state.torExpandedClos = {};
     state.torRemovedCoursesExpanded = false;
+    state.torRevokedLoaExpanded = false;
     resetManualFormState();
     unlockBodyScrollIfNoneOpen();
     unbindGlobalListenersIfNoneOpen();
+  }
+
+  /* ==========================================================================
+     Record / Edit Leave of Absence (LOA) Modal (Portal-mounted on document.body)
+     ========================================================================== */
+  function createDefaultLoaDraft(editRec) {
+    if (editRec && typeof editRec === "object") {
+      return {
+        duration_type: editRec.duration_type === "1_school_year" ? "1_school_year" : "1_semester",
+        academic_year: String(editRec.academic_year || "").trim(),
+        semester: String(editRec.semester || "1st Semester").trim() || "1st Semester",
+        is_cross_ay: Boolean(editRec.is_cross_ay),
+        loa_status: editRec.loa_status === "Pending LOA" ? "Pending LOA" : "Approved LOA",
+        reference_no: String(editRec.reference_no || ""),
+        approval_date: String(editRec.approval_date || ""),
+        return_term: String(editRec.return_term || ""),
+        category: String(editRec.category || ""),
+        remarks: String(editRec.remarks || ""),
+      };
+    }
+    const defaultAy =
+      (state.filters && state.filters.academic_year) ||
+      (Array.isArray(state.filtersOptions && state.filtersOptions.academic_years) && state.filtersOptions.academic_years[0]) ||
+      "2025-2026";
+    return {
+      duration_type: "1_semester",
+      academic_year: String(defaultAy || "2025-2026").trim(),
+      semester: "1st Semester",
+      is_cross_ay: false,
+      loa_status: "Approved LOA",
+      reference_no: "",
+      approval_date: "",
+      return_term: "",
+      category: "",
+      remarks: "",
+    };
+  }
+
+  function buildLoaPreviewText(draft) {
+    if (!draft) return "";
+    const ay = String(draft.academic_year || "").trim() || "YYYY-YYYY";
+    const isApproved = draft.loa_status === "Approved LOA";
+    const dedNote = isApproved ? "deducted from residency" : "NOT deducted while Pending LOA";
+
+    if (draft.duration_type === "1_school_year") {
+      if (draft.is_cross_ay) {
+        const nextAy = deriveNextAcademicYear(ay) || "YYYY+1";
+        return `Links 2nd Semester ${ay} + 1st Semester ${nextAy} (${isApproved ? "-1.0 yr / 2 sems" : "0.0 yr"} ${dedNote}).`;
+      }
+      return `Links 1st Semester ${ay} + 2nd Semester ${ay} (${isApproved ? "-1.0 yr / 2 sems" : "0.0 yr"} ${dedNote}).`;
+    }
+
+    const sem = String(draft.semester || "1st Semester");
+    if (sem === "Midyear Term") {
+      return `Midyear Term ${ay} is supplemental — 0.0 yr residency deduction.`;
+    }
+    return `Covers ${sem} ${ay} (${isApproved ? "-0.5 yr / 1 sem" : "0.0 yr"} ${dedNote}).`;
+  }
+
+  function syncLoaDraftFromDom() {
+    const doc = getDoc();
+    if (!doc) return;
+    if (!state.loaDraft) state.loaDraft = createDefaultLoaDraft(state.loaEditRecord);
+    const d = state.loaDraft;
+    const textMap = {
+      smLoaAcademicYear: "academic_year",
+      smLoaSemester: "semester",
+      smLoaStatus: "loa_status",
+      smLoaReferenceNo: "reference_no",
+      smLoaApprovalDate: "approval_date",
+      smLoaReturnTerm: "return_term",
+      smLoaCategory: "category",
+      smLoaRemarks: "remarks",
+    };
+    Object.keys(textMap).forEach((id) => {
+      const el = doc.getElementById(id);
+      if (el) d[textMap[id]] = el.value != null ? String(el.value) : "";
+    });
+    const crossEl = doc.getElementById("smLoaCrossAy");
+    if (crossEl) {
+      d.is_cross_ay = Boolean(crossEl.checked);
+    }
+  }
+
+  function updateLoaPreviewDom() {
+    const doc = getDoc();
+    if (!doc) return;
+    const el = doc.getElementById("smLoaDurationPreview");
+    if (el) {
+      el.textContent = buildLoaPreviewText(state.loaDraft);
+    }
+  }
+
+  function clearLoaConflictState() {
+    state.loaConflicts = [];
+    state.loaConflictMessage = "";
+  }
+
+  function ensureLoaBackdrop() {
+    const doc = getDoc();
+    if (!doc || !doc.body) return null;
+    if (state.loaModalEl && state.loaModalEl.parentNode) return state.loaModalEl;
+
+    const existing = doc.getElementById(LOA_BACKDROP_ID);
+    if (existing && existing.parentNode) {
+      existing.parentNode.removeChild(existing);
+    }
+
+    const backdrop = doc.createElement("div");
+    backdrop.id = LOA_BACKDROP_ID;
+    backdrop.className = "sm-loa-modal-overlay";
+    backdrop.setAttribute("role", "dialog");
+    backdrop.setAttribute("aria-modal", "true");
+    backdrop.setAttribute("aria-labelledby", "smLoaModalTitle");
+
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) {
+        closeLoaModal();
+        return;
+      }
+      const btn = findClosest(e && e.target, "[data-sm-loa-action]");
+      if (!btn) return;
+      const action = btn.getAttribute("data-sm-loa-action");
+      if (action === "close") {
+        closeLoaModal();
+      } else if (action === "duration-1sem") {
+        syncLoaDraftFromDom();
+        if (state.loaDraft.duration_type !== "1_semester") {
+          state.loaDraft.duration_type = "1_semester";
+          clearLoaConflictState();
+          renderLoaModal();
+        }
+      } else if (action === "duration-1sy") {
+        syncLoaDraftFromDom();
+        if (state.loaDraft.duration_type !== "1_school_year") {
+          state.loaDraft.duration_type = "1_school_year";
+          clearLoaConflictState();
+          renderLoaModal();
+        }
+      } else if (action === "submit") {
+        submitLoaForm(false);
+      } else if (action === "confirm-conflict") {
+        submitLoaForm(true);
+      }
+    });
+
+    backdrop.addEventListener("input", (e) => {
+      const el = e && e.target;
+      if (!el || !el.id || !el.id.startsWith("smLoa")) return;
+      syncLoaDraftFromDom();
+      if (el.id === "smLoaAcademicYear") {
+        if (state.loaConflicts.length) {
+          clearLoaConflictState();
+          const box = backdrop.querySelector(".sm-loa-conflict-box");
+          if (box && box.parentNode) box.parentNode.removeChild(box);
+          const confBtn = backdrop.querySelector("[data-sm-loa-action='confirm-conflict']");
+          if (confBtn && confBtn.parentNode) confBtn.parentNode.removeChild(confBtn);
+        }
+        updateLoaPreviewDom();
+      }
+    });
+
+    backdrop.addEventListener("change", (e) => {
+      const el = e && e.target;
+      if (!el || !el.id) return;
+      if (el.id === "smLoaAttachmentInput") {
+        const file = el.files && el.files[0] ? el.files[0] : null;
+        if (file) {
+          const nameLow = String(file.name || "").toLowerCase();
+          const hasValidExt = LOA_ALLOWED_ATTACHMENT_EXTS.some((ext) => nameLow.endsWith(ext));
+          if (!hasValidExt) {
+            state.loaAttachmentFile = null;
+            state.loaError = "Invalid supporting document format. Allowed: .pdf, .png, .jpg, .jpeg.";
+            el.value = "";
+            renderLoaModal();
+            return;
+          }
+          if (file.size > MAX_LOA_ATTACHMENT_BYTES) {
+            state.loaAttachmentFile = null;
+            state.loaError = "Supporting document exceeds the 5 MB limit.";
+            el.value = "";
+            renderLoaModal();
+            return;
+          }
+          state.loaAttachmentFile = file;
+          state.loaError = "";
+          const hint = getDoc() && getDoc().getElementById("smLoaAttachmentHint");
+          if (hint) {
+            hint.textContent = `Selected: ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+          }
+        } else {
+          state.loaAttachmentFile = null;
+        }
+        return;
+      }
+      if (el.id.startsWith("smLoa")) {
+        syncLoaDraftFromDom();
+        if (el.id === "smLoaSemester" || el.id === "smLoaCrossAy") {
+          clearLoaConflictState();
+          renderLoaModal();
+        } else if (el.id === "smLoaStatus") {
+          updateLoaPreviewDom();
+        }
+      }
+    });
+
+    backdrop.addEventListener("submit", (e) => {
+      e.preventDefault();
+      submitLoaForm(false);
+    });
+
+    doc.body.appendChild(backdrop);
+    state.loaModalEl = backdrop;
+    lockBodyScroll();
+    bindGlobalListeners();
+    return backdrop;
+  }
+
+  function renderLoaModal() {
+    const backdrop = state.loaModalEl;
+    if (!backdrop) return;
+
+    const tor = state.torData;
+    const isEdit = Boolean(state.loaEditRecord && state.loaEditRecord.loa_id);
+    const d = state.loaDraft || createDefaultLoaDraft(state.loaEditRecord);
+    const is1Sy = d.duration_type === "1_school_year";
+    const dis = state.loaSaving ? " disabled" : "";
+    const studentName = (tor && (tor.full_name || tor.student_name)) || state.loaStudentId || "Student";
+    const existingAttachment = isEdit && state.loaEditRecord.attachment_filename ? String(state.loaEditRecord.attachment_filename) : "";
+    const selectedFileName = state.loaAttachmentFile ? state.loaAttachmentFile.name : "";
+
+    const ayOptionsSet = new Set(MANUAL_AY_OPTIONS);
+    if (Array.isArray(state.filtersOptions && state.filtersOptions.academic_years)) {
+      state.filtersOptions.academic_years.forEach((y) => {
+        if (y) ayOptionsSet.add(String(y));
+      });
+    }
+    if (d.academic_year) ayOptionsSet.add(String(d.academic_year));
+    const ayDatalist = Array.from(ayOptionsSet)
+      .sort()
+      .map((y) => `<option value="${esc(y)}"></option>`)
+      .join("");
+
+    const semOptionsHtml = [
+      `<option value="1st Semester"${d.semester === "1st Semester" ? " selected" : ""}>1st Semester</option>`,
+      `<option value="2nd Semester"${d.semester === "2nd Semester" ? " selected" : ""}>2nd Semester</option>`,
+      `<option value="Midyear Term"${d.semester === "Midyear Term" ? " selected" : ""}>Midyear Term — Supplemental, 0 residency deduction</option>`,
+    ].join("");
+
+    const statusOptionsHtml = LOA_STATUS_OPTIONS.map(
+      (s) => `<option value="${esc(s)}"${d.loa_status === s ? " selected" : ""}>${esc(s)}</option>`
+    ).join("");
+
+    const catOptionsHtml = [`<option value="">(Optional / Unspecified)</option>`]
+      .concat(
+        LOA_CATEGORIES.map(
+          (c) => `<option value="${esc(c)}"${d.category === c ? " selected" : ""}>${esc(c)}</option>`
+        )
+      )
+      .join("");
+
+    const hasConflicts = Array.isArray(state.loaConflicts) && state.loaConflicts.length > 0;
+    const conflictHtml = hasConflicts
+      ? `<div class="sm-loa-conflict-box" role="alert">
+          <strong>Enrollment / Grade Conflict Detected</strong>
+          <p>${esc(state.loaConflictMessage || "Active grades were found in the selected LOA term(s). Review below before confirming.")}</p>
+          <ul>
+            ${state.loaConflicts.map((c) => {
+              const cTerm = c.term_label || [c.semester, c.academic_year].filter(Boolean).join(" ") || "Unknown Term";
+              const cCode = c.course_code || "Course";
+              const cTitle = c.course_title ? ` — ${c.course_title}` : "";
+              const cGrade = c.transmuted_grade != null && c.transmuted_grade !== "" ? ` (Grade: ${fmtGrade(c.transmuted_grade)})` : "";
+              const cSrc = c.source_label || (c.is_manual ? "Manual Entry" : "Class Record");
+              return `<li><strong>${esc(cTerm)}:</strong> ${esc(cCode)}${esc(cTitle)}${esc(cGrade)} <em>[${esc(cSrc)}]</em></li>`;
+            }).join("")}
+          </ul>
+        </div>`
+      : "";
+
+    const durationFieldsHtml = is1Sy
+      ? `<div class="sm-manual-field">
+          <label class="sm-filter-label" for="smLoaAcademicYear">Academic Year *</label>
+          <input id="smLoaAcademicYear" type="text" list="smLoaAyList" class="sm-input" placeholder="e.g. 2024-2025" value="${esc(d.academic_year)}" autocomplete="off"${dis} />
+          <datalist id="smLoaAyList">${ayDatalist}</datalist>
+        </div>
+        <div class="sm-manual-field">
+          <label class="sm-filter-label" for="smLoaCrossAy">Cross Academic Year</label>
+          <label class="sm-checkbox-row" style="display:flex;align-items:center;gap:8px;padding-top:6px;cursor:pointer;">
+            <input id="smLoaCrossAy" type="checkbox"${d.is_cross_ay ? " checked" : ""}${dis} />
+            <span>Spans Consecutive Academic Years (Cross-AY)</span>
+          </label>
+        </div>`
+      : `<div class="sm-manual-field">
+          <label class="sm-filter-label" for="smLoaAcademicYear">Academic Year *</label>
+          <input id="smLoaAcademicYear" type="text" list="smLoaAyList" class="sm-input" placeholder="e.g. 2024-2025" value="${esc(d.academic_year)}" autocomplete="off"${dis} />
+          <datalist id="smLoaAyList">${ayDatalist}</datalist>
+        </div>
+        <div class="sm-manual-field">
+          <label class="sm-filter-label" for="smLoaSemester">Semester *</label>
+          <select id="smLoaSemester" class="sm-select"${dis}>${semOptionsHtml}</select>
+        </div>`;
+
+    const attachHint = selectedFileName
+      ? `Selected: ${selectedFileName}`
+      : (existingAttachment ? `Current file: ${existingAttachment} (selecting a new file replaces it)` : "Accepted: PDF, PNG, JPG, JPEG (max 5 MB).");
+
+    backdrop.innerHTML = `<div class="sm-loa-modal-card" role="document">
+      <div class="sm-loa-modal-head">
+        <div>
+          <h3 id="smLoaModalTitle" class="sm-modal-title">${isEdit ? "Edit Leave of Absence" : "Record Leave of Absence"}</h3>
+          <div class="sm-cell-sub">${esc(studentName)}${state.loaStudentId ? ` (${esc(state.loaStudentId)})` : ""}</div>
+        </div>
+        <button type="button" class="sm-btn-icon-close" data-sm-loa-action="close" aria-label="Close LOA modal"${dis}>&times;</button>
+      </div>
+
+      <form id="smLoaForm" class="sm-loa-modal-body">
+        ${state.loaError ? `<div class="sm-manual-error" role="alert">${esc(state.loaError)}</div>` : ""}
+
+        <div class="sm-manual-field">
+          <span class="sm-filter-label">Leave Duration</span>
+          <div class="sm-loa-seg-group" role="group" aria-label="Leave of Absence duration">
+            <button type="button" class="sm-loa-seg-btn${!is1Sy ? " is-active" : ""}" data-sm-loa-action="duration-1sem" aria-pressed="${!is1Sy ? "true" : "false"}"${dis}>1 Semester (-0.5 yr)</button>
+            <button type="button" class="sm-loa-seg-btn${is1Sy ? " is-active" : ""}" data-sm-loa-action="duration-1sy" aria-pressed="${is1Sy ? "true" : "false"}"${dis}>1 School Year (-1.0 yr / 2 sems)</button>
+          </div>
+          <div id="smLoaDurationPreview" class="sm-residency-sub">${esc(buildLoaPreviewText(d))}</div>
+        </div>
+
+        <div class="sm-manual-grid">
+          ${durationFieldsHtml}
+          <div class="sm-manual-field">
+            <label class="sm-filter-label" for="smLoaStatus">LOA Status *</label>
+            <select id="smLoaStatus" class="sm-select"${dis}>${statusOptionsHtml}</select>
+          </div>
+          <div class="sm-manual-field">
+            <label class="sm-filter-label" for="smLoaReferenceNo">Approval Reference / Memo No.</label>
+            <input id="smLoaReferenceNo" type="text" class="sm-input" placeholder="e.g. LOA-2025-0042" value="${esc(d.reference_no)}"${dis} />
+          </div>
+          <div class="sm-manual-field">
+            <label class="sm-filter-label" for="smLoaApprovalDate">Approval Date</label>
+            <input id="smLoaApprovalDate" type="date" class="sm-input" value="${esc(d.approval_date)}"${dis} />
+          </div>
+          <div class="sm-manual-field">
+            <label class="sm-filter-label" for="smLoaReturnTerm">Expected Return Term</label>
+            <input id="smLoaReturnTerm" type="text" class="sm-input" placeholder="e.g. 1st Semester 2026-2027" value="${esc(d.return_term)}"${dis} />
+          </div>
+          <div class="sm-manual-field">
+            <label class="sm-filter-label" for="smLoaCategory">Category</label>
+            <select id="smLoaCategory" class="sm-select"${dis}>${catOptionsHtml}</select>
+          </div>
+          <div class="sm-manual-field">
+            <label class="sm-filter-label" for="smLoaAttachmentInput">Supporting Document (Optional)</label>
+            <input id="smLoaAttachmentInput" type="file" class="sm-input" accept=".pdf,.png,.jpg,.jpeg"${dis} />
+            <div id="smLoaAttachmentHint" class="sm-cell-sub">${esc(attachHint)}</div>
+          </div>
+          <div class="sm-manual-field sm-manual-field-full">
+            <label class="sm-filter-label" for="smLoaRemarks">Remarks</label>
+            <textarea id="smLoaRemarks" rows="2" class="sm-input" placeholder="Optional advising remarks or approval notes..."${dis}>${esc(d.remarks)}</textarea>
+          </div>
+        </div>
+
+        ${conflictHtml}
+      </form>
+
+      <div class="sm-loa-modal-foot">
+        <button type="button" class="sm-btn sm-btn-close sm-btn-sm" data-sm-loa-action="close"${dis}>Cancel</button>
+        ${hasConflicts ? `<button type="button" class="sm-btn sm-btn-loa sm-btn-sm" data-sm-loa-action="confirm-conflict"${dis}>${state.loaSaving ? "Saving..." : (isEdit ? "Confirm & Update LOA Anyway" : "Confirm & Record LOA Anyway")}</button>` : ""}
+        <button type="button" class="sm-btn sm-btn-primary sm-btn-sm" data-sm-loa-action="submit"${dis}>${state.loaSaving ? "Saving..." : (isEdit ? "Save Changes" : "Record LOA")}</button>
+      </div>
+    </div>`;
+  }
+
+  function openLoaModal(loaId) {
+    const tor = state.torData;
+    const sid = tor && tor.student_id ? String(tor.student_id).trim() : "";
+    if (!tor || !tor.can_manage_loa || !sid) return;
+
+    const editRec = loaId ? findLoaRecordById(loaId) : null;
+    if (loaId && !editRec) {
+      toast("LOA record could not be found.", "warning");
+      return;
+    }
+
+    hideBasisPopover();
+    state.loaStudentId = sid;
+    state.loaEditRecord = editRec;
+    state.loaSaving = false;
+    state.loaError = "";
+    state.loaConflicts = [];
+    state.loaConflictMessage = "";
+    state.loaAttachmentFile = null;
+    state.loaDraft = createDefaultLoaDraft(editRec);
+
+    ensureLoaBackdrop();
+    renderLoaModal();
+  }
+
+  function closeLoaModal() {
+    if (state.loaModalEl && state.loaModalEl.parentNode) {
+      state.loaModalEl.parentNode.removeChild(state.loaModalEl);
+    }
+    state.loaModalEl = null;
+    state.loaStudentId = "";
+    state.loaEditRecord = null;
+    state.loaSaving = false;
+    state.loaError = "";
+    state.loaConflicts = [];
+    state.loaConflictMessage = "";
+    state.loaDraft = null;
+    state.loaAttachmentFile = null;
+    unlockBodyScrollIfNoneOpen();
+    unbindGlobalListenersIfNoneOpen();
+  }
+
+  async function submitLoaForm(confirmConflict) {
+    const sid = String(state.loaStudentId || "").trim();
+    if (!sid || state.loaSaving) return;
+
+    syncLoaDraftFromDom();
+    const d = state.loaDraft || {};
+    const ay = String(d.academic_year || "").trim();
+    const ayMatch = /^(\d{4})-(\d{4})$/.exec(ay);
+    if (!ayMatch || parseInt(ayMatch[2], 10) !== parseInt(ayMatch[1], 10) + 1) {
+      state.loaError = "Academic Year must be in consecutive YYYY-YYYY format (e.g. 2024-2025).";
+      renderLoaModal();
+      return;
+    }
+
+    const is1Sy = d.duration_type === "1_school_year";
+    const endAy = is1Sy && d.is_cross_ay ? deriveNextAcademicYear(ay) : ay;
+    const payload = {
+      duration_type: is1Sy ? "1_school_year" : "1_semester",
+      academic_year: ay,
+      semester: is1Sy ? (d.is_cross_ay ? "2nd Semester" : "1st Semester") : String(d.semester || "1st Semester"),
+      is_cross_ay: is1Sy ? Boolean(d.is_cross_ay) : false,
+      end_academic_year: is1Sy ? endAy : "",
+      loa_status: d.loa_status === "Pending LOA" ? "Pending LOA" : "Approved LOA",
+      reference_no: String(d.reference_no || "").trim(),
+      approval_date: String(d.approval_date || "").trim(),
+      return_term: String(d.return_term || "").trim(),
+      category: String(d.category || "").trim(),
+      remarks: String(d.remarks || "").trim(),
+      confirm_conflict: Boolean(confirmConflict),
+    };
+
+    const isEdit = Boolean(state.loaEditRecord && state.loaEditRecord.loa_id);
+    const url = isEdit
+      ? `/api/student-monitoring/students/${encodeURIComponent(sid)}/loa/${encodeURIComponent(state.loaEditRecord.loa_id)}`
+      : `/api/student-monitoring/students/${encodeURIComponent(sid)}/loa`;
+    const method = isEdit ? "PUT" : "POST";
+    const csrf = getCsrfToken();
+
+    let body;
+    const headers = {
+      Accept: "application/json",
+      "X-CSRF-Token": csrf || "",
+      "X-CSRFToken": csrf || "",
+    };
+
+    if (state.loaAttachmentFile) {
+      const fd = new FormData();
+      Object.keys(payload).forEach((k) => {
+        fd.append(k, typeof payload[k] === "boolean" ? (payload[k] ? "true" : "false") : String(payload[k]));
+      });
+      fd.append("attachment", state.loaAttachmentFile);
+      body = fd;
+    } else {
+      headers["Content-Type"] = "application/json";
+      body = JSON.stringify(payload);
+    }
+
+    state.loaSaving = true;
+    state.loaError = "";
+    renderLoaModal();
+
+    try {
+      const res = await fetch(url, {
+        method,
+        credentials: "same-origin",
+        cache: "no-store",
+        headers,
+        body,
+      });
+      const data = await res.json().catch(() => null);
+
+      if (res.status === 409 && data && data.requires_confirmation && Array.isArray(data.conflicts)) {
+        state.loaSaving = false;
+        state.loaConflicts = data.conflicts;
+        state.loaConflictMessage = String(data.error || "Active grades exist in the selected LOA term(s).");
+        renderLoaModal();
+        return;
+      }
+
+      if (!res.ok || !data) {
+        state.loaSaving = false;
+        state.loaError = (data && (data.error || data.message)) || `Failed to save LOA record (HTTP ${res.status})`;
+        renderLoaModal();
+        return;
+      }
+
+      closeLoaModal();
+      if (data.tor && typeof data.tor === "object") {
+        state.torData = data.tor;
+        renderTorModal();
+      }
+      toast(isEdit ? "Leave of Absence updated." : "Leave of Absence recorded.", "success");
+      refresh();
+    } catch (err) {
+      state.loaSaving = false;
+      state.loaError = err && err.message ? err.message : "Network error while saving LOA record.";
+      renderLoaModal();
+    }
+  }
+
+  async function revokeLoaRecord(loaId) {
+    const tor = state.torData;
+    const sid = tor && tor.student_id ? String(tor.student_id).trim() : "";
+    const lid = String(loaId || "").trim();
+    if (!tor || !tor.can_manage_loa || !sid || !lid) return;
+
+    const rec = findLoaRecordById(lid);
+    const label = rec
+      ? (formatLoaCoveredSpan(rec) || [rec.semester, rec.academic_year].filter(Boolean).join(" ") || lid)
+      : lid;
+
+    let revokeReason = "";
+    if (typeof globalScope.prompt === "function") {
+      const entered = globalScope.prompt(
+        `Revoke Leave of Absence (${label})?\nResidency calculations will be updated immediately.\n\nOptional revocation reason:`,
+        ""
+      );
+      if (entered === null) return;
+      revokeReason = String(entered).trim();
+    } else if (typeof globalScope.confirm === "function") {
+      if (!globalScope.confirm(`Revoke Leave of Absence (${label})?`)) return;
+    }
+
+    const csrf = getCsrfToken();
+    try {
+      const res = await fetch(
+        `/api/student-monitoring/students/${encodeURIComponent(sid)}/loa/${encodeURIComponent(lid)}`,
+        {
+          method: "DELETE",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "X-CSRF-Token": csrf || "",
+            "X-CSRFToken": csrf || "",
+          },
+          body: JSON.stringify({ revoke_reason: revokeReason }),
+        }
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        throw new Error((data && (data.error || data.message)) || `Failed to revoke LOA (HTTP ${res.status})`);
+      }
+
+      if (data.tor && typeof data.tor === "object") {
+        state.torData = data.tor;
+      }
+      renderTorModal();
+      toast("Leave of Absence revoked.", "success");
+      refresh();
+    } catch (err) {
+      toast(err && err.message ? err.message : "Unable to revoke Leave of Absence.", "error");
+    }
   }
 
   /* ==========================================================================
@@ -3543,6 +4473,7 @@
     { key: "dismissal_consecutive_probations", label: "Dismissal Consecutive Probations", type: "number", step: "1", min: "1", max: "10" },
     { key: "residency_alert_years", label: "Residency Alert Threshold (Years)", type: "number", step: "0.5", min: "0.5", max: "12" },
     { key: "max_residency_years", label: "Max Residency Limit (Years)", type: "number", step: "0.5", min: "1", max: "12" },
+    { key: "max_cumulative_loa_years", label: "Max Cumulative LOA Allowance (Years)", type: "number", step: "0.5", min: "0", max: "4", defaultValue: 1.0 },
   ];
 
   function ensurePolicyBackdrop() {
@@ -3602,7 +4533,7 @@
       bodyHtml = `<div class="sm-state-box">Loading delinquency policy settings...</div>`;
     } else {
       const fieldsHtml = POLICY_FIELDS.map((field) => {
-        const val = p[field.key] != null ? p[field.key] : "";
+        const val = p[field.key] != null ? p[field.key] : (field.defaultValue != null ? field.defaultValue : "");
         const disabledAttr = !canEdit || state.policySaving ? " disabled" : "";
         const fullCls = field.fullWidth ? " sm-policy-field-full" : "";
         const numAttrs =
@@ -3777,6 +4708,8 @@
     closePolicyModal,
     openNoticeModal,
     closeNoticeModal,
+    openLoaModal,
+    closeLoaModal,
     handoffToPlanOfStudy,
     exportTor,
     exportSummaryXlsx,

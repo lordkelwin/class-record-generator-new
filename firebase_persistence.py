@@ -51,6 +51,7 @@ _ASSESSMENT_UPLOAD_ITEM_CACHE: Dict[str, Tuple[float, int, Dict[str, Any]]] = {}
 _MANUAL_GRADES_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
 _TRANSCRIPT_OVERRIDES_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
 _DELINQUENCY_NOTICES_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
+_loa_records_cache: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
 _COURSE_CHUNK_META: Dict[str, int] = {}
 
 
@@ -183,6 +184,19 @@ def invalidate_delinquency_notices_cache(student_id: Optional[str] = None) -> No
         _DELINQUENCY_NOTICES_CACHE.pop("__all__", None)
 
 
+def invalidate_loa_cache(student_id: Optional[str] = None) -> None:
+    """Clears cached student LOA record entries for student_id, or all when None."""
+    with _CACHE_LOCK:
+        if student_id is None:
+            _loa_records_cache.clear()
+            return
+        sid = str(student_id or "").strip()
+        if sid:
+            _loa_records_cache.pop(sid, None)
+            _loa_records_cache.pop(sid.lower(), None)
+        _loa_records_cache.pop("__all__", None)
+
+
 def invalidate_all_caches() -> None:
     """Clears all Firestore in-memory TTL caches."""
     global _USERS_CACHE, _STUDENTS_CACHE, _ARCHIVED_CQI_CACHE
@@ -199,6 +213,7 @@ def invalidate_all_caches() -> None:
         _MANUAL_GRADES_CACHE.clear()
         _TRANSCRIPT_OVERRIDES_CACHE.clear()
         _DELINQUENCY_NOTICES_CACHE.clear()
+        invalidate_loa_cache()
         _COURSE_CHUNK_META.clear()
 
 
@@ -2610,3 +2625,255 @@ def save_delinquency_notice_db(notice: Dict[str, Any]) -> Dict[str, Any]:
     if old_sid and old_sid.lower() != payload["student_id"].lower():
         invalidate_delinquency_notices_cache(student_id=old_sid)
     return copy.deepcopy(payload)
+
+
+# ==============================================================================
+# STUDENT LEAVE OF ABSENCE (LOA) OVERLAY (Firestore: student_loa_records & blobs)
+# ==============================================================================
+
+def _normalize_fs_loa_record(record: Dict[str, Any]) -> Dict[str, Any]:
+    import db_persistence as _dbp
+    return _dbp._normalize_student_loa_record(dict(record or {}))
+
+
+def _sort_loa_record_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    rows.sort(
+        key=lambda r: (
+            str(r.get("academic_year") or ""),
+            str(r.get("semester") or ""),
+            str(r.get("recorded_at_pst") or ""),
+            str(r.get("loa_id") or ""),
+        )
+    )
+    return rows
+
+
+def _filter_loa_revoked(rows: List[Dict[str, Any]], include_revoked: bool) -> List[Dict[str, Any]]:
+    if include_revoked:
+        return [copy.deepcopy(r) for r in rows]
+    return [copy.deepcopy(r) for r in rows if not bool(r.get("is_revoked"))]
+
+
+def list_student_loa_records_db(
+    student_id: Optional[str] = None,
+    include_revoked: bool = True,
+) -> List[Dict[str, Any]]:
+    """Lists student LOA overlay records from Firestore (case-insensitive trimmed student_id filter)."""
+    sid_low = ""
+    if student_id is not None:
+        sid = str(student_id or "").strip()
+        if not sid:
+            return []
+        sid_low = sid.lower()
+    cache_key = sid_low if sid_low else "__all__"
+    db = _get_db()
+    db_ident = id(db)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _loa_records_cache.get(cache_key)
+        if cached is not None:
+            exp, cached_db_id, cached_rows = cached
+            if cached_db_id == db_ident and exp > now:
+                return _filter_loa_revoked(cached_rows, include_revoked)
+        all_cached = _loa_records_cache.get("__all__")
+        if sid_low and all_cached is not None:
+            exp, cached_db_id, cached_all = all_cached
+            if cached_db_id == db_ident and exp > now:
+                filtered = [
+                    copy.deepcopy(r)
+                    for r in cached_all
+                    if str(r.get("student_id") or "").strip().lower() == sid_low
+                ]
+                _loa_records_cache[sid_low] = (exp, db_ident, copy.deepcopy(filtered))
+                return _filter_loa_revoked(filtered, include_revoked)
+
+    all_rows: List[Dict[str, Any]] = []
+    for snap in db.collection("student_loa_records").stream():
+        if not snap.exists:
+            continue
+        data = snap.to_dict() or {}
+        if not str(data.get("loa_id") or "").strip():
+            data["loa_id"] = snap.id
+        if not str(data.get("student_id") or "").strip():
+            continue
+        try:
+            norm = _normalize_fs_loa_record(data)
+        except ValueError:
+            continue
+        all_rows.append(norm)
+
+    _sort_loa_record_rows(all_rows)
+    expires_at = time.monotonic() + DEFAULT_CACHE_TTL_SECONDS
+    with _CACHE_LOCK:
+        _loa_records_cache["__all__"] = (expires_at, db_ident, copy.deepcopy(all_rows))
+        if sid_low:
+            filtered = [
+                r for r in all_rows if str(r.get("student_id") or "").strip().lower() == sid_low
+            ]
+            _loa_records_cache[sid_low] = (expires_at, db_ident, copy.deepcopy(filtered))
+            return _filter_loa_revoked(filtered, include_revoked)
+    return _filter_loa_revoked(all_rows, include_revoked)
+
+
+def get_student_loa_record_db(loa_id: str) -> Optional[Dict[str, Any]]:
+    """Fetches a single student LOA record by loa_id from Firestore."""
+    lid = str(loa_id or "").strip()
+    if not lid:
+        return None
+    db = _get_db()
+    snap = db.collection("student_loa_records").document(_safe_doc_id(lid)).get()
+    if not snap.exists:
+        return None
+    data = snap.to_dict() or {}
+    if not str(data.get("loa_id") or "").strip():
+        data["loa_id"] = lid
+    if not str(data.get("student_id") or "").strip():
+        return None
+    return _normalize_fs_loa_record(data)
+
+
+def save_student_loa_record_db(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Upserts a student LOA record in Firestore `student_loa_records` and invalidates cache."""
+    payload = _normalize_fs_loa_record(record)
+    db = _get_db()
+    ref = db.collection("student_loa_records").document(_safe_doc_id(payload["loa_id"]))
+    snap = ref.get()
+    old_sid = None
+    if snap.exists:
+        existing = snap.to_dict() or {}
+        old_sid = str(existing.get("student_id") or "").strip() or None
+        for k in ("recorded_by_username", "recorded_by_name", "recorded_by_role", "recorded_at_pst"):
+            if existing.get(k):
+                payload[k] = existing[k]
+    ref.set(payload)
+    invalidate_loa_cache(student_id=payload["student_id"])
+    if old_sid and old_sid.lower() != payload["student_id"].lower():
+        invalidate_loa_cache(student_id=old_sid)
+    return copy.deepcopy(payload)
+
+
+def delete_student_loa_record_db(loa_id: str) -> bool:
+    """Deletes a student LOA record from Firestore `student_loa_records` and invalidates cache."""
+    lid = str(loa_id or "").strip()
+    if not lid:
+        return False
+    db = _get_db()
+    ref = db.collection("student_loa_records").document(_safe_doc_id(lid))
+    snap = ref.get()
+    existed = snap.exists
+    sid = (snap.to_dict() or {}).get("student_id") if existed else None
+    ref.delete()
+    if existed:
+        invalidate_loa_cache(student_id=sid or None)
+    return bool(existed)
+
+
+def save_student_loa_blob_db(blob_id: str, raw_bytes: bytes) -> Dict[str, Any]:
+    """
+    Stores raw LOA attachment bytes in Firestore `student_loa_blobs` collection,
+    splitting base64 into <= BLOB_CHUNK_MAX_BYTES chunk docs (mirroring assessment_upload_blobs).
+    """
+    bid = str(blob_id or "").strip()
+    if not bid:
+        raise ValueError("blob_id is required to save a student LOA blob.")
+    payload = bytes(raw_bytes or b"")
+    b64_str = base64.b64encode(payload).decode("ascii")
+    chunk_step = min(300_000, max(10_000, int(BLOB_CHUNK_MAX_BYTES)))
+    parts = [b64_str[i:i + chunk_step] for i in range(0, len(b64_str), chunk_step)] or [""]
+    total_chunks = len(parts)
+    safe_bid = _safe_doc_id(bid)
+    now_ts = time_utils.now_iso()
+
+    db = _get_db()
+    col = db.collection("student_loa_blobs")
+
+    delete_student_loa_blob_db(bid)
+
+    for idx, chunk_str in enumerate(parts):
+        doc_id = f"{safe_bid}__chunk_{idx}"
+        col.document(doc_id).set({
+            "blob_id": bid,
+            "chunk_index": idx,
+            "chunk_count": total_chunks,
+            "total_bytes": len(payload),
+            "data_b64": chunk_str,
+            "updated_at": now_ts,
+        })
+
+    return {"blob_id": bid, "byte_size": len(payload), "chunk_count": total_chunks}
+
+
+def load_student_loa_blob_db(blob_id: str) -> Optional[bytes]:
+    """Reassembles chunked base64 LOA attachment bytes from Firestore `student_loa_blobs`."""
+    bid = str(blob_id or "").strip()
+    if not bid:
+        return None
+    safe_bid = _safe_doc_id(bid)
+    db = _get_db()
+    col = db.collection("student_loa_blobs")
+
+    chunk_docs: List[Dict[str, Any]] = []
+    first_snap = col.document(f"{safe_bid}__chunk_0").get()
+    if first_snap.exists:
+        d0 = first_snap.to_dict() or {}
+        chunk_docs.append(d0)
+        try:
+            cnt = int(d0.get("chunk_count") or 1)
+        except (TypeError, ValueError):
+            cnt = 1
+        for idx in range(1, cnt):
+            s = col.document(f"{safe_bid}__chunk_{idx}").get()
+            if s.exists:
+                chunk_docs.append(s.to_dict() or {})
+    elif callable(getattr(col, "where", None)):
+        for s in col.where("blob_id", "==", bid).stream():
+            if s.exists:
+                chunk_docs.append(s.to_dict() or {})
+
+    if not chunk_docs:
+        return None
+
+    chunk_docs.sort(key=lambda d: int(d.get("chunk_index") or 0))
+    b64_merged = "".join(str(d.get("data_b64") or "") for d in chunk_docs)
+    if not b64_merged:
+        return b""
+    return base64.b64decode(b64_merged.encode("ascii"))
+
+
+def delete_student_loa_blob_db(blob_id: str) -> bool:
+    """Deletes all chunk documents for blob_id from Firestore `student_loa_blobs`."""
+    bid = str(blob_id or "").strip()
+    if not bid:
+        return False
+    safe_bid = _safe_doc_id(bid)
+    db = _get_db()
+    col = db.collection("student_loa_blobs")
+    deleted = False
+
+    idx = 0
+    while True:
+        ref = col.document(f"{safe_bid}__chunk_{idx}")
+        snap = ref.get()
+        if not snap.exists:
+            break
+        data = snap.to_dict() or {}
+        ref.delete()
+        deleted = True
+        idx += 1
+        try:
+            total_c = int(data.get("chunk_count") or 0)
+            if total_c and idx >= total_c:
+                break
+        except (TypeError, ValueError):
+            pass
+
+    if callable(getattr(col, "where", None)):
+        try:
+            for snap in list(col.where("blob_id", "==", bid).stream()):
+                if snap.exists:
+                    snap.reference.delete()
+                    deleted = True
+        except Exception as err:
+            logger.debug("Chunked LOA blob query cleanup skipped for %s: %s", bid, err)
+
+    return deleted

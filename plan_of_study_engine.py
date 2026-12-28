@@ -1052,6 +1052,44 @@ def _extract_top_priority_courses(plan_payload: Dict[str, Any], limit: int = 5) 
     return items[:limit]
 
 
+def _format_loa_terms_summary(loa_terms: List[Any]) -> str:
+    """Formats normalized LOA terms into a concise human-readable comma-separated label list."""
+    labels: List[str] = []
+    for item in (loa_terms or []):
+        if isinstance(item, str):
+            lbl = item.strip()
+        elif isinstance(item, dict):
+            lbl = str(
+                item.get("label")
+                or item.get("term_label")
+                or (
+                    f"{item.get('academic_year', '')} {item.get('semester', '')}".strip()
+                    if (item.get("academic_year") or item.get("semester"))
+                    else ""
+                )
+                or item.get("term_key")
+                or ""
+            ).strip()
+        else:
+            lbl = ""
+        if lbl and lbl not in labels:
+            labels.append(lbl)
+    return ", ".join(labels)
+
+
+def _normalize_loa_terms(loa_terms: Optional[List[Any]]) -> List[Any]:
+    """Safely normalizes incoming LOA term payloads into a detached list."""
+    if not loa_terms or not isinstance(loa_terms, (list, tuple)):
+        return []
+    out: List[Any] = []
+    for item in loa_terms:
+        if isinstance(item, dict):
+            out.append(dict(item))
+        elif isinstance(item, str) and item.strip():
+            out.append(item.strip())
+    return out
+
+
 def _maybe_polish_summary_with_gemini(
     deterministic_md: str,
     plan_payload: Dict[str, Any],
@@ -1078,17 +1116,31 @@ def _maybe_polish_summary_with_gemini(
         f"{p['code']} ({p['priority_badge']}, scheduled in {p['term_label']})"
         for p in top_priorities
     ) or "None"
+    loa_excl_yrs = float(plan_payload.get("loa_excluded_years") or 0.0)
+    loa_fact_line = ""
+    if loa_excl_yrs > 0:
+        loa_terms_lbl = _format_loa_terms_summary(plan_payload.get("loa_terms") or [])
+        loa_terms_part = f" [{loa_terms_lbl}]" if loa_terms_lbl else ""
+        loa_fact_line = (
+            f"Approved LOA Excluded from Residency: {loa_excl_yrs:.1f} yr(s) "
+            f"({int(plan_payload.get('loa_excluded_semesters') or 0)} sem(s)){loa_terms_part}\n"
+            f"Counted Residency Years: {float(plan_payload.get('counted_residency_years') or plan_payload.get('total_program_years') or 0.0):.1f}\n"
+            f"Projected Calendar Span Years: {float(plan_payload.get('projected_calendar_years') or plan_payload.get('total_program_years') or 0.0):.1f} "
+            f"(Effective Calendar Cap: {float(plan_payload.get('effective_calendar_cap_years') or plan_payload.get('max_residency_years') or 6.0):.1f} yrs)\n"
+        )
 
     try:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
         prompt = (
             "You are an academic adviser summarizing a verified USeP Plan of Study. "
             "Write a concise 2-3 sentence advising note explaining the student's timeline, "
-            "residency risk, and why high-impact prerequisite bottleneck courses were prioritized first, "
+            "residency risk (including adjusted residency feasibility if Approved LOA terms were excluded), "
+            "and why high-impact prerequisite bottleneck courses were prioritized first, "
             "citing the exact 'Unlocks N courses' figures below. Do NOT change any numbers, course codes, or rules.\n\n"
             f"Program: {plan_payload.get('program_code')}\n"
             f"Total Years: {plan_payload.get('total_program_years')}\n"
             f"Within 6-Year Limit: {plan_payload.get('within_residency_limit')}\n"
+            f"{loa_fact_line}"
             f"Failed Courses: {', '.join(plan_payload.get('failed_courses_canonical', [])) or 'None'}\n"
             f"Top Prerequisite Bottlenecks Placed First: {priority_facts}\n"
         )
@@ -1162,6 +1214,25 @@ def _build_advice_markdown(plan: Dict[str, Any]) -> str:
             f"(**{plan['total_program_years']:.1f} total residency year(s)** — within {plan['max_residency_years']}-year limit)"
         )
 
+    loa_excl_yrs = float(plan.get("loa_excluded_years") or 0.0)
+    if loa_excl_yrs > 0:
+        loa_excl_sems = int(plan.get("loa_excluded_semesters") or 0)
+        loa_terms_lbl = _format_loa_terms_summary(plan.get("loa_terms") or [])
+        counted_yrs = float(plan.get("counted_residency_years") if plan.get("counted_residency_years") is not None else plan["total_program_years"])
+        proj_cal_yrs = float(plan.get("projected_calendar_years") if plan.get("projected_calendar_years") is not None else (counted_yrs + loa_excl_yrs))
+        eff_cal_cap = float(plan.get("effective_calendar_cap_years") if plan.get("effective_calendar_cap_years") is not None else (float(plan["max_residency_years"]) + loa_excl_yrs))
+        sem_word = "sem" if loa_excl_sems == 1 else "sems"
+        terms_suffix = f" ({loa_terms_lbl})" if loa_terms_lbl else ""
+        feasibility_note = (
+            f"feasible within {plan['max_residency_years']}-year counted residency ({eff_cal_cap:.1f}-year effective calendar cap)"
+            if plan["within_residency_limit"]
+            else f"exceeds {plan['max_residency_years']}-year counted residency limit even after LOA exclusion ({eff_cal_cap:.1f}-year effective calendar cap)"
+        )
+        lines.append(
+            f"- **Approved LOA Residency Exclusion:** **{loa_excl_yrs:.1f} yr ({loa_excl_sems} {sem_word})** excluded{terms_suffix}; "
+            f"counted residency **{counted_yrs:.1f} yrs** vs. projected calendar span **{proj_cal_yrs:.1f} yrs** — {feasibility_note}."
+        )
+
     top_priorities = _extract_top_priority_courses(plan, limit=5)
     if top_priorities:
         lines.append("\n#### 🎯 Prerequisite-Unlock Priority Rationale")
@@ -1229,6 +1300,10 @@ def generate_plan_of_study(
     off_semester_unit_cap: float = 6.0,
     final_semester_overload_ceiling: float = 29.0,
     include_ai_summary: bool = True,
+    loa_excluded_semesters: int = 0,
+    loa_excluded_years: float = 0.0,
+    loa_terms: Optional[List[Dict[str, Any]]] = None,
+    calendar_span_years: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Solves a constraint-aware, semester-by-semester Plan of Study for the target
@@ -1281,9 +1356,35 @@ def generate_plan_of_study(
         else:
             start_yr_int = 4
 
+    # Normalize Leave of Absence (LOA) residency exclusions
+    try:
+        raw_loa_sems = max(0, int(loa_excluded_semesters or 0))
+    except (TypeError, ValueError):
+        raw_loa_sems = 0
+    try:
+        raw_loa_yrs = max(0.0, float(loa_excluded_years or 0.0))
+    except (TypeError, ValueError):
+        raw_loa_yrs = 0.0
+
+    if raw_loa_yrs > 0.0:
+        loa_excl_yrs = round(raw_loa_yrs, 2)
+    elif raw_loa_sems > 0:
+        loa_excl_yrs = round(raw_loa_sems * 0.5, 2)
+    else:
+        loa_excl_yrs = 0.0
+    loa_excl_sems = int(raw_loa_sems if raw_loa_sems > 0 else round(loa_excl_yrs * 2))
+    norm_loa_terms = _normalize_loa_terms(loa_terms)
+
     if elapsed_years is None:
-        sem_offset = 0.0 if sem_start == "1st Semester" else (0.5 if sem_start == "2nd Semester" else 1.0)
-        elapsed_f = float(start_yr_int - 1) + sem_offset
+        if calendar_span_years is not None:
+            try:
+                cal_span_f = max(0.0, float(calendar_span_years))
+            except (TypeError, ValueError):
+                cal_span_f = 0.0
+            elapsed_f = max(0.0, cal_span_f - loa_excl_yrs)
+        else:
+            sem_offset = 0.0 if sem_start == "1st Semester" else (0.5 if sem_start == "2nd Semester" else 1.0)
+            elapsed_f = float(start_yr_int - 1) + sem_offset
     else:
         elapsed_f = max(0.0, float(elapsed_years))
 
@@ -1660,13 +1761,24 @@ def generate_plan_of_study(
             "courses": course_rows,
         })
 
-    # Residency evaluation
+    # Residency evaluation (counted residency excludes Approved LOA)
     if scheduled_terms:
         total_program_years = round(float(scheduled_terms[-1]["residency_years_after"]), 1)
         projected_completion_term = scheduled_terms[-1]["label"]
     else:
         total_program_years = round(elapsed_f, 1)
         projected_completion_term = "Already Completed"
+
+    projected_calendar_years = round(total_program_years + loa_excl_yrs, 1)
+    effective_calendar_cap_years = round(float(max_residency_years) + loa_excl_yrs, 1)
+    loa_terms_summary = _format_loa_terms_summary(norm_loa_terms)
+    loa_residency_note = ""
+    if loa_excl_yrs > 0:
+        sem_word = "sem" if loa_excl_sems == 1 else "sems"
+        loa_residency_note = (
+            f"{loa_excl_yrs:.1f} yr ({loa_excl_sems} {sem_word}) Approved LOA excluded from residency; "
+            f"calendar span {projected_calendar_years:.1f} yrs vs {total_program_years:.1f} counted yrs."
+        )
 
     within_residency_limit = (len(remaining) == 0) and (total_program_years <= float(max_residency_years) + 1e-6)
     residency_warning = ""
@@ -1679,6 +1791,28 @@ def generate_plan_of_study(
             residency_warning = (
                 f"Exceeds 6-Year Residency Limit (projected {total_program_years:.1f} years vs. {max_residency_years}-year maximum)"
             )
+
+    if loa_excl_yrs > 0:
+        sem_word = "sem" if loa_excl_sems == 1 else "sems"
+        terms_part = f" [{loa_terms_summary}]" if loa_terms_summary else ""
+        if within_residency_limit:
+            residency_rule_detail = (
+                f"Completes in {total_program_years:.1f} counted yrs (within {max_residency_years}-year limit). "
+                f"Approved LOA excluded: {loa_excl_yrs:.1f} yr ({loa_excl_sems} {sem_word}){terms_part}; "
+                f"projected calendar span {projected_calendar_years:.1f} yrs (cap: {effective_calendar_cap_years:.1f} yrs)."
+            )
+        else:
+            residency_rule_detail = (
+                f"{residency_warning}. Counted residency: {total_program_years:.1f} / {max_residency_years:.1f} yrs; "
+                f"Approved LOA excluded: {loa_excl_yrs:.1f} yr ({loa_excl_sems} {sem_word}){terms_part}; "
+                f"projected calendar span {projected_calendar_years:.1f} yrs."
+            )
+    else:
+        residency_rule_detail = (
+            f"Completes in {total_program_years:.1f} years (within {max_residency_years}-year limit)."
+            if within_residency_limit
+            else residency_warning
+        )
 
     bottleneck_chain = (
         _compute_bottleneck_chain(
@@ -1711,11 +1845,7 @@ def generate_plan_of_study(
             "id": "residency_6yr",
             "label": "6-Year Maximum Residency",
             "passed": within_residency_limit,
-            "detail": (
-                f"Completes in {total_program_years:.1f} years (within {max_residency_years}-year limit)."
-                if within_residency_limit
-                else residency_warning
-            ),
+            "detail": residency_rule_detail,
         },
         {
             "id": "off_semester_cap",
@@ -1834,6 +1964,13 @@ def generate_plan_of_study(
         "total_program_units": starting_standing["total_program_units"],
         "terms": scheduled_terms,
         "total_program_years": total_program_years,
+        "counted_residency_years": total_program_years,
+        "loa_excluded_semesters": loa_excl_sems,
+        "loa_excluded_years": loa_excl_yrs,
+        "loa_terms": norm_loa_terms,
+        "projected_calendar_years": projected_calendar_years,
+        "effective_calendar_cap_years": effective_calendar_cap_years,
+        "loa_residency_note": loa_residency_note,
         "projected_completion_term": projected_completion_term,
         "within_residency_limit": within_residency_limit,
         "residency_warning": residency_warning,

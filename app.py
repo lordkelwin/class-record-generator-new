@@ -512,6 +512,28 @@ def _build_plan_of_study_from_payload(payload: Dict[str, Any]) -> Dict[str, Any]
     except (TypeError, ValueError):
         final_semester_overload_ceiling = 29.0
 
+    raw_loa_sems = payload.get("loa_excluded_semesters")
+    try:
+        loa_excluded_semesters = int(raw_loa_sems) if raw_loa_sems not in (None, "") else 0
+    except (TypeError, ValueError):
+        raise ValueError("loa_excluded_semesters must be an integer.")
+
+    raw_loa_years = payload.get("loa_excluded_years")
+    try:
+        loa_excluded_years = float(raw_loa_years) if raw_loa_years not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        raise ValueError("loa_excluded_years must be numeric.")
+
+    loa_terms = payload.get("loa_terms")
+    if loa_terms is not None and not isinstance(loa_terms, list):
+        loa_terms = []
+
+    raw_cal_span = payload.get("calendar_span_years")
+    try:
+        calendar_span_years = float(raw_cal_span) if raw_cal_span not in (None, "") else None
+    except (TypeError, ValueError):
+        raise ValueError("calendar_span_years must be numeric.")
+
     return plan_of_study_engine.generate_plan_of_study(
         program_code=program_code,
         completed_courses=completed_courses,
@@ -525,6 +547,10 @@ def _build_plan_of_study_from_payload(payload: Dict[str, Any]) -> Dict[str, Any]
         off_semester_unit_cap=off_semester_unit_cap,
         final_semester_overload_ceiling=final_semester_overload_ceiling,
         include_ai_summary=include_ai_summary,
+        loa_excluded_semesters=loa_excluded_semesters,
+        loa_excluded_years=loa_excluded_years,
+        loa_terms=loa_terms,
+        calendar_span_years=calendar_span_years,
     )
 
 
@@ -6941,6 +6967,7 @@ def _collect_student_monitoring_filters() -> Dict[str, str]:
         "semester": (request.args.get("semester") or "").strip(),
         "standing": (request.args.get("standing") or "").strip(),
         "delinquency": (request.args.get("delinquency") or "").strip(),
+        "loa_status": (request.args.get("loa_status") or "").strip(),
         "batch": (request.args.get("batch") or request.args.get("cohort") or "").strip(),
         "batch_order": (request.args.get("batch_order") or "newest").strip(),
         "sort_by": (request.args.get("sort_by") or "id_asc").strip(),
@@ -7370,6 +7397,241 @@ def api_student_monitoring_export_delinquency_notice(student_id: str):
     except Exception as exc:
         app.logger.exception("Failed to issue delinquency notice for %s: %s", student_id, exc)
         return _apply_no_store_headers(jsonify({"error": f"Failed to issue delinquency notice: {exc}"})), 500
+
+
+def _parse_loa_bool(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    s = str(val or "").strip().lower()
+    return s in ("1", "true", "yes", "on")
+
+
+def _extract_loa_attachment_from_request():
+    file_obj = request.files.get("attachment") or request.files.get("file")
+    if not file_obj or not str(getattr(file_obj, "filename", "") or "").strip():
+        return None
+    raw_bytes = file_obj.read()
+    return {
+        "filename": str(file_obj.filename).strip(),
+        "mimetype": str(getattr(file_obj, "mimetype", "") or "application/octet-stream").strip(),
+        "bytes": raw_bytes,
+    }
+
+
+def _parse_loa_request_payload_and_attachment():
+    content_type = str(request.content_type or "").lower()
+    is_multipart = content_type.startswith("multipart/form-data") or bool(request.files) or (
+        bool(request.form) and not request.is_json
+    )
+    if is_multipart:
+        payload = {k: v for k, v in request.form.to_dict().items() if k != "csrf_token"}
+        if "covered_terms" in payload:
+            raw_ct = payload.get("covered_terms")
+            if isinstance(raw_ct, str):
+                raw_ct_s = raw_ct.strip()
+                if not raw_ct_s:
+                    payload["covered_terms"] = []
+                else:
+                    try:
+                        parsed_ct = json.loads(raw_ct_s)
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError("Invalid JSON in form field 'covered_terms'.") from exc
+                    if not isinstance(parsed_ct, list):
+                        raise ValueError("Form field 'covered_terms' must be a JSON array.")
+                    payload["covered_terms"] = parsed_ct
+        if "confirm_conflict" in payload:
+            payload["confirm_conflict"] = _parse_loa_bool(payload.get("confirm_conflict"))
+        if "is_cross_ay" in payload:
+            payload["is_cross_ay"] = _parse_loa_bool(payload.get("is_cross_ay"))
+        attachment = _extract_loa_attachment_from_request()
+        return payload, attachment
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid JSON object payload.")
+    return payload, None
+
+
+def _sanitize_loa_download_filename(filename: str) -> str:
+    raw = os.path.basename(str(filename or "loa_attachment.bin").replace("\\", "/"))
+    raw = raw.replace("\r", "").replace("\n", "").replace('"', "_")
+    safe = re.sub(r"[^A-Za-z0-9._ -]+", "_", raw).strip(" .")
+    return safe or "loa_attachment.bin"
+
+
+def _handle_loa_exception(exc: Exception, action_label: str, student_id: str):
+    overlapping_cls = getattr(student_monitoring_engine, "OverlappingLOAError", None)
+    conflict_cls = getattr(student_monitoring_engine, "LOAGradeConflictError", None)
+    if overlapping_cls and isinstance(exc, overlapping_cls):
+        return _apply_no_store_headers(jsonify({"error": str(exc)})), 409
+    if conflict_cls and isinstance(exc, conflict_cls):
+        return _apply_no_store_headers(jsonify({
+            "error": str(exc),
+            "requires_confirmation": True,
+            "conflicts": list(getattr(exc, "conflicts", None) or []),
+        })), 409
+    if isinstance(exc, PermissionError):
+        return _apply_no_store_headers(jsonify({"error": str(exc)})), 403
+    if isinstance(exc, KeyError):
+        return _apply_no_store_headers(jsonify({"error": str(exc)})), 404
+    if isinstance(exc, ValueError):
+        return _apply_no_store_headers(jsonify({"error": str(exc)})), 400
+    app.logger.exception("Failed to %s for %s: %s", action_label, student_id, exc)
+    return _apply_no_store_headers(jsonify({"error": f"Failed to {action_label}: {exc}"})), 500
+
+
+@app.route("/api/student-monitoring/students/<path:student_id>/loa", methods=["GET"])
+def api_student_monitoring_list_loa(student_id: str):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to access student LOA records."})), 403
+    try:
+        result = student_monitoring_engine.list_student_loa_records(user, student_id)
+        return _apply_no_store_headers(jsonify(result)), 200
+    except Exception as exc:
+        return _handle_loa_exception(exc, "load LOA records", student_id)
+
+
+@app.route("/api/student-monitoring/students/<path:student_id>/loa", methods=["POST"])
+def api_student_monitoring_add_loa(student_id: str):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to record student LOA entries."})), 403
+    csrf_err = _verify_student_monitoring_csrf()
+    if csrf_err:
+        return csrf_err
+    try:
+        payload, attachment = _parse_loa_request_payload_and_attachment()
+        result = student_monitoring_engine.add_student_loa_record(
+            user, student_id, payload, attachment=attachment
+        )
+        return _apply_no_store_headers(jsonify({
+            "success": True,
+            "record": result.get("record"),
+            "tor": result.get("tor"),
+        })), 201
+    except Exception as exc:
+        return _handle_loa_exception(exc, "record LOA entry", student_id)
+
+
+@app.route("/api/student-monitoring/students/<path:student_id>/loa/<loa_id>", methods=["PUT"])
+def api_student_monitoring_update_loa(student_id: str, loa_id: str):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to update student LOA entries."})), 403
+    csrf_err = _verify_student_monitoring_csrf()
+    if csrf_err:
+        return csrf_err
+    try:
+        payload, attachment = _parse_loa_request_payload_and_attachment()
+        result = student_monitoring_engine.update_student_loa_record(
+            user, student_id, loa_id, payload, attachment=attachment
+        )
+        return _apply_no_store_headers(jsonify({
+            "success": True,
+            "record": result.get("record"),
+            "tor": result.get("tor"),
+        })), 200
+    except Exception as exc:
+        return _handle_loa_exception(exc, f"update LOA entry {loa_id}", student_id)
+
+
+@app.route("/api/student-monitoring/students/<path:student_id>/loa/<loa_id>", methods=["DELETE"])
+def api_student_monitoring_revoke_loa(student_id: str, loa_id: str):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to revoke student LOA entries."})), 403
+    csrf_err = _verify_student_monitoring_csrf()
+    if csrf_err:
+        return csrf_err
+    body = request.get_json(silent=True)
+    revoke_reason = ""
+    if isinstance(body, dict):
+        revoke_reason = str(body.get("revoke_reason") or "").strip()
+    elif request.form:
+        revoke_reason = str(request.form.get("revoke_reason") or "").strip()
+    else:
+        revoke_reason = str(request.args.get("revoke_reason") or "").strip()
+    try:
+        result = student_monitoring_engine.revoke_student_loa_record(
+            user, student_id, loa_id, revoke_reason=revoke_reason
+        )
+        return _apply_no_store_headers(jsonify({
+            "success": True,
+            "record": result.get("record"),
+            "tor": result.get("tor"),
+        })), 200
+    except Exception as exc:
+        return _handle_loa_exception(exc, f"revoke LOA entry {loa_id}", student_id)
+
+
+@app.route("/api/student-monitoring/students/<path:student_id>/loa/<loa_id>/attachment", methods=["POST"])
+def api_student_monitoring_upload_loa_attachment(student_id: str, loa_id: str):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to upload LOA attachments."})), 403
+    csrf_err = _verify_student_monitoring_csrf()
+    if csrf_err:
+        return csrf_err
+    attachment = _extract_loa_attachment_from_request()
+    if not attachment:
+        return _apply_no_store_headers(jsonify({"error": "No attachment file provided. Upload using field 'attachment' or 'file'."})), 400
+    try:
+        result = student_monitoring_engine.upload_student_loa_attachment(
+            user,
+            student_id,
+            loa_id,
+            attachment["filename"],
+            attachment["mimetype"],
+            attachment["bytes"],
+        )
+        return _apply_no_store_headers(jsonify({
+            "success": True,
+            "record": result.get("record"),
+            "tor": result.get("tor"),
+        })), 200
+    except Exception as exc:
+        return _handle_loa_exception(exc, f"upload attachment for LOA entry {loa_id}", student_id)
+
+
+@app.route("/api/student-monitoring/students/<path:student_id>/loa/<loa_id>/attachment", methods=["GET"])
+def api_student_monitoring_get_loa_attachment(student_id: str, loa_id: str):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to view LOA attachments."})), 403
+    try:
+        data = student_monitoring_engine.get_student_loa_attachment(user, student_id, loa_id)
+        raw_bytes = data.get("bytes")
+        if raw_bytes is None:
+            return _apply_no_store_headers(jsonify({"error": "LOA attachment binary was not found."})), 404
+        safe_fn = _sanitize_loa_download_filename(data.get("filename") or "loa_attachment.bin")
+        mimetype = str(data.get("mimetype") or "application/octet-stream").strip()
+        resp = Response(
+            raw_bytes,
+            status=200,
+            mimetype=mimetype,
+            headers={
+                "Content-Disposition": f'inline; filename="{safe_fn}"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+        return _apply_no_store_headers(resp)
+    except Exception as exc:
+        return _handle_loa_exception(exc, f"load attachment for LOA entry {loa_id}", student_id)
 
 
 @app.route("/api/student-monitoring/me", methods=["GET"])

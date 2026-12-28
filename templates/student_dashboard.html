@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" sizes="192x192" href="{{ url_for('static', filename='icons/icon-192.png') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='usep-design-tokens.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css', v='20261228a') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css', v='20261229a') }}" />
   <style>
     body {
       background:
@@ -1577,6 +1577,12 @@
         const resYears = tor.residency_years;
         const maxRes = tor.max_residency_years ?? 6;
         const resAlert = Boolean(tor.residency_alert);
+        const loaExcludedYrs = Number(tor.loa_excluded_years || 0);
+        const loaExcludedSems = Number(tor.loa_excluded_semesters || 0);
+        const residencyBreakdownLabel = String(tor.residency_breakdown_label || "").trim();
+        const exceedsLoaAllowance = Boolean(tor.exceeds_loa_allowance);
+        const loaAllowanceWarning = String(tor.loa_allowance_warning || "").trim();
+        const isOnApprovedLoa = Boolean(tor.is_on_approved_loa);
         const unitsEarned = tor.total_units_earned ?? tor.units_earned ?? 0;
         const unitsReq = tor.total_units_required ?? tor.units_required ?? "—";
         const cgwa = tor.cgwa;
@@ -1613,7 +1619,10 @@
             </div>
             <div class="sm-meta-box">
               <span class="sm-meta-box-label">Current Standing</span>
-              <span class="sm-meta-box-value"><span class="sm-pill ${_smStandingPillClass(standing)}">${escapeHtml(standing)}</span></span>
+              <span class="sm-meta-box-value">
+                <span class="sm-pill ${_smStandingPillClass(standing)}">${escapeHtml(standing)}</span>
+                ${isOnApprovedLoa ? ` <span class="sm-tor-loa-badge">On Approved LOA</span>` : ""}
+              </span>
               ${standingReasonsHtml}
             </div>
             <div class="sm-meta-box">
@@ -1626,6 +1635,8 @@
                 ${resYears !== null && resYears !== undefined ? `Year ${_fmtNum(resYears, 1)} of ${_fmtNum(maxRes, 0)}` : "—"}
                 ${resAlert ? ` <span class="sm-pill is-residency">Residency Alert</span>` : ""}
               </span>
+              ${loaExcludedYrs > 0 ? `<div class="sm-residency-sub">${escapeHtml(residencyBreakdownLabel || `${_fmtNum(loaExcludedYrs, 1)} yr (${loaExcludedSems} sem${loaExcludedSems === 1 ? "" : "s"}) Approved LOA excluded`)}</div>` : ""}
+              ${exceedsLoaAllowance ? `<div class="sm-loa-warning-badge" style="margin-top:4px;">${escapeHtml(loaAllowanceWarning || "Exceeds standard LOA allowance")}</div>` : ""}
             </div>
             <div class="sm-meta-box">
               <span class="sm-meta-box-label">Total Units Earned / Required</span>
@@ -1644,6 +1655,52 @@
         } else {
           termsHtml = terms.map((term, tIdx) => {
             const termLabel = term.term_label || [term.semester, term.academic_year ? `A.Y. ${term.academic_year}` : ""].filter(Boolean).join(", ") || `Term ${tIdx + 1}`;
+            if (term.is_loa_term) {
+              const rec = (term.loa_record && typeof term.loa_record === "object") ? term.loa_record : {};
+              const loaStatus = String(term.loa_status || rec.loa_status || "Approved LOA").trim();
+              const isApproved = loaStatus.toLowerCase().includes("approved");
+              const cardMod = isApproved ? "sm-tor-loa-card--approved" : "sm-tor-loa-card--pending";
+              const headline = isApproved
+                ? "APPROVED LEAVE OF ABSENCE (NOT COUNTED IN RESIDENCY)"
+                : "PENDING LEAVE OF ABSENCE (RESIDENCY NOT DEDUCTED)";
+              const durType = String(rec.duration_type || "").toLowerCase();
+              const semStr = String(term.semester || rec.semester || "").toLowerCase();
+              let durLabel = "1 Semester (-0.5 yr)";
+              if (durType === "1_school_year") {
+                durLabel = rec.is_cross_ay ? "1 School Year • Cross-AY (-1.0 yr)" : "1 School Year (-1.0 yr)";
+              } else if (semStr.includes("midyear")) {
+                durLabel = "Midyear (Supplemental • 0 residency deduction)";
+              } else if (!isApproved) {
+                durLabel = "1 Semester (Not Deducted)";
+              }
+              const metaItems = [];
+              if (rec.reference_no) metaItems.push(`<span><strong>Ref / Memo:</strong> ${escapeHtml(String(rec.reference_no))}</span>`);
+              if (rec.approval_date) metaItems.push(`<span><strong>Date:</strong> ${escapeHtml(String(rec.approval_date))}</span>`);
+              if (rec.return_term) metaItems.push(`<span><strong>Return Term:</strong> ${escapeHtml(String(rec.return_term))}</span>`);
+              if (rec.category) metaItems.push(`<span><strong>Category:</strong> ${escapeHtml(String(rec.category))}</span>`);
+              const remarksText = rec.remarks ? `<div class="sm-tor-loa-meta" style="margin-top:6px;"><span><strong>Remarks:</strong> ${escapeHtml(String(rec.remarks))}</span></div>` : "";
+              const attachNote = rec.attachment_filename
+                ? `<div class="sm-tor-loa-meta" style="margin-top:4px;"><span>📎 Supporting document on file: ${escapeHtml(String(rec.attachment_filename))}</span></div>`
+                : "";
+              return `
+                <div class="sm-tor-loa-card ${cardMod}" role="region" aria-label="${escapeHtml(termLabel)} Leave of Absence">
+                  <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
+                    <div>
+                      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <span style="font-weight:800; font-size:0.86rem;">📅 ${escapeHtml(termLabel)}</span>
+                        <span class="sm-tor-loa-badge">${escapeHtml(loaStatus)}</span>
+                        <span class="sm-tor-loa-badge">${escapeHtml(durLabel)}</span>
+                      </div>
+                      <div style="font-size:0.75rem; font-weight:700; letter-spacing:0.03em; margin-top:4px;">${escapeHtml(headline)}</div>
+                    </div>
+                  </div>
+                  ${metaItems.length ? `<div class="sm-tor-loa-meta">${metaItems.join("")}</div>` : ""}
+                  ${remarksText}
+                  ${attachNote}
+                </div>
+              `;
+            }
+
             const tStanding = term.standing || "—";
             const tDelinq = term.delinquency_status || "—";
             const prev = term.previous_term_comparison || null;
@@ -1657,14 +1714,21 @@
               } else if (dir === "escalated" || (typeof gwaDelta === "number" && gwaDelta < 0)) {
                 deltaCls += " sm-delta-declined";
               }
+              const followingLoaHtml = prev.following_loa_label
+                ? `<span class="sm-delta-loa-tag">${escapeHtml(String(prev.following_loa_label))}</span>`
+                : "";
               deltaHtml = `
                 <div class="${deltaCls}">
+                  ${followingLoaHtml}
                   <span><strong>Standing:</strong> ${escapeHtml(prev.standing_transition || "—")}</span>
                   <span><strong>Delinquency:</strong> ${escapeHtml(prev.delinquency_transition || "—")}</span>
                   <span><strong>GWA Trend:</strong> ${escapeHtml(prev.gwa_trend_label || "N/A")}</span>
                 </div>
               `;
             }
+            const overlapWarnHtml = (term.has_loa_overlap_warning && term.loa_record)
+              ? `<div class="sm-loa-warning-badge" style="margin:8px 12px 0;">⚠ Overlapping ${escapeHtml(String(term.loa_record.loa_status || "LOA"))} recorded for this term${term.loa_record.reference_no ? ` (${escapeHtml(String(term.loa_record.reference_no))})` : ""}.</div>`
+              : "";
 
             const enrollments = Array.isArray(term.enrollments) ? term.enrollments : (Array.isArray(term.courses) ? term.courses : []);
             const rowsHtml = enrollments.length ? enrollments.map((enr, eIdx) => {
@@ -1786,6 +1850,7 @@
                   </div>
                 </div>
                 ${deltaHtml}
+                ${overlapWarnHtml}
                 <div class="sm-table-wrap" style="border:none; border-radius:0;">
                   <table class="sm-table">
                     <thead>

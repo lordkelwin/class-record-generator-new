@@ -9,9 +9,11 @@ Provides relational table schemas, automated migration from JSON files, and atom
 import os
 import re
 import json
+import time
 import secrets
 import sqlite3
 import logging
+from pathlib import Path
 from typing import Dict, List, Any, Optional
 
 import time_utils
@@ -481,6 +483,57 @@ def init_db() -> None:
             )
         """)
 
+        # 19. Student Leave of Absence (LOA) overlay records & attachment blobs
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS student_loa_records (
+                loa_id TEXT PRIMARY KEY,
+                student_id TEXT NOT NULL,
+                program_code TEXT,
+                duration_type TEXT,
+                loa_status TEXT,
+                academic_year TEXT,
+                semester TEXT,
+                is_cross_ay INTEGER NOT NULL DEFAULT 0,
+                end_academic_year TEXT,
+                end_semester TEXT,
+                covered_terms_json TEXT,
+                excluded_regular_semesters INTEGER NOT NULL DEFAULT 0,
+                excluded_residency_years REAL NOT NULL DEFAULT 0.0,
+                reference_no TEXT,
+                approval_date TEXT,
+                return_term TEXT,
+                category TEXT,
+                remarks TEXT,
+                attachment_blob_id TEXT,
+                attachment_filename TEXT,
+                attachment_mimetype TEXT,
+                attachment_size_bytes INTEGER NOT NULL DEFAULT 0,
+                conflict_confirmed INTEGER NOT NULL DEFAULT 0,
+                is_revoked INTEGER NOT NULL DEFAULT 0,
+                revoke_reason TEXT,
+                recorded_by_username TEXT,
+                recorded_by_name TEXT,
+                recorded_by_role TEXT,
+                recorded_at_pst TEXT,
+                updated_by_username TEXT,
+                updated_by_name TEXT,
+                updated_by_role TEXT,
+                updated_at_pst TEXT,
+                revoked_by_username TEXT,
+                revoked_by_name TEXT,
+                revoked_by_role TEXT,
+                revoked_at_pst TEXT
+            )
+        """)
+
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS student_loa_blobs (
+                blob_id TEXT PRIMARY KEY,
+                raw_blob BLOB NOT NULL,
+                updated_at REAL NOT NULL
+            )
+        """)
+
         # Create helpful indexes
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cr_owner ON course_records(owner);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cr_code ON course_records(course_code);")
@@ -500,6 +553,7 @@ def init_db() -> None:
         cur.execute("CREATE INDEX IF NOT EXISTS idx_student_manual_grades_sid ON student_manual_grades(student_id);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_sto_sid ON student_transcript_overrides(student_id);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_dn_sid ON delinquency_notices(student_id);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_student_loa_student_id ON student_loa_records(student_id);")
 
         # Dynamic schema migrations
         try:
@@ -4039,5 +4093,481 @@ def save_delinquency_notice_db(notice: Dict[str, Any]) -> Dict[str, Any]:
             "SELECT * FROM delinquency_notices WHERE notice_id = ?", (norm["notice_id"],)
         ).fetchone()
         return _row_to_delinquency_notice_dict(row) if row else norm
+    finally:
+        conn.close()
+
+
+# ==============================================================================
+# STUDENT LEAVE OF ABSENCE (LOA) OVERLAY PERSISTENCE (SQLite + Firestore)
+# Additive overlay records and binary attachment blobs for LOA tracking.
+# ==============================================================================
+
+def _parse_loa_bool(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        return val.strip().lower() in ("1", "true", "yes", "on")
+    return False
+
+
+def _parse_loa_int(val: Any, default: int = 0) -> int:
+    if isinstance(val, bool) or val in (None, ""):
+        return default
+    try:
+        return int(round(float(val)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_loa_float(val: Any, default: float = 0.0) -> float:
+    if isinstance(val, bool) or val in (None, ""):
+        return default
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_loa_covered_terms(raw_val: Any) -> List[Any]:
+    if isinstance(raw_val, list):
+        return [
+            dict(item) if isinstance(item, dict) else item
+            for item in raw_val
+        ]
+    if isinstance(raw_val, str) and raw_val.strip():
+        try:
+            parsed = json.loads(raw_val)
+            if isinstance(parsed, list):
+                return [
+                    dict(item) if isinstance(item, dict) else item
+                    for item in parsed
+                ]
+        except Exception:
+            pass
+    return []
+
+
+def _open_readonly_sqlite_connection() -> Optional[sqlite3.Connection]:
+    """Opens SQLite strictly in read-only URI mode (?mode=ro). Never writes or creates files."""
+    if not DB_PATH or not os.path.exists(DB_PATH):
+        return None
+    try:
+        ro_uri = f"{Path(os.path.abspath(DB_PATH)).as_uri()}?mode=ro"
+        conn = sqlite3.connect(ro_uri, uri=True, timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        return conn
+    except Exception:
+        return None
+
+
+def _normalize_student_loa_record(record: Dict[str, Any]) -> Dict[str, Any]:
+    data = dict(record or {})
+    loa_id = str(data.get("loa_id") or f"loa_{secrets.token_hex(8)}").strip()
+    student_id = str(data.get("student_id") or "").strip()
+    if not student_id:
+        raise ValueError("student_id is required to save a student LOA record.")
+
+    if data.get("covered_terms") is not None:
+        covered_terms = _parse_loa_covered_terms(data.get("covered_terms"))
+    else:
+        covered_terms = _parse_loa_covered_terms(data.get("covered_terms_json"))
+    covered_terms_json = json.dumps(covered_terms, ensure_ascii=False)
+
+    return {
+        "loa_id": loa_id,
+        "student_id": student_id,
+        "program_code": str(data.get("program_code") or "").strip(),
+        "duration_type": str(data.get("duration_type") or "").strip(),
+        "loa_status": str(data.get("loa_status") or "").strip(),
+        "academic_year": str(data.get("academic_year") or "").strip(),
+        "semester": str(data.get("semester") or "").strip(),
+        "is_cross_ay": _parse_loa_bool(data.get("is_cross_ay", False)),
+        "end_academic_year": str(data.get("end_academic_year") or "").strip(),
+        "end_semester": str(data.get("end_semester") or "").strip(),
+        "covered_terms_json": covered_terms_json,
+        "covered_terms": covered_terms,
+        "excluded_regular_semesters": _parse_loa_int(data.get("excluded_regular_semesters"), 0),
+        "excluded_residency_years": _parse_loa_float(data.get("excluded_residency_years"), 0.0),
+        "reference_no": str(data.get("reference_no") or "").strip(),
+        "approval_date": str(data.get("approval_date") or "").strip(),
+        "return_term": str(data.get("return_term") or "").strip(),
+        "category": str(data.get("category") or "").strip(),
+        "remarks": str(data.get("remarks") or "").strip(),
+        "attachment_blob_id": str(data.get("attachment_blob_id") or "").strip(),
+        "attachment_filename": str(data.get("attachment_filename") or "").strip(),
+        "attachment_mimetype": str(data.get("attachment_mimetype") or "").strip(),
+        "attachment_size_bytes": _parse_loa_int(data.get("attachment_size_bytes"), 0),
+        "conflict_confirmed": _parse_loa_bool(data.get("conflict_confirmed", False)),
+        "is_revoked": _parse_loa_bool(data.get("is_revoked", False)),
+        "revoke_reason": str(data.get("revoke_reason") or "").strip(),
+        "recorded_by_username": str(data.get("recorded_by_username") or "").strip(),
+        "recorded_by_name": str(data.get("recorded_by_name") or "").strip(),
+        "recorded_by_role": str(data.get("recorded_by_role") or "").strip(),
+        "recorded_at_pst": str(data.get("recorded_at_pst") or "").strip() or time_utils.now_iso(),
+        "updated_by_username": str(data.get("updated_by_username") or "").strip(),
+        "updated_by_name": str(data.get("updated_by_name") or "").strip(),
+        "updated_by_role": str(data.get("updated_by_role") or "").strip(),
+        "updated_at_pst": str(data.get("updated_at_pst") or "").strip(),
+        "revoked_by_username": str(data.get("revoked_by_username") or "").strip(),
+        "revoked_by_name": str(data.get("revoked_by_name") or "").strip(),
+        "revoked_by_role": str(data.get("revoked_by_role") or "").strip(),
+        "revoked_at_pst": str(data.get("revoked_at_pst") or "").strip(),
+    }
+
+
+def _row_to_student_loa_record_dict(r: sqlite3.Row) -> Dict[str, Any]:
+    covered_terms = _parse_loa_covered_terms(r["covered_terms_json"])
+    covered_terms_json = r["covered_terms_json"] if r["covered_terms_json"] is not None else "[]"
+    return {
+        "loa_id": str(r["loa_id"] or "").strip(),
+        "student_id": str(r["student_id"] or "").strip(),
+        "program_code": r["program_code"] or "",
+        "duration_type": r["duration_type"] or "",
+        "loa_status": r["loa_status"] or "",
+        "academic_year": r["academic_year"] or "",
+        "semester": r["semester"] or "",
+        "is_cross_ay": bool(r["is_cross_ay"]),
+        "end_academic_year": r["end_academic_year"] or "",
+        "end_semester": r["end_semester"] or "",
+        "covered_terms_json": covered_terms_json,
+        "covered_terms": covered_terms,
+        "excluded_regular_semesters": _parse_loa_int(r["excluded_regular_semesters"], 0),
+        "excluded_residency_years": _parse_loa_float(r["excluded_residency_years"], 0.0),
+        "reference_no": r["reference_no"] or "",
+        "approval_date": r["approval_date"] or "",
+        "return_term": r["return_term"] or "",
+        "category": r["category"] or "",
+        "remarks": r["remarks"] or "",
+        "attachment_blob_id": r["attachment_blob_id"] or "",
+        "attachment_filename": r["attachment_filename"] or "",
+        "attachment_mimetype": r["attachment_mimetype"] or "",
+        "attachment_size_bytes": _parse_loa_int(r["attachment_size_bytes"], 0),
+        "conflict_confirmed": bool(r["conflict_confirmed"]),
+        "is_revoked": bool(r["is_revoked"]),
+        "revoke_reason": r["revoke_reason"] or "",
+        "recorded_by_username": r["recorded_by_username"] or "",
+        "recorded_by_name": r["recorded_by_name"] or "",
+        "recorded_by_role": r["recorded_by_role"] or "",
+        "recorded_at_pst": r["recorded_at_pst"] or "",
+        "updated_by_username": r["updated_by_username"] or "",
+        "updated_by_name": r["updated_by_name"] or "",
+        "updated_by_role": r["updated_by_role"] or "",
+        "updated_at_pst": r["updated_at_pst"] or "",
+        "revoked_by_username": r["revoked_by_username"] or "",
+        "revoked_by_name": r["revoked_by_name"] or "",
+        "revoked_by_role": r["revoked_by_role"] or "",
+        "revoked_at_pst": r["revoked_at_pst"] or "",
+    }
+
+
+def invalidate_loa_cache(student_id: Optional[str] = None) -> None:
+    """Clears LOA record cache in the active persistence backend."""
+    if _use_firebase():
+        import firebase_persistence
+        firebase_persistence.invalidate_loa_cache(student_id=student_id)
+
+
+def list_student_loa_records_db(
+    student_id: Optional[str] = None,
+    include_revoked: bool = True,
+) -> List[Dict[str, Any]]:
+    """
+    Lists student LOA overlay records in strictly READ-ONLY mode for SQLite (`?mode=ro`).
+    Returns [] if the DB file or table does not exist yet (zero writes during reads).
+    Case-insensitive student_id filter.
+    """
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.list_student_loa_records_db(
+            student_id=student_id,
+            include_revoked=include_revoked,
+        )
+
+    sid: Optional[str] = None
+    if student_id is not None:
+        sid = str(student_id or "").strip()
+        if not sid:
+            return []
+
+    conn = _open_readonly_sqlite_connection()
+    if conn is None:
+        return []
+    try:
+        tbl = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='student_loa_records'"
+        ).fetchone()
+        if not tbl:
+            return []
+
+        clauses: List[str] = []
+        params: List[Any] = []
+        if sid is not None:
+            clauses.append("LOWER(TRIM(student_id)) = LOWER(?)")
+            params.append(sid)
+        if not include_revoked:
+            clauses.append("COALESCE(is_revoked, 0) = 0")
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = conn.execute(
+            f"""
+            SELECT * FROM student_loa_records
+            {where_sql}
+            ORDER BY academic_year ASC, semester ASC, recorded_at_pst ASC, loa_id ASC
+            """,
+            params,
+        ).fetchall()
+        return [_row_to_student_loa_record_dict(r) for r in rows]
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        conn.close()
+
+
+def get_student_loa_record_db(loa_id: str) -> Optional[Dict[str, Any]]:
+    """Loads a single student LOA record by loa_id (strictly read-only on SQLite)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.get_student_loa_record_db(loa_id)
+
+    lid = str(loa_id or "").strip()
+    if not lid:
+        return None
+    conn = _open_readonly_sqlite_connection()
+    if conn is None:
+        return None
+    try:
+        tbl = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='student_loa_records'"
+        ).fetchone()
+        if not tbl:
+            return None
+        row = conn.execute(
+            "SELECT * FROM student_loa_records WHERE loa_id = ?", (lid,)
+        ).fetchone()
+        return _row_to_student_loa_record_dict(row) if row else None
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        conn.close()
+
+
+def save_student_loa_record_db(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Upserts a student LOA record in SQLite (or Firestore) and invalidates LOA cache."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.save_student_loa_record_db(record)
+
+    norm = _normalize_student_loa_record(record)
+    init_db()
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO student_loa_records (
+                loa_id, student_id, program_code, duration_type, loa_status,
+                academic_year, semester, is_cross_ay, end_academic_year, end_semester,
+                covered_terms_json, excluded_regular_semesters, excluded_residency_years,
+                reference_no, approval_date, return_term, category, remarks,
+                attachment_blob_id, attachment_filename, attachment_mimetype,
+                attachment_size_bytes, conflict_confirmed, is_revoked, revoke_reason,
+                recorded_by_username, recorded_by_name, recorded_by_role, recorded_at_pst,
+                updated_by_username, updated_by_name, updated_by_role, updated_at_pst,
+                revoked_by_username, revoked_by_name, revoked_by_role, revoked_at_pst
+            ) VALUES (
+                ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?,
+                ?, ?, ?,
+                ?, ?, ?, ?, ?,
+                ?, ?, ?,
+                ?, ?, ?, ?,
+                ?, ?, ?, ?,
+                ?, ?, ?, ?,
+                ?, ?, ?, ?
+            )
+            ON CONFLICT(loa_id) DO UPDATE SET
+                student_id = excluded.student_id,
+                program_code = excluded.program_code,
+                duration_type = excluded.duration_type,
+                loa_status = excluded.loa_status,
+                academic_year = excluded.academic_year,
+                semester = excluded.semester,
+                is_cross_ay = excluded.is_cross_ay,
+                end_academic_year = excluded.end_academic_year,
+                end_semester = excluded.end_semester,
+                covered_terms_json = excluded.covered_terms_json,
+                excluded_regular_semesters = excluded.excluded_regular_semesters,
+                excluded_residency_years = excluded.excluded_residency_years,
+                reference_no = excluded.reference_no,
+                approval_date = excluded.approval_date,
+                return_term = excluded.return_term,
+                category = excluded.category,
+                remarks = excluded.remarks,
+                attachment_blob_id = excluded.attachment_blob_id,
+                attachment_filename = excluded.attachment_filename,
+                attachment_mimetype = excluded.attachment_mimetype,
+                attachment_size_bytes = excluded.attachment_size_bytes,
+                conflict_confirmed = excluded.conflict_confirmed,
+                is_revoked = excluded.is_revoked,
+                revoke_reason = excluded.revoke_reason,
+                recorded_by_username = COALESCE(NULLIF(student_loa_records.recorded_by_username, ''), excluded.recorded_by_username),
+                recorded_by_name = COALESCE(NULLIF(student_loa_records.recorded_by_name, ''), excluded.recorded_by_name),
+                recorded_by_role = COALESCE(NULLIF(student_loa_records.recorded_by_role, ''), excluded.recorded_by_role),
+                recorded_at_pst = COALESCE(NULLIF(student_loa_records.recorded_at_pst, ''), excluded.recorded_at_pst),
+                updated_by_username = excluded.updated_by_username,
+                updated_by_name = excluded.updated_by_name,
+                updated_by_role = excluded.updated_by_role,
+                updated_at_pst = excluded.updated_at_pst,
+                revoked_by_username = excluded.revoked_by_username,
+                revoked_by_name = excluded.revoked_by_name,
+                revoked_by_role = excluded.revoked_by_role,
+                revoked_at_pst = excluded.revoked_at_pst
+            """,
+            (
+                norm["loa_id"],
+                norm["student_id"],
+                norm["program_code"],
+                norm["duration_type"],
+                norm["loa_status"],
+                norm["academic_year"],
+                norm["semester"],
+                1 if norm["is_cross_ay"] else 0,
+                norm["end_academic_year"],
+                norm["end_semester"],
+                norm["covered_terms_json"],
+                norm["excluded_regular_semesters"],
+                norm["excluded_residency_years"],
+                norm["reference_no"],
+                norm["approval_date"],
+                norm["return_term"],
+                norm["category"],
+                norm["remarks"],
+                norm["attachment_blob_id"],
+                norm["attachment_filename"],
+                norm["attachment_mimetype"],
+                norm["attachment_size_bytes"],
+                1 if norm["conflict_confirmed"] else 0,
+                1 if norm["is_revoked"] else 0,
+                norm["revoke_reason"],
+                norm["recorded_by_username"],
+                norm["recorded_by_name"],
+                norm["recorded_by_role"],
+                norm["recorded_at_pst"],
+                norm["updated_by_username"],
+                norm["updated_by_name"],
+                norm["updated_by_role"],
+                norm["updated_at_pst"],
+                norm["revoked_by_username"],
+                norm["revoked_by_name"],
+                norm["revoked_by_role"],
+                norm["revoked_at_pst"],
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM student_loa_records WHERE loa_id = ?", (norm["loa_id"],)
+        ).fetchone()
+        invalidate_loa_cache()
+        return _row_to_student_loa_record_dict(row) if row else norm
+    finally:
+        conn.close()
+
+
+def delete_student_loa_record_db(loa_id: str) -> bool:
+    """Deletes a student LOA record by loa_id from SQLite (or Firestore) and invalidates cache."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.delete_student_loa_record_db(loa_id)
+
+    lid = str(loa_id or "").strip()
+    if not lid:
+        return False
+    init_db()
+    conn = get_db_connection()
+    try:
+        cur = conn.execute("DELETE FROM student_loa_records WHERE loa_id = ?", (lid,))
+        conn.commit()
+        invalidate_loa_cache()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def save_student_loa_blob_db(blob_id: str, raw_bytes: bytes) -> Dict[str, Any]:
+    """Saves raw LOA attachment bytes in SQLite `student_loa_blobs` (or Firestore chunked docs)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.save_student_loa_blob_db(blob_id, raw_bytes)
+
+    bid = str(blob_id or "").strip()
+    if not bid:
+        raise ValueError("blob_id is required to save a student LOA blob.")
+    payload = bytes(raw_bytes or b"")
+    now_ts = float(time.time())
+    init_db()
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO student_loa_blobs (blob_id, raw_blob, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(blob_id) DO UPDATE SET
+                raw_blob = excluded.raw_blob,
+                updated_at = excluded.updated_at
+            """,
+            (bid, sqlite3.Binary(payload), now_ts),
+        )
+        conn.commit()
+        return {"blob_id": bid, "byte_size": len(payload), "chunk_count": 1}
+    finally:
+        conn.close()
+
+
+def load_student_loa_blob_db(blob_id: str) -> Optional[bytes]:
+    """Loads raw LOA attachment bytes from SQLite `student_loa_blobs` (strictly read-only) or Firestore."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.load_student_loa_blob_db(blob_id)
+
+    bid = str(blob_id or "").strip()
+    if not bid:
+        return None
+    conn = _open_readonly_sqlite_connection()
+    if conn is None:
+        return None
+    try:
+        tbl = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='student_loa_blobs'"
+        ).fetchone()
+        if not tbl:
+            return None
+        row = conn.execute(
+            "SELECT raw_blob FROM student_loa_blobs WHERE blob_id = ?", (bid,)
+        ).fetchone()
+        if not row:
+            return None
+        return bytes(row["raw_blob"])
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        conn.close()
+
+
+def delete_student_loa_blob_db(blob_id: str) -> bool:
+    """Deletes raw LOA attachment bytes from SQLite `student_loa_blobs` (or Firestore)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.delete_student_loa_blob_db(blob_id)
+
+    bid = str(blob_id or "").strip()
+    if not bid:
+        return False
+    init_db()
+    conn = get_db_connection()
+    try:
+        cur = conn.execute("DELETE FROM student_loa_blobs WHERE blob_id = ?", (bid,))
+        conn.commit()
+        return cur.rowcount > 0
     finally:
         conn.close()

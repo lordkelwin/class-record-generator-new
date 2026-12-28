@@ -1,5 +1,5 @@
 /* USeP CoE OBE Studio — Auth-Safe Service Worker */
-const STATIC_CACHE = 'usep-obe-static-v8';
+const STATIC_CACHE = 'usep-obe-static-v9';
 
 const PRECACHE_ASSETS = [
   '/offline.html',
@@ -111,7 +111,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Strictly Network-Only for API calls and health checks (never cache, never fallback to HTML)
+  // Strictly Network-Only for API calls (including /api/student-monitoring/ LOA & attachment routes) and health checks
   if (url.pathname.startsWith('/api/') || url.pathname === '/healthz') {
     event.respondWith(fetch(request, { cache: 'no-store' }));
     return;

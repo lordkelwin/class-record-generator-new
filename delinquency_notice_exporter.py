@@ -457,8 +457,9 @@ def build_notice_preview_fields(
     issuer = issuer or {}
 
     terms = [t for t in (tor.get("terms") or []) if isinstance(t, dict)]
-    latest_term = terms[-1] if terms else None
-    prev_term = terms[-2] if len(terms) >= 2 else None
+    active_terms = [t for t in terms if not t.get("is_loa_term")]
+    latest_term = active_terms[-1] if active_terms else None
+    prev_term = active_terms[-2] if len(active_terms) >= 2 else None
 
     student_id = str(tor.get("student_id") or "").strip()
     student_name = str(tor.get("student_name") or "").strip()
@@ -604,6 +605,11 @@ def build_notice_preview_fields(
         "guardian_address": "",
         "consultation_schedule": "",
         "advising_remarks": "",
+        # LOA-adjusted residency breakdown fields
+        "counted_residency_years": tor.get("counted_residency_years", tor.get("residency_years")),
+        "loa_excluded_years": tor.get("loa_excluded_years", 0.0),
+        "calendar_span_years": tor.get("calendar_span_years", tor.get("residency_years")),
+        "residency_breakdown_label": tor.get("residency_breakdown_label", ""),
     }
 
 

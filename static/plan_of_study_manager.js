@@ -43,6 +43,10 @@
     startingSemester: "1st Semester",
     elapsedYears: 0.0,
     elapsedCustomized: false,
+    loaExcludedSemesters: 0,
+    loaExcludedYears: 0,
+    loaTerms: [],
+    calendarSpanYears: null,
     allowMidyear: true,
     allowOffCyclePetition: true,
     courseSearchQuery: "",
@@ -583,6 +587,17 @@
         border-radius: 10px;
         padding: 11px 14px;
         color: #991b1b;
+      }
+      .pos-loa-banner {
+        background: #eff6ff;
+        border: 1px solid #93c5fd;
+        border-left: 4px solid #2563eb;
+        border-radius: 8px;
+        padding: 8px 11px;
+        margin-top: 8px;
+        font-size: 0.74rem;
+        color: #1e3a8a;
+        line-height: 1.4;
       }
       .pos-bottleneck-chain {
         display: flex;
@@ -1279,6 +1294,12 @@
         border-color: #ef4444;
         color: #fecaca;
       }
+      [data-theme="dark"] .pos-loa-banner {
+        background: rgba(30, 58, 138, 0.28);
+        border-color: rgba(96, 165, 250, 0.45);
+        border-left-color: #60a5fa;
+        color: #dbeafe;
+      }
       [data-theme="dark"] .pos-bn-node {
         background: #1E293B;
         border-color: #ef4444;
@@ -1699,6 +1720,10 @@
       state.completedCourses = [];
       state.failedCourses = [];
       state.presetTermKey = "";
+      state.loaExcludedSemesters = 0;
+      state.loaExcludedYears = 0;
+      state.loaTerms = [];
+      state.calendarSpanYears = null;
       state.yearFilter = "all";
       state.expandedTermGroups = {};
       state.lastPlan = null;
@@ -1833,6 +1858,10 @@
     state.completedCourses = [];
     state.failedCourses = [];
     state.presetTermKey = "";
+    state.loaExcludedSemesters = 0;
+    state.loaExcludedYears = 0;
+    state.loaTerms = [];
+    state.calendarSpanYears = null;
     state.lastPlan = null;
     state.generateError = "";
     syncPickHighlightsOnFlowchart();
@@ -2105,6 +2134,10 @@
         starting_year: Number(state.startingYear) || 1,
         starting_semester: state.startingSemester || "1st Semester",
         elapsed_years: Number(state.elapsedYears) || 0,
+        loa_excluded_semesters: Number(state.loaExcludedSemesters) || 0,
+        loa_excluded_years: Number(state.loaExcludedYears) || 0,
+        loa_terms: Array.isArray(state.loaTerms) ? state.loaTerms.slice() : [],
+        calendar_span_years: state.calendarSpanYears != null && Number.isFinite(Number(state.calendarSpanYears)) ? Number(state.calendarSpanYears) : null,
         allow_midyear: Boolean(state.allowMidyear),
         allow_off_cycle_petition: Boolean(state.allowOffCyclePetition),
         include_ai_summary: true,
@@ -2168,6 +2201,26 @@
     ];
   }
 
+  function formatLoaTermsLabel(terms) {
+    if (!Array.isArray(terms) || !terms.length) return "";
+    const labels = [];
+    terms.forEach(item => {
+      let lbl = "";
+      if (typeof item === "string") lbl = item.trim();
+      else if (item && typeof item === "object") {
+        lbl = String(
+          item.label ||
+          item.term_label ||
+          ((item.academic_year || item.semester) ? `${item.academic_year || ""} ${item.semester || ""}`.trim() : "") ||
+          item.term_key ||
+          ""
+        ).trim();
+      }
+      if (lbl && !labels.includes(lbl)) labels.push(lbl);
+    });
+    return labels.join(", ");
+  }
+
   function renderPlanResultsHtml(plan) {
     if (!plan) return "";
 
@@ -2186,6 +2239,20 @@
     const remainingUnits = plan.remaining_units != null ? plan.remaining_units : Math.max(0, totalProgUnits - earnedUnits);
     const completionTerm = plan.projected_completion_term || plan.completion_term || "—";
     const totalYears = plan.total_residency_years != null ? plan.total_residency_years : (plan.total_program_years != null ? plan.total_program_years : "—");
+    const maxResYrs = Number(plan.max_residency_years || 6);
+    const loaExclYrs = Number(plan.loa_excluded_years || 0);
+    const loaExclSems = Number(plan.loa_excluded_semesters || Math.round(loaExclYrs * 2));
+    const countedResYrs = plan.counted_residency_years != null ? Number(plan.counted_residency_years) : (Number.isFinite(Number(totalYears)) ? Number(totalYears) : 0);
+    const projCalYrs = plan.projected_calendar_years != null ? Number(plan.projected_calendar_years) : (countedResYrs + loaExclYrs);
+    const loaTermsLbl = formatLoaTermsLabel(plan.loa_terms);
+    const loaBannerHtml = loaExclYrs > 0 ? `
+      <div class="pos-loa-banner" role="note">
+        <strong>Approved LOA Excluded:</strong> ${formatUnits(loaExclYrs)} yr (${loaExclSems} ${loaExclSems === 1 ? "sem" : "sems"})
+        &bull; <strong>Counted Residency:</strong> ${formatUnits(countedResYrs)} / ${formatUnits(maxResYrs)} yrs
+        &bull; <strong>Calendar Span:</strong> ${formatUnits(projCalYrs)} yrs
+        ${loaTermsLbl ? `<div style="margin-top:2px; opacity:0.9;">Excluded Term(s): ${esc(loaTermsLbl)}</div>` : ""}
+      </div>
+    ` : "";
 
     const rules = normalizeRuleVerification(plan);
     const roadmap = Array.isArray(plan.roadmap) ? plan.roadmap : (Array.isArray(plan.terms) ? plan.terms : (Array.isArray(plan.schedule) ? plan.schedule : []));
@@ -2273,9 +2340,10 @@
           <div class="pos-kpi">
             <div class="pos-kpi-lbl">Projected Completion</div>
             <div class="pos-kpi-val">${esc(completionTerm)}</div>
-            <div class="pos-kpi-sub">Total Residency: <strong>${esc(totalYears)} yr(s)</strong> ${withinLimit ? "✅ Within 6-Yr Limit" : "❌ Exceeds 6 Yrs"}</div>
+            <div class="pos-kpi-sub">${loaExclYrs > 0 ? `Counted: <strong>${formatUnits(countedResYrs)} yr(s)</strong> (Cal.: ${formatUnits(projCalYrs)} yrs)` : `Total Residency: <strong>${esc(totalYears)} yr(s)</strong>`} ${withinLimit ? "✅ Within 6-Yr Limit" : "❌ Exceeds 6 Yrs"}</div>
           </div>
         </div>
+        ${loaBannerHtml}
       </div>
     `;
 
@@ -2729,6 +2797,10 @@
         starting_year: Number(state.startingYear) || 1,
         starting_semester: state.startingSemester || "1st Semester",
         elapsed_years: Number(state.elapsedYears) || 0,
+        loa_excluded_semesters: Number(state.loaExcludedSemesters) || 0,
+        loa_excluded_years: Number(state.loaExcludedYears) || 0,
+        loa_terms: Array.isArray(state.loaTerms) ? state.loaTerms.slice() : [],
+        calendar_span_years: state.calendarSpanYears != null && Number.isFinite(Number(state.calendarSpanYears)) ? Number(state.calendarSpanYears) : null,
         allow_midyear: Boolean(state.allowMidyear),
         allow_off_cycle_petition: Boolean(state.allowOffCyclePetition),
       };
@@ -2805,6 +2877,12 @@
     const remainingUnits = plan.remaining_units != null ? plan.remaining_units : Math.max(0, totalProgUnits - earnedUnits);
     const completionTerm = plan.projected_completion_term || plan.completion_term || "—";
     const totalYears = plan.total_residency_years != null ? plan.total_residency_years : (plan.total_program_years || "—");
+    const maxResYrs = Number(plan.max_residency_years || 6);
+    const loaExclYrs = Number(plan.loa_excluded_years || 0);
+    const loaExclSems = Number(plan.loa_excluded_semesters || Math.round(loaExclYrs * 2));
+    const countedResYrs = plan.counted_residency_years != null ? Number(plan.counted_residency_years) : (Number.isFinite(Number(totalYears)) ? Number(totalYears) : 0);
+    const projCalYrs = plan.projected_calendar_years != null ? Number(plan.projected_calendar_years) : (countedResYrs + loaExclYrs);
+    const loaTermsLbl = formatLoaTermsLabel(plan.loa_terms);
     const rules = normalizeRuleVerification(plan);
     const roadmap = Array.isArray(plan.roadmap) ? plan.roadmap : (Array.isArray(plan.terms) ? plan.terms : []);
     const bottleneck = Array.isArray(plan.bottleneck_chain) ? plan.bottleneck_chain : [];
@@ -2829,6 +2907,7 @@
     .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
     .box { border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 10px; background: #f8fafc; }
     .warn { border: 2px solid #dc2626; background: #fef2f2; color: #991b1b; padding: 10px; border-radius: 6px; margin-bottom: 10px; }
+    .loa-note { border: 1px solid #93c5fd; border-left: 4px solid #2563eb; background: #eff6ff; color: #1e3a8a; padding: 8px 10px; border-radius: 6px; margin-bottom: 10px; font-size: 11px; }
     table { width: 100%; border-collapse: collapse; margin-top: 6px; }
     th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; vertical-align: top; }
     th { background: #f1f5f9; font-weight: 700; }
@@ -2850,8 +2929,17 @@
   <div class="grid">
     <div class="box"><strong>Starting Standing</strong><br/>${esc(yearLevelLbl)} (${esc(standingLbl)})</div>
     <div class="box"><strong>Units Status</strong><br/>${formatUnits(earnedUnits)} Earned / ${formatUnits(remainingUnits)} Remaining</div>
-    <div class="box"><strong>Projected Completion</strong><br/>${esc(completionTerm)} (${esc(totalYears)} yr/s)</div>
+    <div class="box"><strong>Projected Completion</strong><br/>${esc(completionTerm)} (${loaExclYrs > 0 ? `${formatUnits(countedResYrs)} counted / ${formatUnits(projCalYrs)} cal. yr(s)` : `${esc(totalYears)} yr/s`})</div>
   </div>
+
+  ${loaExclYrs > 0 ? `
+    <div class="loa-note">
+      <strong>Approved LOA Excluded:</strong> ${formatUnits(loaExclYrs)} yr (${loaExclSems} ${loaExclSems === 1 ? "sem" : "sems"})
+      &bull; <strong>Counted Residency:</strong> ${formatUnits(countedResYrs)} / ${formatUnits(maxResYrs)} yrs
+      &bull; <strong>Calendar Span:</strong> ${formatUnits(projCalYrs)} yrs
+      ${loaTermsLbl ? `<br/>Excluded Term(s): ${esc(loaTermsLbl)}` : ""}
+    </div>
+  ` : ""}
 
   ${segBuckets.length ? `
   <h2>Completed &amp; Failed Courses (By Year Level &amp; Semester)</h2>
@@ -2947,6 +3035,18 @@
     const startYr = Math.max(1, Math.min(6, Number(handoff.starting_year) || 1));
     const startSem = handoff.starting_semester || "1st Semester";
     const hasElapsed = handoff.elapsed_years !== null && handoff.elapsed_years !== undefined && Number.isFinite(Number(handoff.elapsed_years)) && Number(handoff.elapsed_years) >= 0;
+    const rawLoaSems = Number(handoff.loa_excluded_semesters);
+    const rawLoaYrs = Number(handoff.loa_excluded_years);
+    const loaSems = Number.isFinite(rawLoaSems) && rawLoaSems > 0 ? Math.round(rawLoaSems) : 0;
+    const loaYrs = Number.isFinite(rawLoaYrs) && rawLoaYrs > 0
+      ? Math.round(rawLoaYrs * 100) / 100
+      : (loaSems > 0 ? Math.round(loaSems * 0.5 * 100) / 100 : 0);
+    const resolvedLoaSems = loaSems > 0 ? loaSems : Math.round(loaYrs * 2);
+    const loaTerms = Array.isArray(handoff.loa_terms) ? handoff.loa_terms.slice() : [];
+    const rawCalSpan = handoff.calendar_span_years;
+    const calSpan = (rawCalSpan !== null && rawCalSpan !== undefined && Number.isFinite(Number(rawCalSpan)) && Number(rawCalSpan) >= 0)
+      ? Number(rawCalSpan)
+      : null;
 
     state.mode = "pos";
     state.program = prog;
@@ -2957,6 +3057,10 @@
     state.startingSemester = startSem;
     state.elapsedYears = hasElapsed ? Number(handoff.elapsed_years) : computeDefaultElapsed(startYr, startSem);
     state.elapsedCustomized = hasElapsed;
+    state.loaExcludedSemesters = resolvedLoaSems;
+    state.loaExcludedYears = loaYrs;
+    state.loaTerms = loaTerms;
+    state.calendarSpanYears = calSpan;
     state.selectorExpanded = true;
     state.lastPlan = null;
     state.generateError = "";
@@ -2968,8 +3072,11 @@
     const studentLabel = handoff.student_name && handoff.student_id
       ? `${handoff.student_name} (${handoff.student_id})`
       : (handoff.student_name || handoff.student_id || "selected student");
+    const loaToastPart = state.loaExcludedYears > 0
+      ? ` • ${formatUnits(state.loaExcludedYears)} yr (${state.loaExcludedSemesters} ${state.loaExcludedSemesters === 1 ? "sem" : "sems"}) Approved LOA excluded from residency`
+      : "";
     toast(
-      `Prefilled Plan of Study from Student Monitoring for ${studentLabel} (${state.completedCourses.length} completed, ${state.failedCourses.length} failed).`,
+      `Prefilled Plan of Study from Student Monitoring for ${studentLabel} (${state.completedCourses.length} completed, ${state.failedCourses.length} failed${loaToastPart}).`,
       "info"
     );
 

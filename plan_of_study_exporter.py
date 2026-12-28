@@ -335,6 +335,55 @@ def _safe_timestamp_pst(plan: Dict[str, Any]) -> str:
     return time_utils.format_pst(ts)
 
 
+def _format_loa_note(plan: Dict[str, Any]) -> str:
+    """Builds a clean Approved LOA residency exclusion note when loa_excluded_years > 0."""
+    loa_excl_yrs = float(plan.get("loa_excluded_years") or 0.0)
+    if loa_excl_yrs <= 0:
+        return ""
+    loa_excl_sems = int(plan.get("loa_excluded_semesters") or round(loa_excl_yrs * 2))
+    counted_yrs = float(
+        plan.get("counted_residency_years")
+        if plan.get("counted_residency_years") is not None
+        else (plan.get("total_program_years") or 0.0)
+    )
+    proj_cal_yrs = float(
+        plan.get("projected_calendar_years")
+        if plan.get("projected_calendar_years") is not None
+        else (counted_yrs + loa_excl_yrs)
+    )
+    base = str(plan.get("loa_residency_note") or "").strip()
+    if not base:
+        sem_word = "sem" if loa_excl_sems == 1 else "sems"
+        base = (
+            f"{loa_excl_yrs:.1f} yr ({loa_excl_sems} {sem_word}) Approved LOA excluded from residency; "
+            f"calendar span {proj_cal_yrs:.1f} yrs vs {counted_yrs:.1f} counted yrs."
+        )
+    terms_raw = plan.get("loa_terms") or []
+    term_labels: List[str] = []
+    for t in terms_raw:
+        if isinstance(t, str) and t.strip():
+            lbl = t.strip()
+        elif isinstance(t, dict):
+            lbl = str(
+                t.get("label")
+                or t.get("term_label")
+                or (
+                    f"{t.get('academic_year', '')} {t.get('semester', '')}".strip()
+                    if (t.get("academic_year") or t.get("semester"))
+                    else ""
+                )
+                or t.get("term_key")
+                or ""
+            ).strip()
+        else:
+            lbl = ""
+        if lbl and lbl not in term_labels:
+            term_labels.append(lbl)
+    if term_labels:
+        return f"{base} Excluded term(s): {', '.join(term_labels)}."
+    return base
+
+
 def _ai_footer_label(plan: Dict[str, Any]) -> str:
     model = str(plan.get("ai_model_used") or "deterministic_fallback").strip()
     enhanced = bool(plan.get("ai_enhanced"))
@@ -475,6 +524,13 @@ def generate_plan_of_study_docx(plan: Dict[str, Any]) -> bytes:
     off_cap = float(plan.get("off_semester_unit_cap") or 6.0)
     within_res = bool(plan.get("within_residency_limit", True))
     total_yrs = float(plan.get("total_program_years") or 0.0)
+    loa_excl_yrs = float(plan.get("loa_excluded_years") or 0.0)
+    proj_cal_yrs = float(
+        plan.get("projected_calendar_years")
+        if plan.get("projected_calendar_years") is not None
+        else (total_yrs + loa_excl_yrs)
+    )
+    loa_note_text = _format_loa_note(plan)
     proj_term = str(plan.get("projected_completion_term") or "N/A")
     earned_u = float(plan.get("total_completed_units") or st.get("earned_units") or 0.0)
     rem_u = float(plan.get("total_remaining_units") or st.get("remaining_units") or 0.0)
@@ -513,7 +569,10 @@ def generate_plan_of_study_docx(plan: Dict[str, Any]) -> bytes:
          "Remaining Units", f"{rem_u:.1f} units"),
         ("Starting Term", f"Year {plan.get('starting_year', 1)} · {plan.get('starting_semester', '1st Semester')}",
          "Projected Completion", proj_term),
-        ("Total Residency Years", f"{total_yrs:.1f} year(s) (Max: {max_res} yrs)",
+        ("Total Residency Years",
+         f"{total_yrs:.1f} counted yr(s) (Max: {max_res} yrs; Cal.: {proj_cal_yrs:.1f} yrs)"
+         if loa_excl_yrs > 0
+         else f"{total_yrs:.1f} year(s) (Max: {max_res} yrs)",
          "Residency Compliance", "WITHIN LIMIT" if within_res else f"EXCEEDS {max_res}-YR LIMIT"),
     ]
     for r_idx, (l1, v1, l2, v2) in enumerate(summary_pairs):
@@ -539,6 +598,19 @@ def generate_plan_of_study_docx(plan: Dict[str, Any]) -> bytes:
         rp.paragraph_format.space_after = Pt(2)
         _docx_write_run(rp, "Standing Note: ", size=8.5, bold=True, color=WARN_INK_RGB)
         _docx_write_run(rp, st["standing_reason"], size=8.5, color=INK_DARK_RGB)
+
+    if loa_note_text:
+        loa_tbl = doc.add_table(rows=1, cols=1)
+        loa_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+        _docx_set_table_borders(loa_tbl, BLUE_INK_HEX, sz="6")
+        lc = loa_tbl.cell(0, 0)
+        _docx_set_cell_shading(lc, BLUE_BG_HEX)
+        _docx_set_cell_margins(lc, top=55, bottom=55, left=105, right=105)
+        lp = lc.paragraphs[0]
+        lp.paragraph_format.space_after = Pt(0)
+        _docx_write_run(lp, "LOA Residency Exclusion: ", size=8.5, bold=True, color=BLUE_INK_RGB)
+        _docx_write_run(lp, loa_note_text, size=8.4, color=INK_DARK_RGB)
+        _docx_set_col_widths(loa_tbl, [7.4])
 
     # Prominent Red Residency Warning + Bottleneck Chain
     if not within_res:
@@ -927,6 +999,13 @@ def generate_plan_of_study_pdf(plan: Dict[str, Any]) -> bytes:
     off_cap = float(plan.get("off_semester_unit_cap") or 6.0)
     within_res = bool(plan.get("within_residency_limit", True))
     total_yrs = float(plan.get("total_program_years") or 0.0)
+    loa_excl_yrs = float(plan.get("loa_excluded_years") or 0.0)
+    proj_cal_yrs = float(
+        plan.get("projected_calendar_years")
+        if plan.get("projected_calendar_years") is not None
+        else (total_yrs + loa_excl_yrs)
+    )
+    loa_note_text = _format_loa_note(plan)
     proj_term = str(plan.get("projected_completion_term") or "N/A")
     earned_u = float(plan.get("total_completed_units") or st.get("earned_units") or 0.0)
     rem_u = float(plan.get("total_remaining_units") or st.get("remaining_units") or 0.0)
@@ -963,7 +1042,10 @@ def generate_plan_of_study_pdf(plan: Dict[str, Any]) -> bytes:
          "Remaining Units", f"{rem_u:.1f} units"),
         ("Starting Term", f"Year {plan.get('starting_year', 1)} | {plan.get('starting_semester', '1st Semester')}",
          "Projected Completion", proj_term),
-        ("Total Residency", f"{total_yrs:.1f} yr(s) (Max: {max_res} yrs)",
+        ("Total Residency",
+         f"{total_yrs:.1f} counted yr(s) (Max: {max_res} yrs; Cal.: {proj_cal_yrs:.1f} yrs)"
+         if loa_excl_yrs > 0
+         else f"{total_yrs:.1f} yr(s) (Max: {max_res} yrs)",
          "Residency Status", "WITHIN LIMIT" if within_res else f"EXCEEDS {max_res}-YR LIMIT"),
     ]
     for r_idx, (l1, v1, l2, v2) in enumerate(summary_rows):
@@ -987,6 +1069,22 @@ def generate_plan_of_study_pdf(plan: Dict[str, Any]) -> bytes:
         pdf.set_font("Helvetica", "B", 7.4)
         pdf.set_text_color(*WARN_INK_RGB)
         pdf.multi_cell(pw, 3.8, _pdf_safe_text(f"Standing Note: {st['standing_reason']}"))
+
+    if loa_note_text:
+        pdf.ln(1.8)
+        _pdf_draw_row(
+            pdf,
+            [pw],
+            [f"LOA Residency Exclusion: {loa_note_text}"],
+            ["L"],
+            [BLUE_BG_RGB],
+            [BLUE_INK_RGB],
+            ["B"],
+            font_size=7.4,
+            line_h=3.8,
+            pad_y=1.6,
+            border_rgb=BLUE_INK_RGB,
+        )
 
     if not within_res:
         pdf.ln(2.0)

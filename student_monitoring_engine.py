@@ -57,6 +57,7 @@ DEFAULT_DELINQUENCY_POLICY: Dict[str, Any] = {
     "dismissal_consecutive_probations": 2,
     "max_residency_years": 6.0,
     "residency_alert_years": 5.0,
+    "max_cumulative_loa_years": 1.0,
     "updated_at": None,
     "updated_by": "system_default",
 }
@@ -74,9 +75,27 @@ _PASSING_MANUAL_GRADES: Set[str] = {
 ALLOWED_VERIFICATION_STATUSES: Tuple[str, ...] = ("Faculty Encoded", "Verified")
 ALLOWED_SOURCE_MODES: Tuple[str, ...] = ("curriculum", "custom")
 
+ALLOWED_LOA_DURATIONS: Tuple[str, ...] = ("1_semester", "1_school_year")
+ALLOWED_LOA_STATUSES: Tuple[str, ...] = ("Approved LOA", "Pending LOA")
+ALLOWED_LOA_CATEGORIES: Tuple[str, ...] = ("Personal", "Financial", "Family", "Medical/Health", "Other", "")
+ALLOWED_LOA_ATTACHMENT_EXTS: Set[str] = {".pdf", ".png", ".jpg", ".jpeg"}
+MAX_LOA_ATTACHMENT_BYTES: int = 5 * 1024 * 1024
+
 
 class DuplicateGradeError(ValueError):
     """Raised when a manual/external grade conflicts with an existing grade in the same term (HTTP 409)."""
+
+
+class OverlappingLOAError(ValueError):
+    """Raised when a new or updated LOA overlaps an existing active LOA term (HTTP 409)."""
+
+
+class LOAGradeConflictError(ValueError):
+    """Raised when an LOA covers term(s) containing active grades without confirm_conflict=True (HTTP 409)."""
+
+    def __init__(self, message: str, conflicts: Optional[List[Dict[str, Any]]] = None) -> None:
+        super().__init__(message)
+        self.conflicts: List[Dict[str, Any]] = list(conflicts or [])
 
 
 def _normalize_manual_grade(raw: Any) -> str:
@@ -239,11 +258,14 @@ def _build_student_remarks(
     delinquency_basis: str,
     residency_alert: bool,
     residency_label: str = "",
+    is_on_approved_loa: bool = False,
+    loa_excluded_years: float = 0.0,
+    exceeds_loa_allowance: bool = False,
 ) -> Tuple[List[str], str]:
     """
-    Combines concise standing reasons, non-Good-Standing delinquency basis, and
-    residency alert notes into `(remarks_items, remarks_summary)`.
-    Clean Regular + Good Standing students without residency alerts get `[]` and
+    Combines concise standing reasons, non-Good-Standing delinquency basis, LOA notes,
+    and residency alert notes into `(remarks_items, remarks_summary)`.
+    Clean Regular + Good Standing students without residency alerts or LOAs get `[]` and
     `"Regular • Good Standing"`.
     """
     items: List[str] = []
@@ -258,6 +280,23 @@ def _build_student_remarks(
         if basis_txt and basis_txt not in seen:
             seen.add(basis_txt)
             items.append(basis_txt)
+    if is_on_approved_loa:
+        loa_txt = "On Approved LOA"
+        if loa_txt not in seen:
+            seen.add(loa_txt)
+            items.append(loa_txt)
+    if loa_excluded_years and float(loa_excluded_years) > 0.0:
+        yr_v = float(loa_excluded_years)
+        yr_u = "yr" if yr_v <= 1.0 + 1e-6 else "yrs"
+        excl_txt = f"LOA excluded: {yr_v:.1f} {yr_u}"
+        if excl_txt not in seen:
+            seen.add(excl_txt)
+            items.append(excl_txt)
+    if exceeds_loa_allowance:
+        warn_txt = "LOA exceeds policy allowance"
+        if warn_txt not in seen:
+            seen.add(warn_txt)
+            items.append(warn_txt)
     if residency_alert:
         res_txt = f"Residency alert: {residency_label}" if residency_label else "Residency alert"
         if res_txt not in seen:
@@ -396,6 +435,7 @@ def update_delinquency_policy(
         "dismissal_min_failed_pct",
         "max_residency_years",
         "residency_alert_years",
+        "max_cumulative_loa_years",
     )
     for fk in float_keys:
         if fk in updates and updates[fk] is not None:
@@ -448,6 +488,12 @@ def update_delinquency_policy(
     if not (0.0 < r_alert <= r_max <= 12.0):
         raise ValueError(
             "Residency thresholds must satisfy: 0 < residency_alert_years <= max_residency_years <= 12."
+        )
+
+    loa_max = candidate["max_cumulative_loa_years"]
+    if not (0.0 <= loa_max <= 4.0):
+        raise ValueError(
+            "max_cumulative_loa_years must satisfy: 0.0 <= max_cumulative_loa_years <= 4.0."
         )
 
     actor = str(user.get("username") or user.get("full_name") or "admin").strip()
@@ -754,6 +800,450 @@ def _load_delinquency_notices_readonly(
                 item["delinquency_sub_bases"] = []
         out.append(item)
     return out
+
+
+# ---------------------------------------------------------------------------
+# Leave of Absence (LOA) Helpers & Residency Deduction Engine
+# ---------------------------------------------------------------------------
+
+def _is_truthy(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val != 0
+    return str(val or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _derive_next_academic_year(academic_year: str) -> str:
+    m = re.match(r"^\s*(\d{4})\s*-\s*(\d{4})\s*$", str(academic_year or ""))
+    if m:
+        start = int(m.group(1))
+        return f"{start + 1}-{start + 2}"
+    yr = _parse_ay_start_year(academic_year)
+    return f"{yr + 1}-{yr + 2}"
+
+
+def _build_loa_covered_terms(
+    duration_type: str,
+    academic_year: str,
+    semester: str = "",
+    is_cross_ay: bool = False,
+    end_academic_year: str = "",
+    loa_status: str = "Approved LOA",
+) -> Tuple[List[Dict[str, Any]], int, float, str, str]:
+    """
+    Computes covered terms and exact residency deduction for an LOA record.
+    Returns `(covered_terms, excluded_regular_semesters, excluded_residency_years, norm_semester, norm_end_ay)`.
+    """
+    dur = str(duration_type or "").strip().lower()
+    if dur not in ALLOWED_LOA_DURATIONS:
+        raise ValueError(
+            f"Invalid duration_type '{duration_type}'. Allowed values: {', '.join(ALLOWED_LOA_DURATIONS)}."
+        )
+    norm_ay = semestral_program_report._normalize_academic_year(str(academic_year or ""))
+    if not norm_ay or norm_ay.upper() == "ALL" or not re.match(r"^\d{4}-\d{4}$", norm_ay):
+        raise ValueError("Field 'academic_year' is required in 'YYYY-YYYY' format (e.g., '2025-2026').")
+
+    status = str(loa_status or "Approved LOA").strip()
+    is_approved = (status == "Approved LOA")
+
+    if dur == "1_semester":
+        norm_sem = semestral_program_report._normalize_semester(str(semester or ""))
+        if norm_sem not in ("1st Semester", "2nd Semester", "Midyear Term"):
+            raise ValueError(
+                "Field 'semester' must be '1st Semester', '2nd Semester', or 'Midyear Term' for a 1-semester LOA."
+            )
+        counts_reg = norm_sem in ("1st Semester", "2nd Semester")
+        covered = [{
+            "academic_year": norm_ay,
+            "semester": norm_sem,
+            "counts_toward_residency": counts_reg,
+            "term_label": f"{norm_sem}, A.Y. {norm_ay}",
+        }]
+        excl_sems = (1 if counts_reg else 0) if is_approved else 0
+        excl_yrs = round(excl_sems * 0.5, 2)
+        return covered, excl_sems, excl_yrs, norm_sem, norm_ay
+
+    # duration_type == "1_school_year"
+    cross_flag = bool(is_cross_ay)
+    if cross_flag:
+        raw_end = str(end_academic_year or "").strip()
+        if raw_end:
+            norm_end_ay = semestral_program_report._normalize_academic_year(raw_end)
+            if not norm_end_ay or norm_end_ay.upper() == "ALL" or not re.match(r"^\d{4}-\d{4}$", norm_end_ay):
+                raise ValueError("Field 'end_academic_year' must be in 'YYYY-YYYY' format.")
+        else:
+            norm_end_ay = _derive_next_academic_year(norm_ay)
+        covered = [
+            {
+                "academic_year": norm_ay,
+                "semester": "2nd Semester",
+                "counts_toward_residency": True,
+                "term_label": f"2nd Semester, A.Y. {norm_ay}",
+            },
+            {
+                "academic_year": norm_end_ay,
+                "semester": "1st Semester",
+                "counts_toward_residency": True,
+                "term_label": f"1st Semester, A.Y. {norm_end_ay}",
+            },
+        ]
+        norm_sem_out = "2nd Semester"
+    else:
+        norm_end_ay = norm_ay
+        covered = [
+            {
+                "academic_year": norm_ay,
+                "semester": "1st Semester",
+                "counts_toward_residency": True,
+                "term_label": f"1st Semester, A.Y. {norm_ay}",
+            },
+            {
+                "academic_year": norm_ay,
+                "semester": "2nd Semester",
+                "counts_toward_residency": True,
+                "term_label": f"2nd Semester, A.Y. {norm_ay}",
+            },
+        ]
+        norm_sem_out = "1st Semester"
+
+    excl_sems = 2 if is_approved else 0
+    excl_yrs = round(excl_sems * 0.5, 2)
+    return covered, excl_sems, excl_yrs, norm_sem_out, norm_end_ay
+
+
+def _loa_duration_label(rec: Dict[str, Any]) -> str:
+    dur = str(rec.get("duration_type") or "1_semester").strip().lower()
+    sem = str(rec.get("semester") or "").strip()
+    status = str(rec.get("loa_status") or "Approved LOA").strip()
+    is_approved = (status == "Approved LOA")
+    if dur == "1_school_year":
+        return "1 School Year (-1.0 yr)" if is_approved else "1 School Year (Pending)"
+    if sem == "Midyear Term":
+        return "Midyear (Supplemental)"
+    return "1 Semester (-0.5 yr)" if is_approved else "1 Semester (Pending)"
+
+
+def _following_loa_label(intervening_loas: List[Dict[str, Any]]) -> str:
+    unique_by_id: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+    for rec in (intervening_loas or []):
+        lid = str(rec.get("loa_id") or id(rec))
+        if lid not in seen:
+            seen.add(lid)
+            unique_by_id.append(rec)
+    if not unique_by_id:
+        return ""
+    approved = [r for r in unique_by_id if str(r.get("loa_status") or "") == "Approved LOA"]
+    target = approved if approved else unique_by_id
+    prefix = "Approved LOA" if approved else "Pending LOA"
+    if len(target) == 1:
+        rec = target[0]
+        if str(rec.get("duration_type") or "") == "1_school_year":
+            return f"Following 1-Yr {prefix}"
+        if str(rec.get("semester") or "") == "Midyear Term":
+            return f"Following Midyear {prefix}"
+        return f"Following 1-Sem {prefix}"
+    return f"Following {prefix}"
+
+
+def _normalize_loa_record_shape(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Ensures every LOA record has consistent types, covered_terms list, and deduction fields."""
+    item = dict(raw or {})
+    item["loa_id"] = str(item.get("loa_id") or "").strip()
+    sid_norm = student_store.normalize_student_id(str(item.get("student_id") or ""))
+    if sid_norm:
+        item["student_id"] = sid_norm
+
+    dur = str(item.get("duration_type") or "1_semester").strip().lower()
+    if dur not in ALLOWED_LOA_DURATIONS:
+        dur = "1_semester"
+    item["duration_type"] = dur
+
+    status = str(item.get("loa_status") or "Approved LOA").strip()
+    if status not in ALLOWED_LOA_STATUSES:
+        status = "Pending LOA" if "pending" in status.lower() else "Approved LOA"
+    item["loa_status"] = status
+
+    is_cross_ay = _is_truthy(item.get("is_cross_ay"))
+    item["is_cross_ay"] = is_cross_ay
+    item["is_revoked"] = _is_truthy(item.get("is_revoked"))
+
+    raw_ay = str(item.get("academic_year") or "").strip()
+    norm_ay = semestral_program_report._normalize_academic_year(raw_ay) if raw_ay else ""
+    item["academic_year"] = norm_ay or raw_ay
+
+    raw_sem = str(item.get("semester") or "").strip()
+    norm_sem = semestral_program_report._normalize_semester(raw_sem) if raw_sem else ""
+    item["semester"] = norm_sem or raw_sem
+
+    raw_end_ay = str(item.get("end_academic_year") or "").strip()
+    norm_end_ay = semestral_program_report._normalize_academic_year(raw_end_ay) if raw_end_ay else ""
+    if not norm_end_ay and dur == "1_school_year" and is_cross_ay and item["academic_year"]:
+        norm_end_ay = _derive_next_academic_year(item["academic_year"])
+    item["end_academic_year"] = norm_end_ay or item["academic_year"]
+
+    # Parse covered_terms from list, covered_terms_json, or derive deterministically
+    covered: Optional[List[Dict[str, Any]]] = None
+    raw_ct = item.get("covered_terms")
+    if isinstance(raw_ct, list) and raw_ct:
+        covered = []
+        for c in raw_ct:
+            if not isinstance(c, dict):
+                continue
+            c_ay = semestral_program_report._normalize_academic_year(str(c.get("academic_year") or "")) or str(c.get("academic_year") or "").strip()
+            c_sem = semestral_program_report._normalize_semester(str(c.get("semester") or "")) or str(c.get("semester") or "").strip()
+            if not c_ay or not c_sem:
+                continue
+            c_counts = bool(c["counts_toward_residency"]) if "counts_toward_residency" in c else (c_sem in ("1st Semester", "2nd Semester"))
+            covered.append({
+                "academic_year": c_ay,
+                "semester": c_sem,
+                "counts_toward_residency": c_counts,
+                "term_label": str(c.get("term_label") or f"{c_sem}, A.Y. {c_ay}"),
+            })
+    elif isinstance(item.get("covered_terms_json"), str) and item["covered_terms_json"].strip():
+        try:
+            parsed = json.loads(item["covered_terms_json"])
+            if isinstance(parsed, list) and parsed:
+                covered = []
+                for c in parsed:
+                    if not isinstance(c, dict):
+                        continue
+                    c_ay = semestral_program_report._normalize_academic_year(str(c.get("academic_year") or "")) or str(c.get("academic_year") or "").strip()
+                    c_sem = semestral_program_report._normalize_semester(str(c.get("semester") or "")) or str(c.get("semester") or "").strip()
+                    if not c_ay or not c_sem:
+                        continue
+                    c_counts = bool(c["counts_toward_residency"]) if "counts_toward_residency" in c else (c_sem in ("1st Semester", "2nd Semester"))
+                    covered.append({
+                        "academic_year": c_ay,
+                        "semester": c_sem,
+                        "counts_toward_residency": c_counts,
+                        "term_label": str(c.get("term_label") or f"{c_sem}, A.Y. {c_ay}"),
+                    })
+        except Exception:
+            covered = None
+
+    if not covered and item["academic_year"] and re.match(r"^\d{4}-\d{4}$", item["academic_year"]):
+        try:
+            covered, _es, _ey, _ns, _ne = _build_loa_covered_terms(
+                dur,
+                item["academic_year"],
+                semester=item["semester"] or "1st Semester",
+                is_cross_ay=is_cross_ay,
+                end_academic_year=item["end_academic_year"],
+                loa_status=status,
+            )
+            if dur == "1_school_year":
+                item["end_academic_year"] = _ne
+        except ValueError:
+            covered = []
+
+    item["covered_terms"] = covered or []
+
+    # Recompute canonical residency deduction values cleanly
+    if status == "Approved LOA" and not item["is_revoked"]:
+        reg_sems = sum(
+            1 for c in item["covered_terms"]
+            if str(c.get("semester") or "") in ("1st Semester", "2nd Semester")
+            and bool(c.get("counts_toward_residency", True))
+        )
+    else:
+        reg_sems = 0
+    item["excluded_regular_semesters"] = reg_sems
+    item["excluded_residency_years"] = round(reg_sems * 0.5, 2)
+    item["duration_label"] = _loa_duration_label(item)
+    item["reference_no"] = str(item.get("reference_no") or "").strip()
+    item["approval_date"] = str(item.get("approval_date") or "").strip()
+    item["return_term"] = str(item.get("return_term") or "").strip()
+    item["category"] = str(item.get("category") or "").strip()
+    item["remarks"] = str(item.get("remarks") or "").strip()
+    item["revoke_reason"] = str(item.get("revoke_reason") or "").strip()
+    item["attachment_blob_id"] = str(item.get("attachment_blob_id") or "").strip() or None
+    item["attachment_filename"] = str(item.get("attachment_filename") or "").strip() or None
+    item["attachment_mimetype"] = str(item.get("attachment_mimetype") or "").strip() or None
+    raw_sz = item.get("attachment_size_bytes")
+    try:
+        item["attachment_size_bytes"] = int(raw_sz) if raw_sz not in (None, "") else None
+    except (TypeError, ValueError):
+        item["attachment_size_bytes"] = None
+    item["program_code"] = str(item.get("program_code") or "").strip()
+    if item["covered_terms"]:
+        item["end_semester"] = str(item.get("end_semester") or item["covered_terms"][-1].get("semester") or item["semester"])
+    else:
+        item["end_semester"] = str(item.get("end_semester") or item["semester"] or "")
+    item["conflict_confirmed"] = _is_truthy(item.get("conflict_confirmed"))
+    return item
+
+
+def _loa_sort_key(rec: Dict[str, Any]) -> Tuple[int, int, str]:
+    ct = rec.get("covered_terms") or []
+    if ct:
+        first = ct[0]
+        return _term_sort_key(str(first.get("academic_year") or ""), str(first.get("semester") or ""))
+    return _term_sort_key(str(rec.get("academic_year") or ""), str(rec.get("semester") or ""))
+
+
+def _load_loa_records_readonly(
+    target_student_id: Optional[str] = None,
+    loa_records_override: Optional[List[Dict[str, Any]]] = None,
+    include_revoked: bool = True,
+) -> List[Dict[str, Any]]:
+    """
+    Loads student Leave of Absence (LOA) records strictly READ-ONLY.
+    Gracefully returns `[]` if `db_persistence.list_student_loa_records_db` is missing or errors.
+    """
+    norm_target = student_store.normalize_student_id(str(target_student_id or "")) if target_student_id else None
+
+    if loa_records_override is not None:
+        raw_list = [e for e in (loa_records_override or []) if isinstance(e, dict)]
+    else:
+        list_fn = getattr(db_persistence, "list_student_loa_records_db", None)
+        if not callable(list_fn):
+            return []
+        try:
+            loaded = list_fn(student_id=norm_target, include_revoked=include_revoked)
+            raw_list = [e for e in (loaded or []) if isinstance(e, dict)]
+        except TypeError:
+            try:
+                loaded = list_fn(norm_target) if norm_target else list_fn()
+                raw_list = [e for e in (loaded or []) if isinstance(e, dict)]
+            except Exception as exc:
+                logger.debug("Read-only LOA records load failed: %s", exc)
+                return []
+        except Exception as exc:
+            logger.debug("Read-only LOA records load failed: %s", exc)
+            return []
+
+    target_low = norm_target.lower() if norm_target else None
+    out: List[Dict[str, Any]] = []
+    for raw in raw_list:
+        sid = student_store.normalize_student_id(str(raw.get("student_id") or ""))
+        if target_low and (not sid or sid.lower() != target_low):
+            continue
+        norm_rec = _normalize_loa_record_shape(raw)
+        if not include_revoked and norm_rec.get("is_revoked"):
+            continue
+        out.append(norm_rec)
+    out.sort(key=_loa_sort_key)
+    return out
+
+
+def compute_student_residency_summary(
+    enrolled_term_keys: List[Tuple[Any, ...]],
+    loa_records: Optional[List[Dict[str, Any]]],
+    policy: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Computes exact LOA-adjusted student residency summary:
+      - Deduplicates regular covered semesters `(ay_start, sem_ord)` with `sem_ord in (0, 1)`
+        across active (`not is_revoked`) `Approved LOA` records.
+      - Midyear Term (`sem_ord == 2`) NEVER deducts regular residency or inflates calendar span.
+      - `Pending LOA` NEVER deducts residency (tracked in `pending_loa_semesters`).
+    """
+    pol = policy if isinstance(policy, dict) else DEFAULT_DELINQUENCY_POLICY
+    max_res_years = float(pol.get("max_residency_years") or 6.0)
+    alert_res_years = float(pol.get("residency_alert_years") or 5.0)
+    max_loa_years = float(pol.get("max_cumulative_loa_years", 1.0))
+    max_res_disp = int(max_res_years) if float(max_res_years).is_integer() else max_res_years
+
+    enrolled_reg_pairs: Set[Tuple[int, int]] = set()
+    for tk in (enrolled_term_keys or []):
+        if isinstance(tk, (tuple, list)) and len(tk) >= 2:
+            try:
+                ay_s = int(tk[0])
+                sem_o = int(tk[1])
+            except (TypeError, ValueError):
+                continue
+            if sem_o in (0, 1):
+                enrolled_reg_pairs.add((ay_s, sem_o))
+
+    approved_reg_pairs: Set[Tuple[int, int]] = set()
+    approved_loa_terms_map: Dict[Tuple[int, int], Dict[str, str]] = {}
+    pending_reg_pairs: Set[Tuple[int, int]] = set()
+    active_loa_reg_pairs: Set[Tuple[int, int]] = set()
+
+    for raw_rec in (loa_records or []):
+        if not isinstance(raw_rec, dict):
+            continue
+        rec = _normalize_loa_record_shape(raw_rec)
+        if rec.get("is_revoked"):
+            continue
+        status = str(rec.get("loa_status") or "")
+        for ct in (rec.get("covered_terms") or []):
+            c_ay = str(ct.get("academic_year") or "").strip()
+            c_sem = str(ct.get("semester") or "").strip()
+            if not c_ay or not c_sem:
+                continue
+            sem_o = SEMESTER_ORDER_MAP.get(c_sem, 3)
+            if sem_o not in (0, 1):
+                continue
+            pair = (_parse_ay_start_year(c_ay), sem_o)
+            active_loa_reg_pairs.add(pair)
+            if status == "Approved LOA" and bool(ct.get("counts_toward_residency", True)):
+                approved_reg_pairs.add(pair)
+                approved_loa_terms_map[pair] = {
+                    "academic_year": c_ay,
+                    "semester": c_sem,
+                    "term_label": f"{c_sem}, A.Y. {c_ay}",
+                }
+            elif status == "Pending LOA":
+                pending_reg_pairs.add(pair)
+
+    regular_span_pairs = enrolled_reg_pairs | active_loa_reg_pairs
+    if regular_span_pairs:
+        earliest = min(regular_span_pairs)
+        latest = max(regular_span_pairs)
+        calendar_span_years = _compute_residency_years(earliest[0], earliest[1], latest[0], latest[1])
+    else:
+        calendar_span_years = 0.0
+
+    loa_excluded_semesters = len(approved_reg_pairs)
+    loa_excluded_years = round(loa_excluded_semesters * 0.5, 2)
+    counted_residency_years = round(max(0.0, calendar_span_years - loa_excluded_years), 2) if regular_span_pairs else 0.0
+    pending_loa_semesters = len(pending_reg_pairs)
+
+    exceeds_loa_allowance = loa_excluded_years > max_loa_years + 1e-6
+    loa_allowance_warning = (
+        f"Cumulative Approved LOA ({loa_excluded_years:.1f} yrs) exceeds policy allowance of {max_loa_years:.1f} yrs."
+        if exceeds_loa_allowance
+        else ""
+    )
+
+    residency_year_num = max(1, math.ceil(counted_residency_years)) if counted_residency_years > 0 else 1
+    residency_label = f"Year {residency_year_num} of {max_res_disp}"
+
+    span_unit = "yr" if abs(calendar_span_years - 1.0) < 1e-6 else "yrs"
+    if loa_excluded_years > 0:
+        excl_unit = "yr" if loa_excluded_years <= 1.0 + 1e-6 else "yrs"
+        sem_unit = "sem" if loa_excluded_semesters == 1 else "sems"
+        residency_breakdown_label = (
+            f"{loa_excluded_years:.1f} {excl_unit} ({loa_excluded_semesters} {sem_unit}) "
+            f"Approved LOA excluded \u2022 Calendar span: {calendar_span_years:.1f} {span_unit}"
+        )
+    else:
+        residency_breakdown_label = f"Calendar span: {calendar_span_years:.1f} {span_unit} \u2022 No Approved LOA"
+
+    residency_alert = counted_residency_years >= alert_res_years
+    approved_loa_terms = [approved_loa_terms_map[k] for k in sorted(approved_loa_terms_map.keys())]
+
+    return {
+        "calendar_span_years": calendar_span_years,
+        "loa_excluded_semesters": loa_excluded_semesters,
+        "loa_excluded_years": loa_excluded_years,
+        "counted_residency_years": counted_residency_years,
+        "pending_loa_semesters": pending_loa_semesters,
+        "max_cumulative_loa_years": max_loa_years,
+        "exceeds_loa_allowance": exceeds_loa_allowance,
+        "loa_allowance_warning": loa_allowance_warning,
+        "max_residency_years": max_res_years,
+        "residency_alert_years": alert_res_years,
+        "residency_year_num": residency_year_num,
+        "residency_label": residency_label,
+        "residency_breakdown_label": residency_breakdown_label,
+        "residency_alert": residency_alert,
+        "approved_loa_terms": approved_loa_terms,
+    }
 
 
 def _override_matches_enrollment(
@@ -1668,6 +2158,7 @@ def _evaluate_student_tor(
     graph_cache: Dict[str, Optional[Dict[str, Any]]],
     apply_survey_gate: bool = False,
     offered_canon_codes: Optional[Set[str]] = None,
+    loa_records: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     student_name = _format_student_name(roster_entry, profile, student_id)
     program_code = _infer_student_program(profile, enrollments)
@@ -1678,13 +2169,34 @@ def _evaluate_student_tor(
     graph = _load_curriculum_graph_safe(program_code, graph_cache)
     required_units = _compute_curriculum_required_units(graph)
 
+    # Split active vs revoked LOA records (normalized & chronologically sorted)
+    normalized_loas = [
+        _normalize_loa_record_shape(r)
+        for r in (loa_records or [])
+        if isinstance(r, dict)
+    ]
+    normalized_loas.sort(key=_loa_sort_key)
+    active_loas = [r for r in normalized_loas if not r.get("is_revoked")]
+    revoked_loas = [r for r in normalized_loas if r.get("is_revoked")]
+
+    loa_by_term_key: Dict[Tuple[int, int, str], Tuple[Dict[str, Any], Dict[str, Any]]] = {}
+    for rec in active_loas:
+        for ct in (rec.get("covered_terms") or []):
+            c_ay = str(ct.get("academic_year") or "").strip()
+            c_sem = str(ct.get("semester") or "").strip()
+            if not c_ay or not c_sem:
+                continue
+            l_tk = _term_sort_key(c_ay, c_sem)
+            if l_tk not in loa_by_term_key or str(rec.get("loa_status") or "") == "Approved LOA":
+                loa_by_term_key[l_tk] = (rec, ct)
+
     # Group enrollments by term chronologically
     term_buckets: Dict[Tuple[int, int, str], List[Dict[str, Any]]] = defaultdict(list)
     for enr in enrollments:
         tk = _term_sort_key(enr["academic_year"], enr["semester"])
         term_buckets[tk].append(enr)
 
-    ordered_keys = sorted(term_buckets.keys())
+    ordered_keys = sorted(set(term_buckets.keys()) | set(loa_by_term_key.keys()))
 
     # Cumulative trackers
     passed_codes: Set[str] = set()
@@ -1705,21 +2217,87 @@ def _evaluate_student_tor(
     consec_3_failed_terms = 0
     prev_tier = "Good Standing"
 
-    entry_ay_start = ordered_keys[0][0] if ordered_keys else 2026
-    entry_sem_ord = ordered_keys[0][1] if ordered_keys else 0
-    max_res_years = float(policy.get("max_residency_years") or 6.0)
     alert_res_years = float(policy.get("residency_alert_years") or 5.0)
-    max_res_disp = int(max_res_years) if float(max_res_years).is_integer() else max_res_years
 
     terms_out: List[Dict[str, Any]] = []
-    prev_term_obj: Optional[Dict[str, Any]] = None
+    prev_active_term_obj: Optional[Dict[str, Any]] = None
+    intervening_loas: List[Dict[str, Any]] = []
+    active_enrolled_term_idx = 0
 
-    for term_idx, tk in enumerate(ordered_keys):
+    for tk in ordered_keys:
         ay_start, sem_ord, term_key = tk
+
+        # Pure LOA term slot (no active enrolled courses in this slot)
+        if tk not in term_buckets:
+            loa_rec, ct = loa_by_term_key[tk]
+            ay = str(ct.get("academic_year") or loa_rec.get("academic_year") or "")
+            sem = str(ct.get("semester") or loa_rec.get("semester") or "")
+            term_label = f"{sem}, A.Y. {ay}"
+            loa_status = str(loa_rec.get("loa_status") or "Approved LOA")
+            is_approved_loa = (loa_status == "Approved LOA")
+            counts_reg = (sem_ord in (0, 1)) and bool(ct.get("counts_toward_residency", True))
+            is_excl = bool(is_approved_loa and counts_reg)
+            current_carried_standing = (
+                str(prev_active_term_obj.get("standing") or "Regular")
+                if prev_active_term_obj is not None
+                else "Regular"
+            )
+            excl_note = "excluded from residency" if is_excl else "residency not deducted"
+            if prev_active_term_obj is not None:
+                loa_basis = (
+                    f"{loa_status} \u2014 {term_label} ({excl_note}). "
+                    f"Prior active term ({prev_active_term_obj['term_label']}) standing preserved: {prev_tier}."
+                )
+            else:
+                loa_basis = f"{loa_status} \u2014 {term_label} ({excl_note}). Prior standing: {prev_tier}."
+
+            loa_term_obj: Dict[str, Any] = {
+                "term_key": term_key,
+                "term_label": term_label,
+                "academic_year": ay,
+                "semester": sem,
+                "enrollments": [],
+                "is_loa_term": True,
+                "loa_record": loa_rec,
+                "loa_status": loa_status,
+                "loa_duration_label": _loa_duration_label(loa_rec),
+                "is_loa_excluded_from_residency": is_excl,
+                "units_enrolled": 0.0,
+                "units_earned": 0.0,
+                "units_failed": 0.0,
+                "units_dropped": 0.0,
+                "units_inc": 0.0,
+                "pending_inc_courses": [],
+                "graded_units": 0.0,
+                "term_gwa": None,
+                "failed_pct": 0.0,
+                "passed_pct": 100.0,
+                "failed_subjects_count": 0,
+                "standing": current_carried_standing,
+                "standing_reasons": [],
+                "delinquency_tier": prev_tier,
+                "delinquency_status": prev_tier,
+                "delinquency_sub_bases": (
+                    list(prev_active_term_obj.get("delinquency_sub_bases") or [])
+                    if prev_active_term_obj is not None
+                    else []
+                ),
+                "advisory_code": prev_active_term_obj.get("advisory_code") if prev_active_term_obj is not None else None,
+                "advisory_label": prev_active_term_obj.get("advisory_label", "") if prev_active_term_obj is not None else "",
+                "is_delinquent": (prev_tier != "Good Standing"),
+                "delinquency_basis": loa_basis,
+                "previous_term_comparison": None,
+            }
+            terms_out.append(loa_term_obj)
+            intervening_loas.append(loa_rec)
+            # Do NOT overwrite prev_active_term_obj, prev_tier, or consecutive counters
+            continue
+
         t_enrs = sorted(term_buckets[tk], key=lambda x: str(x.get("course_code") or ""))
         ay = t_enrs[0]["academic_year"]
         sem = t_enrs[0]["semester"]
         term_label = f"{sem}, A.Y. {ay}"
+        term_idx = active_enrolled_term_idx
 
         units_enrolled = 0.0
         units_earned = 0.0
@@ -1965,12 +2543,30 @@ def _evaluate_student_tor(
                 f"in {term_label} \u2192 {delinquency_tier} under current policy rules."
             )
 
+        cmp_obj = (
+            _build_prior_term_comparison(prev_active_term_obj, {
+                "standing": standing,
+                "delinquency_tier": delinquency_tier,
+                "term_gwa": term_gwa,
+            })
+            if prev_active_term_obj is not None
+            else None
+        )
+        follow_loa = bool(intervening_loas)
+        follow_loa_lbl = _following_loa_label(intervening_loas) if follow_loa else ""
+        if follow_loa and cmp_obj is not None:
+            cmp_obj["following_loa"] = True
+            cmp_obj["following_loa_label"] = follow_loa_lbl
+
+        overlap_pair = loa_by_term_key.get(tk)
+
         term_obj: Dict[str, Any] = {
             "term_key": term_key,
             "term_label": term_label,
             "academic_year": ay,
             "semester": sem,
             "enrollments": t_enrs,
+            "is_loa_term": False,
             "units_enrolled": round(units_enrolled, 1),
             "units_earned": round(units_earned, 1),
             "units_failed": round(units_failed, 1),
@@ -1991,19 +2587,22 @@ def _evaluate_student_tor(
             "advisory_label": advisory_label,
             "is_delinquent": (delinquency_tier != "Good Standing"),
             "delinquency_basis": delinquency_basis,
-            "previous_term_comparison": (
-                _build_prior_term_comparison(prev_term_obj, {
-                    "standing": standing,
-                    "delinquency_tier": delinquency_tier,
-                    "term_gwa": term_gwa,
-                })
-                if prev_term_obj is not None
-                else None
-            ),
+            "previous_term_comparison": cmp_obj,
         }
+        if follow_loa:
+            term_obj["following_loa"] = True
+            term_obj["following_loa_label"] = follow_loa_lbl
+            intervening_loas = []
+        if overlap_pair is not None:
+            ov_rec, _ov_ct = overlap_pair
+            term_obj["loa_record"] = ov_rec
+            term_obj["loa_status"] = str(ov_rec.get("loa_status") or "Approved LOA")
+            term_obj["has_loa_overlap_warning"] = True
+
         terms_out.append(term_obj)
-        prev_term_obj = term_obj
+        prev_active_term_obj = term_obj
         prev_tier = delinquency_tier
+        active_enrolled_term_idx += 1
 
     # Cumulative summary
     if ever_passed_units_by_code:
@@ -2014,25 +2613,42 @@ def _evaluate_student_tor(
     cgwa = round(cum_gwa_num / cum_gwa_den, 2) if cum_gwa_den > 0 else None
     completion_pct = round(min(100.0, (total_units_earned / required_units) * 100.0), 1) if required_units > 0 else 0.0
 
-    if ordered_keys:
-        latest_ay_start, latest_sem_ord, _ = ordered_keys[-1]
-        residency_years = _compute_residency_years(entry_ay_start, entry_sem_ord, latest_ay_start, latest_sem_ord)
-    else:
-        residency_years = 0.0
-
-    residency_year_num = max(1, math.ceil(residency_years)) if residency_years > 0 else 1
-    residency_label = f"Year {residency_year_num} of {max_res_disp}"
-    residency_alert = residency_years >= alert_res_years
+    res_summary = compute_student_residency_summary(
+        enrolled_term_keys=list(term_buckets.keys()),
+        loa_records=active_loas,
+        policy=policy,
+    )
+    residency_years = res_summary["counted_residency_years"]
+    residency_year_num = res_summary["residency_year_num"]
+    residency_label = res_summary["residency_label"]
+    residency_alert = res_summary["residency_alert"]
 
     latest_term = terms_out[-1] if terms_out else None
+    is_on_approved_loa = bool(
+        latest_term
+        and latest_term.get("is_loa_term")
+        and latest_term.get("loa_status") == "Approved LOA"
+    )
     current_standing = latest_term["standing"] if latest_term else "Regular"
-    current_standing_reasons = list(latest_term["standing_reasons"]) if latest_term else []
+    current_standing_reasons = (
+        list(prev_active_term_obj["standing_reasons"])
+        if (is_on_approved_loa or (latest_term and latest_term.get("is_loa_term"))) and prev_active_term_obj is not None
+        else (list(latest_term["standing_reasons"]) if latest_term else [])
+    )
     current_delinquency = latest_term["delinquency_tier"] if latest_term else "Good Standing"
     current_sub_bases = list(latest_term["delinquency_sub_bases"]) if latest_term else []
     current_advisory_code = latest_term["advisory_code"] if latest_term else None
     current_advisory_label = latest_term["advisory_label"] if latest_term else ""
-    current_failed_subjects_count = int(latest_term["failed_subjects_count"]) if latest_term else 0
-    current_passed_pct = float(latest_term["passed_pct"]) if latest_term else 100.0
+    current_failed_subjects_count = (
+        int(prev_active_term_obj["failed_subjects_count"])
+        if (latest_term and latest_term.get("is_loa_term") and prev_active_term_obj is not None)
+        else (int(latest_term["failed_subjects_count"]) if latest_term else 0)
+    )
+    current_passed_pct = (
+        float(prev_active_term_obj["passed_pct"])
+        if (latest_term and latest_term.get("is_loa_term") and prev_active_term_obj is not None)
+        else (float(latest_term["passed_pct"]) if latest_term else 100.0)
+    )
     current_delinquency_basis = (
         latest_term["delinquency_basis"]
         if latest_term
@@ -2052,7 +2668,12 @@ def _evaluate_student_tor(
         "failed_courses": sorted(active_failed_codes.keys()),
         "starting_year": starting_year_num,
         "starting_semester": last_sem,
-        "elapsed_years": residency_years,
+        "elapsed_years": res_summary["counted_residency_years"],
+        "counted_residency_years": res_summary["counted_residency_years"],
+        "calendar_span_years": res_summary["calendar_span_years"],
+        "loa_excluded_semesters": res_summary["loa_excluded_semesters"],
+        "loa_excluded_years": res_summary["loa_excluded_years"],
+        "loa_terms": list(res_summary["approved_loa_terms"]),
     }
 
     manual_grades_count = sum(1 for e in enrollments if e.get("is_manual"))
@@ -2087,8 +2708,21 @@ def _evaluate_student_tor(
         "curriculum_required_units": required_units,
         "completion_pct": completion_pct,
         "residency_years": residency_years,
+        "counted_residency_years": res_summary["counted_residency_years"],
+        "calendar_span_years": res_summary["calendar_span_years"],
+        "loa_excluded_semesters": res_summary["loa_excluded_semesters"],
+        "loa_excluded_years": res_summary["loa_excluded_years"],
+        "pending_loa_semesters": res_summary["pending_loa_semesters"],
+        "exceeds_loa_allowance": res_summary["exceeds_loa_allowance"],
+        "loa_allowance_warning": res_summary["loa_allowance_warning"],
         "residency_label": residency_label,
+        "residency_breakdown_label": res_summary["residency_breakdown_label"],
         "residency_alert": residency_alert,
+        "is_on_approved_loa": is_on_approved_loa,
+        "has_loa_history": bool(active_loas),
+        "loa_records": active_loas,
+        "revoked_loa_records": revoked_loas,
+        "loa_records_count": len(active_loas),
         "policy": policy,
         "terms": terms_out,
         "completed_courses": sorted(passed_codes),
@@ -2097,7 +2731,11 @@ def _evaluate_student_tor(
         "plan_of_study_handoff": handoff,
         "latest_academic_year": latest_term["academic_year"] if latest_term else "",
         "latest_semester": latest_term["semester"] if latest_term else "",
-        "latest_previous_term_comparison": latest_term["previous_term_comparison"] if latest_term else None,
+        "latest_previous_term_comparison": (
+            prev_active_term_obj["previous_term_comparison"]
+            if prev_active_term_obj is not None
+            else None
+        ),
         "generated_at_pst": time_utils.format_pst(time_utils.now_manila()),
     }
 
@@ -2829,6 +3467,615 @@ def restore_student_transcript_course(
 
 
 # ---------------------------------------------------------------------------
+# Leave of Absence (LOA) RBAC-Enforced CRUD & Attachment API
+# ---------------------------------------------------------------------------
+
+def _normalize_attachment_arg(attachment: Any) -> Optional[Tuple[str, str, bytes]]:
+    if attachment is None:
+        return None
+    if isinstance(attachment, dict):
+        filename = str(attachment.get("filename") or "").strip()
+        mimetype = str(attachment.get("mimetype") or attachment.get("content_type") or "").strip()
+        raw = attachment.get("bytes")
+        if raw is None:
+            raw = attachment.get("raw_bytes")
+        if raw is None:
+            return None
+        if not filename:
+            raise ValueError("Attachment filename is required.")
+        return filename, mimetype, bytes(raw)
+    if isinstance(attachment, (tuple, list)) and len(attachment) == 3:
+        filename = str(attachment[0] or "").strip()
+        mimetype = str(attachment[1] or "").strip()
+        raw = attachment[2]
+        if raw is None:
+            return None
+        if not filename:
+            raise ValueError("Attachment filename is required.")
+        return filename, mimetype, bytes(raw)
+    raise ValueError("Invalid attachment format; expected dict with filename, mimetype, and bytes.")
+
+
+def _validate_loa_attachment(filename: str, mimetype: str, raw_bytes: bytes) -> Tuple[str, str, bytes]:
+    clean_name = os.path.basename(str(filename or "").strip())
+    if not clean_name:
+        raise ValueError("Attachment filename is required.")
+    ext = os.path.splitext(clean_name)[1].lower()
+    if ext not in ALLOWED_LOA_ATTACHMENT_EXTS:
+        allowed_str = ", ".join(sorted(ALLOWED_LOA_ATTACHMENT_EXTS))
+        raise ValueError(f"Invalid attachment file type '{ext}'. Allowed types: {allowed_str}.")
+    data = bytes(raw_bytes or b"")
+    if len(data) == 0:
+        raise ValueError("Attachment file cannot be empty.")
+    if len(data) > MAX_LOA_ATTACHMENT_BYTES:
+        mb_limit = MAX_LOA_ATTACHMENT_BYTES // (1024 * 1024)
+        raise ValueError(f"Attachment exceeds the maximum allowed size of {mb_limit} MB.")
+    mime_map = {
+        ".pdf": "application/pdf",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+    }
+    clean_mime = str(mimetype or "").strip() or mime_map.get(ext, "application/octet-stream")
+    return clean_name, clean_mime, data
+
+
+def _validate_loa_payload(
+    payload: Dict[str, Any],
+    existing_record: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("LOA payload must be a JSON object.")
+
+    def _pick(field: str, fallback: Any = "") -> Any:
+        if field in payload:
+            return payload.get(field)
+        if existing_record is not None and field in existing_record:
+            return existing_record.get(field)
+        return fallback
+
+    duration_type = str(_pick("duration_type", "1_semester") or "1_semester").strip().lower()
+    if duration_type not in ALLOWED_LOA_DURATIONS:
+        raise ValueError(
+            f"Invalid duration_type '{duration_type}'. Allowed values: {', '.join(ALLOWED_LOA_DURATIONS)}."
+        )
+
+    loa_status = str(_pick("loa_status", "Approved LOA") or "Approved LOA").strip()
+    if loa_status not in ALLOWED_LOA_STATUSES:
+        raise ValueError(
+            f"Invalid loa_status '{loa_status}'. Allowed values: {', '.join(ALLOWED_LOA_STATUSES)}."
+        )
+
+    category = str(_pick("category", "") or "").strip()
+    if category not in ALLOWED_LOA_CATEGORIES:
+        allowed_cats = ", ".join(c for c in ALLOWED_LOA_CATEGORIES if c)
+        raise ValueError(f"Invalid LOA category '{category}'. Allowed values: {allowed_cats}.")
+
+    raw_ay = str(_pick("academic_year", "") or "").strip()
+    raw_sem = str(_pick("semester", "") or "").strip()
+    is_cross_ay = _is_truthy(_pick("is_cross_ay", False)) if duration_type == "1_school_year" else False
+    raw_end_ay = str(_pick("end_academic_year", "") or "").strip() if is_cross_ay else ""
+
+    covered_terms, excl_sems, excl_yrs, norm_sem, norm_end_ay = _build_loa_covered_terms(
+        duration_type=duration_type,
+        academic_year=raw_ay,
+        semester=raw_sem,
+        is_cross_ay=is_cross_ay,
+        end_academic_year=raw_end_ay,
+        loa_status=loa_status,
+    )
+    norm_ay = semestral_program_report._normalize_academic_year(raw_ay)
+
+    return {
+        "duration_type": duration_type,
+        "academic_year": norm_ay,
+        "semester": norm_sem,
+        "is_cross_ay": is_cross_ay,
+        "end_academic_year": norm_end_ay,
+        "end_semester": str(covered_terms[-1]["semester"]) if covered_terms else norm_sem,
+        "covered_terms": covered_terms,
+        "covered_terms_json": json.dumps(covered_terms),
+        "excluded_regular_semesters": excl_sems,
+        "excluded_residency_years": excl_yrs,
+        "loa_status": loa_status,
+        "reference_no": str(_pick("reference_no", "") or "").strip(),
+        "approval_date": str(_pick("approval_date", "") or "").strip(),
+        "return_term": str(_pick("return_term", "") or "").strip(),
+        "category": category,
+        "remarks": str(_pick("remarks", "") or "").strip(),
+    }
+
+
+def _check_loa_overlap(
+    covered_terms: List[Dict[str, Any]],
+    existing_loas: List[Dict[str, Any]],
+    exclude_loa_id: Optional[str] = None,
+) -> None:
+    excl_id = str(exclude_loa_id or "").strip()
+    target_pairs: Set[Tuple[str, str]] = {
+        (str(ct.get("academic_year") or ""), str(ct.get("semester") or ""))
+        for ct in (covered_terms or [])
+        if ct.get("academic_year") and ct.get("semester")
+    }
+    for raw in (existing_loas or []):
+        rec = _normalize_loa_record_shape(raw)
+        if rec.get("is_revoked"):
+            continue
+        if excl_id and rec.get("loa_id") == excl_id:
+            continue
+        for ct in (rec.get("covered_terms") or []):
+            pair = (str(ct.get("academic_year") or ""), str(ct.get("semester") or ""))
+            if pair in target_pairs:
+                raise OverlappingLOAError(
+                    f"Overlapping LOA: {pair[1]}, A.Y. {pair[0]} is already covered by an active "
+                    f"{rec.get('loa_status', 'LOA')} record ({rec.get('loa_id', '')})."
+                )
+
+
+def _find_loa_grade_conflicts(
+    covered_terms: List[Dict[str, Any]],
+    active_cr_enrs: List[Dict[str, Any]],
+    existing_manual_entries: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    target_pairs: Set[Tuple[str, str]] = {
+        (
+            semestral_program_report._normalize_academic_year(str(ct.get("academic_year") or "")),
+            semestral_program_report._normalize_semester(str(ct.get("semester") or "")),
+        )
+        for ct in (covered_terms or [])
+        if ct.get("academic_year") and ct.get("semester")
+    }
+    conflicts: List[Dict[str, Any]] = []
+    for enr in (active_cr_enrs or []):
+        if enr.get("is_manual"):
+            continue
+        ay = semestral_program_report._normalize_academic_year(str(enr.get("academic_year") or ""))
+        sem = semestral_program_report._normalize_semester(str(enr.get("semester") or ""))
+        if (ay, sem) in target_pairs:
+            conflicts.append({
+                "source": "class_record",
+                "source_label": "Class Record",
+                "course_code": str(enr.get("course_code") or "").strip(),
+                "course_title": str(enr.get("course_title") or "").strip(),
+                "academic_year": ay,
+                "semester": sem,
+                "term_label": f"{sem}, A.Y. {ay}",
+                "transmuted_grade": str(enr.get("transmuted_grade") or "").strip(),
+                "remarks": str(enr.get("remarks") or "").strip(),
+            })
+    for entry in (existing_manual_entries or []):
+        ay = semestral_program_report._normalize_academic_year(str(entry.get("academic_year") or ""))
+        sem = semestral_program_report._normalize_semester(str(entry.get("semester") or ""))
+        if (ay, sem) in target_pairs:
+            conflicts.append({
+                "source": "manual_external",
+                "source_label": "Manual Entry",
+                "course_code": str(entry.get("course_code") or "").strip(),
+                "course_title": str(entry.get("course_title") or "").strip(),
+                "academic_year": ay,
+                "semester": sem,
+                "term_label": f"{sem}, A.Y. {ay}",
+                "transmuted_grade": str(entry.get("transmuted_grade") or "").strip(),
+                "remarks": str(entry.get("remarks") or "").strip(),
+            })
+    return conflicts
+
+
+def _save_loa_blob_best_effort(raw_bytes: bytes, existing_blob_id: Optional[str] = None) -> str:
+    save_blob_fn = getattr(db_persistence, "save_student_loa_blob_db", None)
+    if not callable(save_blob_fn):
+        raise RuntimeError("LOA attachment storage is not available (save_student_loa_blob_db missing).")
+    blob_id = f"loab_{uuid.uuid4().hex[:16]}"
+    save_blob_fn(blob_id, raw_bytes)
+    if existing_blob_id:
+        del_blob_fn = getattr(db_persistence, "delete_student_loa_blob_db", None)
+        if callable(del_blob_fn):
+            try:
+                del_blob_fn(existing_blob_id)
+            except Exception as exc:
+                logger.debug("Could not delete old LOA blob %s: %s", existing_blob_id, exc)
+    return blob_id
+
+
+def list_student_loa_records(
+    user: Dict[str, Any],
+    student_id: str,
+    courses_override: Optional[List[Dict[str, Any]]] = None,
+    students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Lists active and revoked LOA records and computed residency summary for `student_id`.
+    Raises PermissionError if unauthorized or cross-program.
+    """
+    scope_info, matched_sid, cr_enrs, _profiles, _profile = _assert_student_accessible_for_manual_grades(
+        user, student_id, courses_override=courses_override, students_override=students_override, require_manage=False
+    )
+    all_loas = _load_loa_records_readonly(target_student_id=matched_sid, include_revoked=True)
+    active_loas = [r for r in all_loas if not r.get("is_revoked")]
+    revoked_loas = [r for r in all_loas if r.get("is_revoked")]
+
+    # Include manual grades + filter excluded class records to match TOR residency exactly
+    graph_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+    manual_entries = _load_manual_grades_readonly(target_student_id=matched_sid)
+    overrides = _load_transcript_overrides_readonly(target_student_id=matched_sid)
+    active_cr_enrs, _ = _filter_excluded_enrollments(cr_enrs, overrides, graph_cache)
+    enrolled_tks = [
+        _term_sort_key(str(e.get("academic_year") or ""), str(e.get("semester") or ""))
+        for e in active_cr_enrs
+        if e.get("academic_year") and e.get("semester")
+    ] + [
+        _term_sort_key(
+            semestral_program_report._normalize_academic_year(str(m.get("academic_year") or "")),
+            semestral_program_report._normalize_semester(str(m.get("semester") or "")),
+        )
+        for m in manual_entries
+        if m.get("academic_year") and m.get("semester")
+    ]
+    policy = get_delinquency_policy()
+    res_summary = compute_student_residency_summary(enrolled_tks, active_loas, policy)
+
+    return {
+        "loa_records": active_loas,
+        "revoked_loa_records": revoked_loas,
+        "residency_summary": res_summary,
+        "can_manage_loa": bool(scope_info.get("can_manage_manual_grades")),
+    }
+
+
+def add_student_loa_record(
+    user: Dict[str, Any],
+    student_id: str,
+    payload: Dict[str, Any],
+    attachment: Any = None,
+    courses_override: Optional[List[Dict[str, Any]]] = None,
+    students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Records a non-destructive Leave of Absence (LOA) overlay entry for `student_id`.
+    Returns `{"record": saved_record, "tor": updated_tor}`.
+    """
+    save_fn = getattr(db_persistence, "save_student_loa_record_db", None)
+    if not callable(save_fn):
+        raise RuntimeError("LOA persistence is not available (save_student_loa_record_db missing).")
+
+    _scope_info, matched_sid, cr_enrs, _profiles, _profile = _assert_student_accessible_for_manual_grades(
+        user, student_id, courses_override=courses_override, students_override=students_override, require_manage=True
+    )
+    validated = _validate_loa_payload(payload)
+
+    existing_loas = _load_loa_records_readonly(target_student_id=matched_sid, include_revoked=True)
+    _check_loa_overlap(validated["covered_terms"], existing_loas)
+
+    graph_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+    manual_entries = _load_manual_grades_readonly(target_student_id=matched_sid)
+    overrides = _load_transcript_overrides_readonly(target_student_id=matched_sid)
+    active_cr_enrs, _ = _filter_excluded_enrollments(cr_enrs, overrides, graph_cache)
+
+    conflicts = _find_loa_grade_conflicts(validated["covered_terms"], active_cr_enrs, manual_entries)
+    if conflicts and not _is_truthy(payload.get("confirm_conflict")):
+        raise LOAGradeConflictError(
+            f"Found {len(conflicts)} existing grade record(s) in the selected LOA term(s). "
+            "Review conflicts and confirm to record the LOA anyway.",
+            conflicts=conflicts,
+        )
+
+    att_blob_id: Optional[str] = None
+    att_filename: Optional[str] = None
+    att_mime: Optional[str] = None
+    att_size: Optional[int] = None
+    parsed_att = _normalize_attachment_arg(attachment)
+    if parsed_att is not None:
+        att_filename, att_mime, att_bytes = _validate_loa_attachment(*parsed_att)
+        att_size = len(att_bytes)
+        att_blob_id = _save_loa_blob_best_effort(att_bytes)
+
+    actor_user, actor_name, actor_role = _actor_audit_fields(user)
+    now_pst = _pst_now_with_seconds()
+    loa_id = f"loa_{uuid.uuid4().hex[:16]}"
+    program_code = _infer_student_program(_profile, active_cr_enrs)
+    record: Dict[str, Any] = {
+        "loa_id": loa_id,
+        "student_id": matched_sid,
+        "program_code": program_code,
+        **validated,
+        "attachment_blob_id": att_blob_id,
+        "attachment_filename": att_filename,
+        "attachment_mimetype": att_mime,
+        "attachment_size_bytes": att_size,
+        "conflict_confirmed": bool(conflicts and _is_truthy(payload.get("confirm_conflict"))),
+        "is_revoked": False,
+        "revoke_reason": "",
+        "recorded_by_username": actor_user,
+        "recorded_by_name": actor_name,
+        "recorded_by_role": actor_role,
+        "recorded_at_pst": now_pst,
+        "updated_by_username": None,
+        "updated_by_name": None,
+        "updated_by_role": None,
+        "updated_at_pst": None,
+        "revoked_by_username": None,
+        "revoked_by_name": None,
+        "revoked_by_role": None,
+        "revoked_at_pst": None,
+    }
+    saved = _normalize_loa_record_shape(save_fn(record) or record)
+    updated_tor = get_student_tor_record(
+        user,
+        matched_sid,
+        courses_override=courses_override,
+        students_override=students_override,
+    )
+    return {"record": saved, "tor": updated_tor}
+
+
+def update_student_loa_record(
+    user: Dict[str, Any],
+    student_id: str,
+    loa_id: str,
+    payload: Dict[str, Any],
+    attachment: Any = None,
+    courses_override: Optional[List[Dict[str, Any]]] = None,
+    students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Updates an existing LOA record while preserving original recorder audit fields.
+    Returns `{"record": saved_record, "tor": updated_tor}`.
+    """
+    get_fn = getattr(db_persistence, "get_student_loa_record_db", None)
+    save_fn = getattr(db_persistence, "save_student_loa_record_db", None)
+    if not callable(get_fn) or not callable(save_fn):
+        raise RuntimeError("LOA persistence is not available.")
+
+    _scope_info, matched_sid, cr_enrs, _profiles, _profile = _assert_student_accessible_for_manual_grades(
+        user, student_id, courses_override=courses_override, students_override=students_override, require_manage=True
+    )
+    clean_lid = str(loa_id or "").strip()
+    if not clean_lid:
+        raise KeyError("LOA ID is required.")
+
+    raw_existing = get_fn(clean_lid)
+    if not isinstance(raw_existing, dict):
+        raise KeyError(f"LOA record '{clean_lid}' was not found.")
+    existing = _normalize_loa_record_shape(raw_existing)
+    if str(existing.get("student_id") or "").lower() != matched_sid.lower():
+        raise KeyError(f"LOA record '{clean_lid}' does not belong to student '{matched_sid}'.")
+
+    validated = _validate_loa_payload(payload, existing_record=existing)
+    existing_loas = _load_loa_records_readonly(target_student_id=matched_sid, include_revoked=True)
+    if not existing.get("is_revoked"):
+        _check_loa_overlap(validated["covered_terms"], existing_loas, exclude_loa_id=clean_lid)
+
+    graph_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+    manual_entries = _load_manual_grades_readonly(target_student_id=matched_sid)
+    overrides = _load_transcript_overrides_readonly(target_student_id=matched_sid)
+    active_cr_enrs, _ = _filter_excluded_enrollments(cr_enrs, overrides, graph_cache)
+
+    conflicts = _find_loa_grade_conflicts(validated["covered_terms"], active_cr_enrs, manual_entries)
+    if conflicts and not _is_truthy(payload.get("confirm_conflict")):
+        raise LOAGradeConflictError(
+            f"Found {len(conflicts)} existing grade record(s) in the selected LOA term(s). "
+            "Review conflicts and confirm to update the LOA anyway.",
+            conflicts=conflicts,
+        )
+
+    att_blob_id = existing.get("attachment_blob_id")
+    att_filename = existing.get("attachment_filename")
+    att_mime = existing.get("attachment_mimetype")
+    att_size = existing.get("attachment_size_bytes")
+    parsed_att = _normalize_attachment_arg(attachment)
+    if parsed_att is not None:
+        att_filename, att_mime, att_bytes = _validate_loa_attachment(*parsed_att)
+        att_size = len(att_bytes)
+        att_blob_id = _save_loa_blob_best_effort(att_bytes, existing_blob_id=att_blob_id)
+
+    actor_user, actor_name, actor_role = _actor_audit_fields(user)
+    now_pst = _pst_now_with_seconds()
+    orig_user = existing.get("recorded_by_username") or actor_user
+    orig_name = existing.get("recorded_by_name") or orig_user
+    orig_role = existing.get("recorded_by_role") or ""
+    orig_at = existing.get("recorded_at_pst") or now_pst
+    program_code = str(existing.get("program_code") or _infer_student_program(_profile, active_cr_enrs))
+
+    updated_record: Dict[str, Any] = {
+        "loa_id": clean_lid,
+        "student_id": matched_sid,
+        "program_code": program_code,
+        **validated,
+        "attachment_blob_id": att_blob_id,
+        "attachment_filename": att_filename,
+        "attachment_mimetype": att_mime,
+        "attachment_size_bytes": att_size,
+        "conflict_confirmed": bool(existing.get("conflict_confirmed") or (conflicts and _is_truthy(payload.get("confirm_conflict")))),
+        "is_revoked": bool(existing.get("is_revoked")),
+        "revoke_reason": existing.get("revoke_reason") or "",
+        "recorded_by_username": orig_user,
+        "recorded_by_name": orig_name,
+        "recorded_by_role": orig_role,
+        "recorded_at_pst": orig_at,
+        "updated_by_username": actor_user,
+        "updated_by_name": actor_name,
+        "updated_by_role": actor_role,
+        "updated_at_pst": now_pst,
+        "revoked_by_username": existing.get("revoked_by_username"),
+        "revoked_by_name": existing.get("revoked_by_name"),
+        "revoked_by_role": existing.get("revoked_by_role"),
+        "revoked_at_pst": existing.get("revoked_at_pst"),
+    }
+    saved = _normalize_loa_record_shape(save_fn(updated_record) or updated_record)
+    updated_tor = get_student_tor_record(
+        user,
+        matched_sid,
+        courses_override=courses_override,
+        students_override=students_override,
+    )
+    return {"record": saved, "tor": updated_tor}
+
+
+def revoke_student_loa_record(
+    user: Dict[str, Any],
+    student_id: str,
+    loa_id: str,
+    revoke_reason: str = "",
+    courses_override: Optional[List[Dict[str, Any]]] = None,
+    students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Soft-revokes an LOA record so audit history is preserved and residency is recomputed.
+    Returns `{"record": saved_record, "tor": updated_tor}`.
+    """
+    get_fn = getattr(db_persistence, "get_student_loa_record_db", None)
+    save_fn = getattr(db_persistence, "save_student_loa_record_db", None)
+    if not callable(get_fn) or not callable(save_fn):
+        raise RuntimeError("LOA persistence is not available.")
+
+    _scope_info, matched_sid, _cr_enrs, _profiles, _profile = _assert_student_accessible_for_manual_grades(
+        user, student_id, courses_override=courses_override, students_override=students_override, require_manage=True
+    )
+    clean_lid = str(loa_id or "").strip()
+    if not clean_lid:
+        raise KeyError("LOA ID is required.")
+
+    raw_existing = get_fn(clean_lid)
+    if not isinstance(raw_existing, dict):
+        raise KeyError(f"LOA record '{clean_lid}' was not found.")
+    existing = _normalize_loa_record_shape(raw_existing)
+    if str(existing.get("student_id") or "").lower() != matched_sid.lower():
+        raise KeyError(f"LOA record '{clean_lid}' does not belong to student '{matched_sid}'.")
+
+    actor_user, actor_name, actor_role = _actor_audit_fields(user)
+    now_pst = _pst_now_with_seconds()
+    revoked_record = dict(existing)
+    revoked_record.update({
+        "is_revoked": True,
+        "excluded_regular_semesters": 0,
+        "excluded_residency_years": 0.0,
+        "covered_terms_json": json.dumps(existing.get("covered_terms") or []),
+        "revoke_reason": str(revoke_reason or "").strip(),
+        "revoked_by_username": actor_user,
+        "revoked_by_name": actor_name,
+        "revoked_by_role": actor_role,
+        "revoked_at_pst": now_pst,
+        "updated_by_username": actor_user,
+        "updated_by_name": actor_name,
+        "updated_by_role": actor_role,
+        "updated_at_pst": now_pst,
+    })
+    saved = _normalize_loa_record_shape(save_fn(revoked_record) or revoked_record)
+    updated_tor = get_student_tor_record(
+        user,
+        matched_sid,
+        courses_override=courses_override,
+        students_override=students_override,
+    )
+    return {"record": saved, "tor": updated_tor}
+
+
+def upload_student_loa_attachment(
+    user: Dict[str, Any],
+    student_id: str,
+    loa_id: str,
+    filename: str,
+    mimetype: str,
+    raw_bytes: bytes,
+    courses_override: Optional[List[Dict[str, Any]]] = None,
+    students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Validates and uploads/replaces the supporting attachment for an existing LOA record.
+    Returns `{"record": saved_record, "tor": updated_tor}`.
+    """
+    get_fn = getattr(db_persistence, "get_student_loa_record_db", None)
+    save_fn = getattr(db_persistence, "save_student_loa_record_db", None)
+    if not callable(get_fn) or not callable(save_fn):
+        raise RuntimeError("LOA persistence is not available.")
+
+    _scope_info, matched_sid, _cr_enrs, _profiles, _profile = _assert_student_accessible_for_manual_grades(
+        user, student_id, courses_override=courses_override, students_override=students_override, require_manage=True
+    )
+    clean_lid = str(loa_id or "").strip()
+    if not clean_lid:
+        raise KeyError("LOA ID is required.")
+
+    raw_existing = get_fn(clean_lid)
+    if not isinstance(raw_existing, dict):
+        raise KeyError(f"LOA record '{clean_lid}' was not found.")
+    existing = _normalize_loa_record_shape(raw_existing)
+    if str(existing.get("student_id") or "").lower() != matched_sid.lower():
+        raise KeyError(f"LOA record '{clean_lid}' does not belong to student '{matched_sid}'.")
+
+    clean_name, clean_mime, data = _validate_loa_attachment(filename, mimetype, raw_bytes)
+    new_blob_id = _save_loa_blob_best_effort(data, existing_blob_id=existing.get("attachment_blob_id"))
+
+    actor_user, actor_name, actor_role = _actor_audit_fields(user)
+    now_pst = _pst_now_with_seconds()
+    updated_record = dict(existing)
+    updated_record.update({
+        "covered_terms_json": json.dumps(existing.get("covered_terms") or []),
+        "attachment_blob_id": new_blob_id,
+        "attachment_filename": clean_name,
+        "attachment_mimetype": clean_mime,
+        "attachment_size_bytes": len(data),
+        "updated_by_username": actor_user,
+        "updated_by_name": actor_name,
+        "updated_by_role": actor_role,
+        "updated_at_pst": now_pst,
+    })
+    saved = _normalize_loa_record_shape(save_fn(updated_record) or updated_record)
+    updated_tor = get_student_tor_record(
+        user,
+        matched_sid,
+        courses_override=courses_override,
+        students_override=students_override,
+    )
+    return {"record": saved, "tor": updated_tor}
+
+
+def get_student_loa_attachment(
+    user: Dict[str, Any],
+    student_id: str,
+    loa_id: str,
+    courses_override: Optional[List[Dict[str, Any]]] = None,
+    students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Returns `{"bytes": raw_bytes, "filename": str, "mimetype": str}` for an LOA attachment.
+    Enforces RBAC scope on `student_id`.
+    """
+    get_fn = getattr(db_persistence, "get_student_loa_record_db", None)
+    load_blob_fn = getattr(db_persistence, "load_student_loa_blob_db", None)
+    if not callable(get_fn) or not callable(load_blob_fn):
+        raise KeyError("LOA attachment storage is not available.")
+
+    _scope_info, matched_sid, _cr_enrs, _profiles, _profile = _assert_student_accessible_for_manual_grades(
+        user, student_id, courses_override=courses_override, students_override=students_override, require_manage=False
+    )
+    clean_lid = str(loa_id or "").strip()
+    if not clean_lid:
+        raise KeyError("LOA ID is required.")
+
+    raw_existing = get_fn(clean_lid)
+    if not isinstance(raw_existing, dict):
+        raise KeyError(f"LOA record '{clean_lid}' was not found.")
+    existing = _normalize_loa_record_shape(raw_existing)
+    if str(existing.get("student_id") or "").lower() != matched_sid.lower():
+        raise KeyError(f"LOA record '{clean_lid}' does not belong to student '{matched_sid}'.")
+
+    blob_id = existing.get("attachment_blob_id")
+    if not blob_id:
+        raise KeyError(f"LOA record '{clean_lid}' has no supporting attachment.")
+
+    raw_bytes = load_blob_fn(blob_id)
+    if raw_bytes is None:
+        raise KeyError(f"Supporting attachment blob for LOA '{clean_lid}' was not found.")
+
+    return {
+        "bytes": bytes(raw_bytes),
+        "filename": existing.get("attachment_filename") or f"{clean_lid}.pdf",
+        "mimetype": existing.get("attachment_mimetype") or "application/octet-stream",
+    }
+
+
+# ---------------------------------------------------------------------------
 # Notice of Scholastic Delinquency Service Helpers
 # ---------------------------------------------------------------------------
 
@@ -3040,6 +4287,7 @@ def get_student_monitoring_directory(
     manual_grades_override: Optional[List[Dict[str, Any]]] = None,
     overrides_override: Optional[List[Dict[str, Any]]] = None,
     notices_override: Optional[List[Dict[str, Any]]] = None,
+    loa_records_override: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Returns RBAC-scoped student academic monitoring directory with KPIs, filter options,
@@ -3096,6 +4344,8 @@ def get_student_monitoring_directory(
     overrides_by_sid = _group_by_student_id(all_overrides)
     all_notices = _load_delinquency_notices_readonly(notices_override=notices_override)
     notices_by_sid = _group_by_student_id(all_notices)
+    all_loas = _load_loa_records_readonly(loa_records_override=loa_records_override, include_revoked=True)
+    loas_by_sid = _group_by_student_id(all_loas)
 
     all_records: List[Dict[str, Any]] = []
     prog_opts: Set[str] = set()
@@ -3110,6 +4360,7 @@ def get_student_monitoring_directory(
             enrs, overrides_by_sid.get(sid.lower(), []), graph_cache
         )
         sid_notices = notices_by_sid.get(sid.lower(), [])
+        sid_loas = loas_by_sid.get(sid.lower(), [])
         tor = _evaluate_student_tor(
             student_id=sid,
             profile=prof,
@@ -3119,6 +4370,7 @@ def get_student_monitoring_directory(
             graph_cache=graph_cache,
             apply_survey_gate=False,
             offered_canon_codes=offered_canon_codes,
+            loa_records=sid_loas,
         )
         prog_opts.add(tor["program_code"])
         yr_opts.add(tor["year_level"])
@@ -3144,6 +4396,9 @@ def get_student_monitoring_directory(
             delinquency_basis=tor["delinquency_basis"],
             residency_alert=bool(tor["residency_alert"]),
             residency_label=str(tor.get("residency_label") or ""),
+            is_on_approved_loa=bool(tor.get("is_on_approved_loa")),
+            loa_excluded_years=float(tor.get("loa_excluded_years") or 0.0),
+            exceeds_loa_allowance=bool(tor.get("exceeds_loa_allowance")),
         )
 
         all_records.append({
@@ -3181,8 +4436,19 @@ def get_student_monitoring_directory(
             "curriculum_required_units": tor["curriculum_required_units"],
             "completion_pct": tor["completion_pct"],
             "residency_years": tor["residency_years"],
+            "counted_residency_years": tor["counted_residency_years"],
+            "calendar_span_years": tor["calendar_span_years"],
+            "loa_excluded_semesters": tor["loa_excluded_semesters"],
+            "loa_excluded_years": tor["loa_excluded_years"],
+            "pending_loa_semesters": tor["pending_loa_semesters"],
+            "exceeds_loa_allowance": tor["exceeds_loa_allowance"],
+            "loa_allowance_warning": tor["loa_allowance_warning"],
             "residency_label": tor["residency_label"],
+            "residency_breakdown_label": tor["residency_breakdown_label"],
             "residency_alert": tor["residency_alert"],
+            "is_on_approved_loa": bool(tor.get("is_on_approved_loa")),
+            "has_loa_history": bool(tor.get("has_loa_history")),
+            "loa_records_count": int(tor.get("loa_records_count") or 0),
             "terms_count": len(tor["terms"]),
             "manual_grades_count": tor["manual_grades_count"],
             "removed_courses_count": len(removed_courses),
@@ -3219,6 +4485,7 @@ def get_student_monitoring_directory(
     q_sem = str(flt.get("semester") or "").strip()
     q_standing = str(flt.get("standing") or "").strip()
     q_del = str(flt.get("delinquency") or "").strip()
+    q_loa_status = str(flt.get("loa_status") or "").strip().lower()
 
     q_batch_raw = flt.get("batch")
     if q_batch_raw is None or str(q_batch_raw).strip() == "":
@@ -3266,6 +4533,12 @@ def get_student_monitoring_directory(
                 rec_del_low = "dismissed from the academic unit"
             if rec_del_low != q_del_low:
                 continue
+        if q_loa_status == "on_loa" and not rec.get("is_on_approved_loa"):
+            continue
+        if q_loa_status == "has_loa" and not rec.get("has_loa_history"):
+            continue
+        if q_loa_status == "no_loa" and rec.get("has_loa_history"):
+            continue
         filtered.append(rec)
 
     # Group filtered students by admission cohort, omitting empty groups
@@ -3309,6 +4582,7 @@ def get_student_monitoring_directory(
                 if r["delinquency_tier"] in ("Dismissed from the Academic Unit", "Dismissal / Under Advisement")
             ),
             "residency_alert_count": sum(1 for r in grp_students if r["residency_alert"]),
+            "on_loa_count": sum(1 for r in grp_students if r.get("is_on_approved_loa")),
             "summary_text": f"{total} student{'s' if total != 1 else ''} \u2022 {reg} Regular \u2022 {irreg} Irregular",
             "students": grp_students,
         })
@@ -3326,6 +4600,7 @@ def get_student_monitoring_directory(
             if r["delinquency_tier"] in ("Dismissed from the Academic Unit", "Dismissal / Under Advisement")
         ),
         "residency_alert": sum(1 for r in flattened_students if r["residency_alert"]),
+        "on_loa": sum(1 for r in flattened_students if r.get("is_on_approved_loa")),
     }
 
     return {
@@ -3334,6 +4609,7 @@ def get_student_monitoring_directory(
         "can_export_summary": scope_info["can_export_summary"],
         "can_edit_policy": scope_info["can_edit_policy"],
         "can_manage_manual_grades": bool(scope_info.get("can_manage_manual_grades")),
+        "can_manage_loa": bool(scope_info.get("can_manage_manual_grades")),
         "can_issue_delinquency_notice": bool(scope_info.get("can_issue_delinquency_notice")),
         "policy": policy,
         "filters_options": {
@@ -3360,6 +4636,7 @@ def get_student_tor_record(
     manual_grades_override: Optional[List[Dict[str, Any]]] = None,
     overrides_override: Optional[List[Dict[str, Any]]] = None,
     notices_override: Optional[List[Dict[str, Any]]] = None,
+    loa_records_override: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Returns full chronological unofficial Transcript of Records (TOR) for `student_id`.
@@ -3461,6 +4738,11 @@ def get_student_tor_record(
         target_student_id=matched_sid,
         notices_override=notices_override,
     )
+    loa_records = _load_loa_records_readonly(
+        target_student_id=matched_sid,
+        loa_records_override=loa_records_override,
+        include_revoked=True,
+    )
 
     tor = _evaluate_student_tor(
         student_id=matched_sid,
@@ -3471,6 +4753,7 @@ def get_student_tor_record(
         graph_cache=graph_cache,
         apply_survey_gate=False,
         offered_canon_codes=offered_canon_codes,
+        loa_records=loa_records,
     )
     tor["removed_courses"] = removed_courses
     tor["removed_courses_count"] = len(removed_courses)
@@ -3479,6 +4762,7 @@ def get_student_tor_record(
     tor["scope"] = scope_info["scope"]
     tor["scope_label"] = scope_info["scope_label"]
     tor["can_manage_manual_grades"] = can_manage
+    tor["can_manage_loa"] = can_manage
     tor["can_issue_delinquency_notice"] = bool(scope_info.get("can_issue_delinquency_notice"))
     return tor
 
@@ -3490,6 +4774,7 @@ def get_student_self_tor_record(
     manual_grades_override: Optional[List[Dict[str, Any]]] = None,
     overrides_override: Optional[List[Dict[str, Any]]] = None,
     notices_override: Optional[List[Dict[str, Any]]] = None,
+    loa_records_override: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Strictly self-scoped unofficial TOR for the authenticated student.
@@ -3576,6 +4861,11 @@ def get_student_self_tor_record(
         target_student_id=matched_sid,
         notices_override=notices_override,
     )
+    loa_records = _load_loa_records_readonly(
+        target_student_id=matched_sid,
+        loa_records_override=loa_records_override,
+        include_revoked=True,
+    )
 
     tor = _evaluate_student_tor(
         student_id=matched_sid,
@@ -3586,6 +4876,7 @@ def get_student_self_tor_record(
         graph_cache=graph_cache,
         apply_survey_gate=True,
         offered_canon_codes=offered_canon_codes,
+        loa_records=loa_records,
     )
     tor["removed_courses"] = removed_courses
     tor["removed_courses_count"] = len(removed_courses)
@@ -3594,5 +4885,6 @@ def get_student_self_tor_record(
     tor["scope"] = "student_self"
     tor["scope_label"] = f"Student Self-View ({matched_sid})"
     tor["can_manage_manual_grades"] = False
+    tor["can_manage_loa"] = False
     tor["can_issue_delinquency_notice"] = False
     return tor
