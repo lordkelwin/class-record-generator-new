@@ -116,6 +116,7 @@
     torExpandedClos: {}, // { [rowKey]: boolean }
     torRemovedCoursesExpanded: false,
     torRevokedLoaExpanded: false,
+    selectedTorTermKey: "",
 
     // Leave of Absence (LOA) modal state (portal-mounted on document.body)
     loaModalEl: null,
@@ -2499,7 +2500,24 @@
         return;
       }
       const btn = e.target && e.target.closest ? e.target.closest("[data-sm-tor-action]") : null;
-      if (!btn) return;
+      if (!btn) {
+        const interactive = e.target && e.target.closest
+          ? e.target.closest("button, a, input, select, textarea, label")
+          : null;
+        if (!interactive) {
+          const termCard = e.target && e.target.closest
+            ? e.target.closest("[data-sm-term-select]")
+            : null;
+          if (termCard) {
+            const tk = termCard.getAttribute("data-sm-term-key") || "";
+            if (tk && tk !== state.selectedTorTermKey) {
+              state.selectedTorTermKey = tk;
+              updateSelectedTorTermDom();
+            }
+          }
+        }
+        return;
+      }
       const action = btn.getAttribute("data-sm-tor-action");
       if (action === "close") {
         closeTorModal();
@@ -2540,6 +2558,18 @@
       } else if (action === "open-delinq-notice") {
         const sid = (state.torData && state.torData.student_id) || btn.getAttribute("data-sm-student-id") || "";
         if (sid) openNoticeModal(sid);
+      } else if (action === "open-semester-report") {
+        const sid = (state.torData && state.torData.student_id) || btn.getAttribute("data-sm-student-id") || "";
+        const tk = resolveSelectedOrLatestTorTermKey(state.torData);
+        if (sid) openSemesterStoryReport(sid, tk);
+      } else if (action === "open-term-report") {
+        const sid = (state.torData && state.torData.student_id) || btn.getAttribute("data-sm-student-id") || "";
+        const tk = btn.getAttribute("data-sm-term-key") || "";
+        if (tk) {
+          state.selectedTorTermKey = tk;
+          updateSelectedTorTermDom();
+        }
+        if (sid) openSemesterStoryReport(sid, tk || resolveSelectedOrLatestTorTermKey(state.torData));
       } else if (action === "exclude-class-course") {
         excludeClassRecordCourse(btn);
       } else if (action === "restore-class-course") {
@@ -2794,13 +2824,71 @@
     return null;
   }
 
+  function buildTorTermKey(term) {
+    if (!term || typeof term !== "object") return "";
+    if (term.term_key) return String(term.term_key).trim();
+    const ay = String(term.academic_year || "").trim();
+    const sem = String(term.semester || "").trim();
+    if (ay || sem) return `${ay}|${sem}`;
+    return String(term.term_label || "").trim();
+  }
+
+  function resolveSelectedOrLatestTorTermKey(tor) {
+    const terms = tor && Array.isArray(tor.terms) ? tor.terms : [];
+    if (!terms.length) return "";
+    const cur = String(state.selectedTorTermKey || "").trim();
+    if (cur && terms.some((t) => buildTorTermKey(t) === cur)) {
+      return cur;
+    }
+    for (let i = terms.length - 1; i >= 0; i -= 1) {
+      if (terms[i] && !terms[i].is_loa_term) {
+        return buildTorTermKey(terms[i]);
+      }
+    }
+    return buildTorTermKey(terms[terms.length - 1]);
+  }
+
+  function updateSelectedTorTermDom() {
+    const backdrop = state.torModalEl;
+    if (!backdrop || typeof backdrop.querySelectorAll !== "function") return;
+    const cur = String(state.selectedTorTermKey || "").trim();
+    const cards = backdrop.querySelectorAll("[data-sm-term-select]");
+    cards.forEach((card) => {
+      const tk = card.getAttribute("data-sm-term-key") || "";
+      if (card.classList && typeof card.classList.toggle === "function") {
+        card.classList.toggle("sm-term-card--selected", Boolean(cur && tk === cur));
+      }
+      if (typeof card.setAttribute === "function") {
+        card.setAttribute("aria-selected", cur && tk === cur ? "true" : "false");
+      }
+    });
+  }
+
+  function openSemesterStoryReport(studentId, termKey) {
+    const sid = String(studentId || "").trim();
+    if (!sid) {
+      toast("No student selected for Semester Report.", "warning");
+      return;
+    }
+    if (
+      globalScope.SemesterStoryReport &&
+      typeof globalScope.SemesterStoryReport.open === "function"
+    ) {
+      globalScope.SemesterStoryReport.open(sid, termKey || "", state.torData || null);
+    } else {
+      toast("Semester Storytelling Report module is not loaded yet.", "warning");
+    }
+  }
+
   function renderTorLoaCard(term, canManageLoa, studentId) {
     const rec = term && term.loa_record && typeof term.loa_record === "object" ? term.loa_record : {};
     const status = String((term && term.loa_status) || rec.loa_status || "Approved LOA");
     const isApproved = status === "Approved LOA";
-    const cardCls = isApproved
+    const termKey = buildTorTermKey(term);
+    const isSelectedTerm = Boolean(termKey && state.selectedTorTermKey === termKey);
+    const cardCls = (isApproved
       ? "sm-tor-loa-card sm-tor-loa-card--approved"
-      : "sm-tor-loa-card sm-tor-loa-card--pending";
+      : "sm-tor-loa-card sm-tor-loa-card--pending") + (isSelectedTerm ? " sm-term-card--selected" : "");
     const bannerHeading = isApproved
       ? "APPROVED LEAVE OF ABSENCE (NOT COUNTED IN RESIDENCY)"
       : "PENDING LEAVE OF ABSENCE (RESIDENCY NOT DEDUCTED)";
@@ -2858,7 +2946,7 @@
       ? String(term.delinquency_tier || term.delinquency_status)
       : "";
 
-    return `<section class="${cardCls}" data-sm-loa-id="${esc(loaId)}">
+    return `<section class="${cardCls}" data-sm-loa-id="${esc(loaId)}" data-sm-term-select="1" data-sm-term-key="${esc(termKey)}" aria-selected="${isSelectedTerm ? "true" : "false"}">
       <div class="sm-term-head">
         <div>
           <div class="sm-tor-loa-badge">${esc(bannerHeading)}</div>
@@ -2868,6 +2956,7 @@
           <span class="sm-tor-loa-badge">${esc(durBadge)}</span>
           ${carriedStanding ? `<span class="${standingPillClass(carriedStanding)}">${esc(carriedStanding)}</span>` : ""}
           ${carriedDelinq ? `<span class="${delinquencyPillClass(carriedDelinq)}">${esc(carriedDelinq)}</span>` : ""}
+          ${termKey ? `<button type="button" class="sm-btn sm-btn-secondary sm-btn-xs" data-sm-tor-action="open-term-report" data-sm-term-key="${esc(termKey)}" data-sm-student-id="${esc(sid)}" title="Open Semester Report for ${esc(termLabel)}">&#128202; Report</button>` : ""}
           ${actionsHtml}
         </div>
       </div>
@@ -3031,8 +3120,14 @@
     const addCourseTermBtn = canManageManual
       ? `<button type="button" class="sm-btn sm-btn-add-course sm-btn-xs" data-sm-tor-action="open-add-grade-term" data-sm-ay="${esc(term.academic_year || "")}" data-sm-sem="${esc(term.semester || "")}">+ Add Course</button>`
       : "";
+    const termKey = buildTorTermKey(term);
+    const isSelectedTerm = Boolean(termKey && state.selectedTorTermKey === termKey);
+    const termSid = (state.torData && state.torData.student_id) || "";
+    const termReportBtn = termKey
+      ? `<button type="button" class="sm-btn sm-btn-secondary sm-btn-xs" data-sm-tor-action="open-term-report" data-sm-term-key="${esc(termKey)}" data-sm-student-id="${esc(termSid)}" title="Open Semester Report for ${esc(label)}">&#128202; Report</button>`
+      : "";
 
-    return `<section class="sm-term-card">
+    return `<section class="sm-term-card${isSelectedTerm ? " sm-term-card--selected" : ""}" data-sm-term-select="1" data-sm-term-key="${esc(termKey)}" aria-selected="${isSelectedTerm ? "true" : "false"}">
       <div class="sm-term-head">
         <div>
           <h4 class="sm-term-title">${esc(label)}</h4>
@@ -3042,6 +3137,7 @@
             ${standingBadge}
             ${delinqBadge}
           </div>
+          ${termReportBtn}
           ${addCourseTermBtn}
         </div>
       </div>
@@ -3313,6 +3409,7 @@
           ${torNoticeCount > 0 ? `<span class="sm-notice-count-pill">Issued (${esc(torNoticeCount)})</span>` : ""}
         </div>
         <div class="sm-modal-actions">
+          ${sid ? `<button type="button" class="sm-btn sm-btn-primary sm-btn-sm" data-sm-tor-action="open-semester-report" data-sm-student-id="${esc(sid)}">&#128202; Generate Semester Report</button>` : ""}
           ${canManageLoa ? `<button type="button" class="sm-btn sm-btn-loa sm-btn-sm" data-sm-tor-action="open-record-loa">+ Record Leave of Absence</button>` : ""}
           ${canManageManual ? `<button type="button" class="sm-btn sm-btn-primary sm-btn-sm" data-sm-tor-action="open-add-grade">+ Add Semester / Term</button>` : ""}
           ${canIssueNotice ? `<button type="button" class="sm-btn sm-btn-notice sm-btn-sm" data-sm-tor-action="open-delinq-notice" data-sm-student-id="${esc(sid)}">Issue Notice of Scholastic Delinquency</button>` : ""}
@@ -3351,6 +3448,7 @@
     state.torExpandedClos = {};
     state.torRemovedCoursesExpanded = false;
     state.torRevokedLoaExpanded = false;
+    state.selectedTorTermKey = "";
     resetManualFormState();
     ensureTorBackdrop();
     renderTorModal();
@@ -3368,6 +3466,7 @@
         throw new Error(msg);
       }
       state.torData = data;
+      state.selectedTorTermKey = resolveSelectedOrLatestTorTermKey(data);
     } catch (err) {
       state.torError = err && err.message ? err.message : "Unable to load student TOR record.";
     } finally {
@@ -3388,6 +3487,7 @@
     state.torExpandedClos = {};
     state.torRemovedCoursesExpanded = false;
     state.torRevokedLoaExpanded = false;
+    state.selectedTorTermKey = "";
     resetManualFormState();
     unlockBodyScrollIfNoneOpen();
     unbindGlobalListenersIfNoneOpen();

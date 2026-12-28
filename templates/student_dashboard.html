@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" sizes="192x192" href="{{ url_for('static', filename='icons/icon-192.png') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='usep-design-tokens.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css', v='20261229a') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css', v='20261229b') }}" />
   <style>
     body {
       background:
@@ -574,6 +574,98 @@
   </header>
 
   <main class="sp-container">
+    {% macro render_unlock_checklist(c, view_prefix) -%}
+      {%- set _approved_bypass = (c.approved_under_ack_bypass is sameas true) or (c.approved_under_ack_bypass == true) -%}
+      {%- set _reqs = c.missing_requirements if c.missing_requirements else [] -%}
+      {%- set _ns = namespace(has_incomplete=false, ack_done=(c.status_category == 'acknowledged'), survey_done=(c.survey_completed == true), has_ack_item=false, has_survey_item=false, done_count=0, total_count=0) -%}
+      {%- for _r in _reqs -%}
+        {%- set _ns.total_count = _ns.total_count + 1 -%}
+        {%- if _r.completed -%}
+          {%- set _ns.done_count = _ns.done_count + 1 -%}
+        {%- else -%}
+          {%- set _ns.has_incomplete = true -%}
+        {%- endif -%}
+        {%- if _r.id == 'fm_usep_mid07_ack' or _r.action_type == 'sign_ack' -%}
+          {%- set _ns.has_ack_item = true -%}
+          {%- set _ns.ack_done = (_r.completed == true) -%}
+        {%- endif -%}
+        {%- if _r.id == 'course_exit_survey' or _r.action_type == 'exit_survey' -%}
+          {%- set _ns.has_survey_item = true -%}
+          {%- set _ns.survey_done = (_r.completed == true) -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {%- if not _ns.has_survey_item -%}
+        {%- set _ns.total_count = _ns.total_count + 1 -%}
+        {%- if _ns.survey_done -%}{%- set _ns.done_count = _ns.done_count + 1 -%}{%- else -%}{%- set _ns.has_incomplete = true -%}{%- endif -%}
+      {%- endif -%}
+      {%- if _approved_bypass and not _ns.has_ack_item -%}
+        {%- set _ns.total_count = _ns.total_count + 1 -%}
+        {%- if _ns.ack_done -%}{%- set _ns.done_count = _ns.done_count + 1 -%}{%- else -%}{%- set _ns.has_incomplete = true -%}{%- endif -%}
+      {%- endif -%}
+      {%- set _is_locked = (c.final_grade_locked == true) or (_approved_bypass and not _ns.ack_done) or _ns.has_incomplete -%}
+      {%- if _is_locked -%}
+        <div class="sp-unlock-checklist sp-unlock-checklist--card"
+             data-unlock-checklist="1"
+             data-course-id="{{ c.course_id }}"
+             data-bypass-approved="{{ '1' if _approved_bypass else '0' }}"
+             data-survey-done="{{ '1' if _ns.survey_done else '0' }}"
+             data-ack-done="{{ '1' if _ns.ack_done else '0' }}"
+             data-course-code="{{ c.course_code }}"
+             data-course-title="{{ c.course_title }}"
+             data-faculty-name="{{ c.faculty_name }}"
+             data-schedule="{{ c.schedule or '' }}"
+             id="unlockChecklist_{{ view_prefix }}_{{ c.course_id }}">
+          <div class="sp-unlock-checklist-head">
+            <span class="sp-unlock-checklist-title">🔒 Final Grade Unlock Checklist</span>
+            <span class="sp-unlock-checklist-count">{{ _ns.done_count }}/{{ _ns.total_count }} Completed</span>
+          </div>
+          <div class="sp-unlock-items">
+            <div class="sp-unlock-item {{ 'sp-unlock-item--done' if _ns.survey_done else 'sp-unlock-item--pending' }}" data-req-id="course_exit_survey">
+              <div class="sp-unlock-item-main">
+                <span class="sp-unlock-check-icon" aria-hidden="true">{{ '☑' if _ns.survey_done else '☐' }}</span>
+                <div class="sp-unlock-item-copy">
+                  <div class="sp-unlock-item-text">Complete Course Exit Survey</div>
+                </div>
+              </div>
+              <div class="sp-unlock-item-actions">
+                {%- if _ns.survey_done -%}
+                  <span class="sp-unlock-state-tag is-done">Completed</span>
+                {%- else -%}
+                  <button type="button" class="sp-unlock-survey-btn" data-course-id="{{ c.course_id }}" onclick="openExitSurveyFromEl(this)">Take Course Exit Survey</button>
+                {%- endif -%}
+              </div>
+            </div>
+            {%- if _approved_bypass -%}
+              <div class="sp-unlock-item {{ 'sp-unlock-item--done' if _ns.ack_done else 'sp-unlock-item--pending' }}" data-req-id="fm_usep_mid07_ack">
+                <div class="sp-unlock-item-main">
+                  <span class="sp-unlock-check-icon" aria-hidden="true">{{ '☑' if _ns.ack_done else '☐' }}</span>
+                  <div class="sp-unlock-item-copy">
+                    <div class="sp-unlock-item-text">Sign Course Syllabus Student Acknowledgment (FM-USeP-MID-07)</div>
+                    <div class="sp-unlock-item-desc">Required because this course syllabus was approved prior to full student acknowledgment.</div>
+                  </div>
+                </div>
+                <div class="sp-unlock-item-actions">
+                  {%- if _ns.ack_done -%}
+                    <span class="sp-unlock-state-tag is-done">Completed</span>
+                  {%- else -%}
+                    <button type="button"
+                            class="sp-unlock-sign-btn"
+                            data-course-id="{{ c.course_id }}"
+                            data-course-code="{{ c.course_code }}"
+                            data-course-title="{{ c.course_title }}"
+                            data-faculty-name="{{ c.faculty_name }}"
+                            data-schedule="{{ c.schedule or '' }}"
+                            onclick="openPostBypassReviewFromEl(this)">
+                      Review Syllabus &amp; Sign FM-USeP-MID-07
+                    </button>
+                  {%- endif -%}
+                </div>
+              </div>
+            {%- endif -%}
+          </div>
+        </div>
+      {%- endif -%}
+    {%- endmacro %}
 
     <!-- Metrics Bar -->
     <section class="sp-metric-bar" aria-label="Course Acknowledgment Summary">
@@ -719,7 +811,7 @@
             <div class="sp-card-body">
               <div class="course-card-grid">
                 {% for c in grp.courses %}
-                  <div class="course-item-card {{ c.status_category }} student-course-card" data-term="{{ grp.group_label }}" data-code="{{ c.course_code|lower }}" data-title="{{ c.course_title|lower }}" id="termCourseCard_{{ c.course_id }}">
+                  <div class="course-item-card {{ c.status_category }} student-course-card" data-term="{{ grp.group_label }}" data-code="{{ c.course_code|lower }}" data-title="{{ c.course_title|lower }}" data-course-id="{{ c.course_id }}" data-bypass-approved="{{ '1' if c.approved_under_ack_bypass else '0' }}" data-course-code="{{ c.course_code }}" data-course-title="{{ c.course_title }}" data-faculty-name="{{ c.faculty_name }}" data-schedule="{{ c.schedule or '' }}" id="termCourseCard_{{ c.course_id }}">
                     <div>
                       <div class="sp-course-top-row">
                         {% if c.status_category == 'acknowledged' %}
@@ -764,6 +856,12 @@
                           Status: Departmental Review in progress
                         </div>
                       {% endif %}
+                      {% if c.approved_under_ack_bypass %}
+                        <div class="sp-bypass-notice-pill" data-bypass-pill="{{ c.course_id }}">
+                          ⚠ Syllabus approved prior to full student acknowledgment
+                        </div>
+                      {% endif %}
+                      {{ render_unlock_checklist(c, 'term') }}
                     </div>
 
                     <div class="sp-course-actions">
@@ -832,7 +930,7 @@
           {% if pending %}
             <div class="course-card-grid" id="pendingStatusGrid">
               {% for c in pending %}
-                <div class="course-item-card pending status-view-card" data-term="{{ c.group_label }}" data-code="{{ c.course_code|lower }}" data-title="{{ c.course_title|lower }}" id="courseCard_{{ c.course_id }}">
+                <div class="course-item-card pending status-view-card" data-term="{{ c.group_label }}" data-code="{{ c.course_code|lower }}" data-title="{{ c.course_title|lower }}" data-course-id="{{ c.course_id }}" data-bypass-approved="{{ '1' if c.approved_under_ack_bypass else '0' }}" data-course-code="{{ c.course_code }}" data-course-title="{{ c.course_title }}" data-faculty-name="{{ c.faculty_name }}" data-schedule="{{ c.schedule or '' }}" id="courseCard_{{ c.course_id }}">
                   <div>
                     <div class="sp-course-top-row">
                       <span class="badge-pill badge-pending">QA Approved &bull; Awaiting Your Signature</span>
@@ -852,6 +950,12 @@
                         <strong>Schedule:</strong> {{ c.schedule }}
                       </div>
                     {% endif %}
+                    {% if c.approved_under_ack_bypass %}
+                      <div class="sp-bypass-notice-pill" data-bypass-pill="{{ c.course_id }}">
+                        ⚠ Syllabus approved prior to full student acknowledgment
+                      </div>
+                    {% endif %}
+                    {{ render_unlock_checklist(c, 'status_pending') }}
                   </div>
 
                   <div class="sp-course-actions">
@@ -900,7 +1004,7 @@
           {% if acknowledged %}
             <div class="course-card-grid" id="ackStatusGrid">
               {% for c in acknowledged %}
-                <div class="course-item-card acknowledged status-view-card" data-term="{{ c.group_label }}" data-code="{{ c.course_code|lower }}" data-title="{{ c.course_title|lower }}">
+                <div class="course-item-card acknowledged status-view-card" data-term="{{ c.group_label }}" data-code="{{ c.course_code|lower }}" data-title="{{ c.course_title|lower }}" data-course-id="{{ c.course_id }}" data-bypass-approved="{{ '1' if c.approved_under_ack_bypass else '0' }}" data-course-code="{{ c.course_code }}" data-course-title="{{ c.course_title }}" data-faculty-name="{{ c.faculty_name }}" data-schedule="{{ c.schedule or '' }}">
                   <div>
                     <div class="sp-course-top-row">
                       <span class="badge-pill badge-ack">✓ Signed &amp; Acknowledged</span>
@@ -923,6 +1027,7 @@
                         <strong style="color:var(--usep-success-dark);">💬 My Feedback / Remarks:</strong> <em>"{{ c.comment }}"</em>
                       </div>
                     {% endif %}
+                    {{ render_unlock_checklist(c, 'status_ack') }}
                   </div>
 
                   <div class="sp-course-actions">
@@ -1016,6 +1121,10 @@
           <div><strong>Course Code &amp; Title:</strong> <span id="modalCourseInfo" style="color:var(--usep-maroon); font-weight:700;"></span></div>
           <div><strong>Faculty Instructor:</strong> <span id="modalFaculty"></span></div>
           <div><strong>Student Name &amp; ID:</strong> <span>{{ student.full_name }} (ID: {{ student.student_id }})</span></div>
+        </div>
+
+        <div id="signModalPostBypassNotice" class="sp-bypass-notice-pill" style="display:none; margin-bottom:14px;">
+          🔒 <strong>Post-Bypass Final Grade Unlock:</strong> This course syllabus was approved prior to full student acknowledgment. Signing FM-USeP-MID-07 completes your acknowledgment requirement toward unlocking your Final Grade.
         </div>
 
         <div style="background:var(--usep-gold-50); border:1px solid var(--usep-warning-border); border-left:4px solid var(--usep-warning-bright); padding:12px 14px; border-radius:var(--usep-radius-md); font-size:0.83rem; line-height:1.5; color:var(--usep-warning-dark, #78350f); margin-bottom:16px;">
@@ -1131,7 +1240,194 @@
 
   <script>
     let activeSigningCourseId = null;
+    let activeSigningSource = "";
+    const courseBypassApprovedMap = {};
     let storedStudentSignature = {{ (student.get('signature_data', '') if (student and student.get) else '') | tojson | safe }} || "";
+
+    function isCourseBypassApproved(courseId) {
+      if (!courseId) return false;
+      if (courseBypassApprovedMap[courseId]) return true;
+      const el = document.querySelector(`[data-course-id="${CSS.escape(courseId)}"][data-bypass-approved="1"]`);
+      if (el) {
+        courseBypassApprovedMap[courseId] = true;
+        return true;
+      }
+      return false;
+    }
+
+    function openExitSurveyFromEl(btnEl) {
+      if (!btnEl) return;
+      const cid = btnEl.getAttribute("data-course-id") || "";
+      if (cid) openCourseExitSurveyModal(cid);
+    }
+
+    function openPostBypassReviewFromEl(btnEl) {
+      if (!btnEl) return;
+      const cid = btnEl.getAttribute("data-course-id") || "";
+      const code = btnEl.getAttribute("data-course-code") || "";
+      const title = btnEl.getAttribute("data-course-title") || "";
+      const faculty = btnEl.getAttribute("data-faculty-name") || "";
+      const schedule = btnEl.getAttribute("data-schedule") || "";
+      if (!cid) return;
+      openPostBypassReviewAndSign(cid, code, title, faculty, schedule);
+    }
+
+    function openPostBypassReviewAndSign(courseId, code, title, faculty, schedule) {
+      if (!courseId) return;
+      courseBypassApprovedMap[courseId] = true;
+      activeSigningSource = "post_bypass_grade_unlock";
+      openReviewSyllabusModal(courseId, code, title, faculty, {
+        postBypass: true,
+        schedule: schedule || "",
+        signedSource: "post_bypass_grade_unlock"
+      });
+    }
+
+    function buildUnlockChecklistHtml(opts) {
+      const o = opts || {};
+      const cid = String(o.courseId || "");
+      const code = String(o.courseCode || "");
+      const title = String(o.courseTitle || "");
+      const faculty = String(o.facultyName || "");
+      const schedule = String(o.schedule || "");
+      const approvedBypass = Boolean(o.approvedUnderBypass);
+      const rawReqs = Array.isArray(o.missingRequirements) ? o.missingRequirements : [];
+
+      let hasSurvey = false;
+      let surveyDone = Boolean(o.surveyCompleted);
+      let hasAck = false;
+      let ackDone = Boolean(o.ackSigned);
+
+      rawReqs.forEach(r => {
+        if (!r || typeof r !== "object") return;
+        const rid = String(r.id || "");
+        const act = String(r.action_type || "");
+        if (rid === "course_exit_survey" || act === "exit_survey") {
+          hasSurvey = true;
+          surveyDone = Boolean(r.completed);
+        }
+        if (rid === "fm_usep_mid07_ack" || act === "sign_ack") {
+          hasAck = true;
+          ackDone = Boolean(r.completed);
+        }
+      });
+
+      const items = [];
+      items.push({
+        id: "course_exit_survey",
+        label: "Complete Course Exit Survey",
+        description: "",
+        completed: surveyDone,
+        actionType: "exit_survey"
+      });
+      if (approvedBypass || hasAck) {
+        items.push({
+          id: "fm_usep_mid07_ack",
+          label: "Sign Course Syllabus Student Acknowledgment (FM-USeP-MID-07)",
+          description: "Required because this course syllabus was approved prior to full student acknowledgment.",
+          completed: ackDone,
+          actionType: "sign_ack"
+        });
+      }
+
+      const doneCount = items.filter(it => it.completed).length;
+      const totalCount = items.length;
+      const variantCls = o.variant === "compact"
+        ? "sp-unlock-checklist--compact"
+        : (o.variant === "banner" ? "sp-unlock-checklist--banner" : "sp-unlock-checklist--card");
+      const idAttr = o.domId ? ` id="${escapeHtml(o.domId)}"` : "";
+
+      const itemsHtml = items.map(it => {
+        const cls = it.completed ? "sp-unlock-item sp-unlock-item--done" : "sp-unlock-item sp-unlock-item--pending";
+        const icon = it.completed ? "☑" : "☐";
+        let actionHtml = "";
+        if (it.completed) {
+          actionHtml = `<span class="sp-unlock-state-tag is-done">Completed</span>`;
+        } else if (it.actionType === "exit_survey" && cid) {
+          actionHtml = `<button type="button" class="sp-unlock-survey-btn" onclick="openCourseExitSurveyModal('${escapeHtml(cid)}')">Take Course Exit Survey</button>`;
+        } else if (it.actionType === "sign_ack" && cid) {
+          actionHtml = `<button type="button" class="sp-unlock-sign-btn" data-course-id="${escapeHtml(cid)}" data-course-code="${escapeHtml(code)}" data-course-title="${escapeHtml(title)}" data-faculty-name="${escapeHtml(faculty)}" data-schedule="${escapeHtml(schedule)}" onclick="openPostBypassReviewFromEl(this)">Review Syllabus &amp; Sign FM-USeP-MID-07</button>`;
+        }
+        return `
+          <div class="${cls}" data-req-id="${escapeHtml(it.id)}">
+            <div class="sp-unlock-item-main">
+              <span class="sp-unlock-check-icon" aria-hidden="true">${icon}</span>
+              <div class="sp-unlock-item-copy">
+                <div class="sp-unlock-item-text">${escapeHtml(it.label)}</div>
+                ${it.description ? `<div class="sp-unlock-item-desc">${escapeHtml(it.description)}</div>` : ""}
+              </div>
+            </div>
+            <div class="sp-unlock-item-actions">${actionHtml}</div>
+          </div>
+        `;
+      }).join("");
+
+      return `
+        <div class="sp-unlock-checklist ${variantCls}"${idAttr}
+             data-unlock-checklist="1"
+             data-course-id="${escapeHtml(cid)}"
+             data-bypass-approved="${approvedBypass ? "1" : "0"}"
+             data-survey-done="${surveyDone ? "1" : "0"}"
+             data-ack-done="${ackDone ? "1" : "0"}"
+             data-course-code="${escapeHtml(code)}"
+             data-course-title="${escapeHtml(title)}"
+             data-faculty-name="${escapeHtml(faculty)}"
+             data-schedule="${escapeHtml(schedule)}">
+          <div class="sp-unlock-checklist-head">
+            <span class="sp-unlock-checklist-title">🔒 Final Grade Unlock Checklist</span>
+            <span class="sp-unlock-checklist-count">${doneCount}/${totalCount} Completed</span>
+          </div>
+          <div class="sp-unlock-items">${itemsHtml}</div>
+        </div>
+      `;
+    }
+
+    function applyCardChecklistUpdate(courseId, gateObj) {
+      if (!courseId) return;
+      const g = gateObj || {};
+      const nodes = document.querySelectorAll(`.sp-unlock-checklist--card[data-course-id="${CSS.escape(courseId)}"]`);
+      nodes.forEach(node => {
+        const approvedBypass = (g.approved_under_ack_bypass !== undefined)
+          ? Boolean(g.approved_under_ack_bypass)
+          : (node.getAttribute("data-bypass-approved") === "1" || isCourseBypassApproved(courseId));
+        if (approvedBypass) courseBypassApprovedMap[courseId] = true;
+        const surveyDone = (g.survey_completed !== undefined)
+          ? Boolean(g.survey_completed)
+          : (node.getAttribute("data-survey-done") === "1");
+        const ackDone = (g.ack_signed !== undefined)
+          ? Boolean(g.ack_signed)
+          : (node.getAttribute("data-ack-done") === "1");
+        const missingReqs = Array.isArray(g.missing_requirements) ? g.missing_requirements : [];
+        const hasIncomplete = missingReqs.length
+          ? missingReqs.some(r => !r.completed)
+          : (!surveyDone || (approvedBypass && !ackDone));
+        const isLocked = (g.final_grade_locked !== undefined) ? Boolean(g.final_grade_locked) : hasIncomplete;
+
+        if (!isLocked && !hasIncomplete) {
+          const unlockedBanner = document.createElement("div");
+          unlockedBanner.className = "sp-unlock-complete-pill";
+          unlockedBanner.textContent = "🔓 Final Grade Unlocked — All requirements completed";
+          node.replaceWith(unlockedBanner);
+        } else {
+          const html = buildUnlockChecklistHtml({
+            courseId,
+            courseCode: node.getAttribute("data-course-code") || "",
+            courseTitle: node.getAttribute("data-course-title") || "",
+            facultyName: node.getAttribute("data-faculty-name") || "",
+            schedule: node.getAttribute("data-schedule") || "",
+            approvedUnderBypass: approvedBypass,
+            surveyCompleted: surveyDone,
+            ackSigned: ackDone,
+            missingRequirements: missingReqs,
+            variant: "card",
+            domId: node.id || ""
+          });
+          const tmp = document.createElement("div");
+          tmp.innerHTML = html.trim();
+          if (tmp.firstElementChild) node.replaceWith(tmp.firstElementChild);
+        }
+      });
+    }
 
     // Canvas drawing helpers
     function setupDrawingCanvas(canvasId) {
@@ -1259,13 +1555,26 @@
       }
     });
 
-    function openSignModal(courseId, code, title, faculty, schedule) {
+    function openSignModal(courseId, code, title, faculty, schedule, signedSource) {
       activeSigningCourseId = courseId;
+      const resolvedSource = signedSource || (isCourseBypassApproved(courseId) ? "post_bypass_grade_unlock" : "");
+      activeSigningSource = resolvedSource;
       document.getElementById("modalCourseInfo").textContent = `${code} - ${title}`;
       document.getElementById("modalFaculty").textContent = faculty || "Faculty Instructor";
       document.getElementById("chkConfirmSign").checked = false;
       const commentInput = document.getElementById("studentComment");
       if (commentInput) commentInput.value = "";
+      const postBypassNotice = document.getElementById("signModalPostBypassNotice");
+      if (postBypassNotice) {
+        postBypassNotice.style.display = (resolvedSource === "post_bypass_grade_unlock") ? "block" : "none";
+      }
+      const btn = document.getElementById("btnSubmitSign");
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = resolvedSource === "post_bypass_grade_unlock"
+          ? "Sign FM-USeP-MID-07 & Unlock Checklist"
+          : "Submit Signed Acknowledgment";
+      }
       const dropzone = document.getElementById("signSigDropzone");
       if (dropzone) dropzone.classList.remove("has-file", "is-dragover");
       document.getElementById("signModalBackdrop").style.display = "flex";
@@ -1280,7 +1589,10 @@
 
     function closeSignModal() {
       document.getElementById("signModalBackdrop").style.display = "none";
+      const postBypassNotice = document.getElementById("signModalPostBypassNotice");
+      if (postBypassNotice) postBypassNotice.style.display = "none";
       activeSigningCourseId = null;
+      activeSigningSource = "";
     }
 
     function clearSignCanvas() {
@@ -1324,14 +1636,23 @@
 
       try {
         const commentVal = (document.getElementById("studentComment")?.value || "").trim();
+        const payload = {
+          course_id: activeSigningCourseId,
+          signature_data: sigData,
+          comment: commentVal
+        };
+        const resolvedSource = activeSigningSource || (isCourseBypassApproved(activeSigningCourseId) ? "post_bypass_grade_unlock" : "");
+        if (resolvedSource) {
+          payload.signed_source = resolvedSource;
+        }
+        const headers = { "Content-Type": "application/json" };
+        if (window.CSRF_TOKEN) {
+          headers["X-CSRFToken"] = window.CSRF_TOKEN;
+        }
         const res = await fetch("/api/student/sign-acknowledgment", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            course_id: activeSigningCourseId,
-            signature_data: sigData,
-            comment: commentVal
-          })
+          headers,
+          body: JSON.stringify(payload)
         });
 
         const data = await res.json();
@@ -1342,8 +1663,11 @@
           return;
         }
 
-        // Optimistically update the UI card immediately
+        // Optimistically update the UI card immediately across Term & Status views
         const cid = activeSigningCourseId;
+        const gate = (data && typeof data.grade_gate === "object" && data.grade_gate) ? data.grade_gate : null;
+        const wasPendingCard = Boolean(document.getElementById(`btnSignAck_term_${cid}`) || document.getElementById(`btnSignAck_status_${cid}`));
+
         const termCard = document.getElementById(`termCourseCard_${cid}`);
         if (termCard) {
           termCard.classList.remove("pending");
@@ -1356,24 +1680,58 @@
           const signBtn = document.getElementById(`btnSignAck_term_${cid}`);
           if (signBtn) {
             signBtn.outerHTML = `
-              <a href="/api/courses/${cid}/export-acknowledgment-pdf" target="_blank" class="btn-sp btn-sp-success" style="flex:1.1; justify-content:center; font-size:0.76rem;" title="Download FM-USeP-MID-07 Acknowledgment Form">
+              <a href="/api/courses/${encodeURIComponent(cid)}/export-acknowledgment-pdf" target="_blank" class="btn-sp btn-sp-success" style="flex:1.1; justify-content:center; font-size:0.76rem;" title="Download FM-USeP-MID-07 Acknowledgment Form">
                 📥 Form MID-07
               </a>
             `;
           }
         }
-        const mPending = document.getElementById("metricPending");
-        const mAck = document.getElementById("metricAck");
-        if (mPending && mAck) {
-          const pVal = parseInt(mPending.textContent, 10) || 0;
-          const aVal = parseInt(mAck.textContent, 10) || 0;
-          if (pVal > 0) mPending.textContent = pVal - 1;
-          mAck.textContent = aVal + 1;
+        const statusSignBtn = document.getElementById(`btnSignAck_status_${cid}`);
+        if (statusSignBtn) {
+          statusSignBtn.outerHTML = `
+            <a href="/api/courses/${encodeURIComponent(cid)}/export-acknowledgment-pdf" target="_blank" class="btn-sp btn-sp-success" style="flex:1.1; justify-content:center; font-size:0.76rem;" title="Download FM-USeP-MID-07 Acknowledgment Form">
+              📥 Form MID-07
+            </a>
+          `;
+        }
+        if (wasPendingCard) {
+          const mPending = document.getElementById("metricPending");
+          const mAck = document.getElementById("metricAck");
+          if (mPending && mAck) {
+            const pVal = parseInt(mPending.textContent, 10) || 0;
+            const aVal = parseInt(mAck.textContent, 10) || 0;
+            if (pVal > 0) mPending.textContent = pVal - 1;
+            mAck.textContent = aVal + 1;
+          }
         }
 
-        alert("✓ Syllabus acknowledgment signed successfully!");
+        // Update checklist UI from server-confirmed grade_gate
+        const gatePayload = gate ? Object.assign({}, gate, { ack_signed: true }) : { ack_signed: true };
+        applyCardChecklistUpdate(cid, gatePayload);
+
         closeSignModal();
-        window.location.reload();
+
+        // Refresh Performance Monitoring view and/or Unofficial TOR immediately so Final Grades unlock once all checklist items are Completed
+        const perfVisible = document.getElementById("studentPerformanceInlineView")?.style.display !== "none";
+        const torVisible = document.getElementById("studentTranscriptInlineView")?.style.display !== "none";
+        const refreshTasks = [];
+        if (perfVisible || currentPerfCourseId === cid) {
+          refreshTasks.push(loadCoursePerformance(cid));
+        }
+        if (torVisible) {
+          refreshTasks.push(loadStudentUnofficialTor());
+        }
+        if (refreshTasks.length) {
+          await Promise.allSettled(refreshTasks);
+        }
+
+        if (gate && gate.final_grade_unlocked) {
+          alert("✓ FM-USeP-MID-07 signed! All checklist requirements are completed — your Final Grade is now unlocked.");
+        } else if (resolvedSource === "post_bypass_grade_unlock" || (gate && gate.final_grade_locked)) {
+          alert("✓ FM-USeP-MID-07 signed successfully! Please complete any remaining checklist item (such as the Course Exit Survey) to unlock your Final Grade.");
+        } else {
+          alert("✓ Syllabus acknowledgment signed successfully!");
+        }
       } catch (err) {
         alert("An error occurred while submitting acknowledgment. Please try again.");
         btn.disabled = false;
@@ -1732,23 +2090,62 @@
 
             const enrollments = Array.isArray(term.enrollments) ? term.enrollments : (Array.isArray(term.courses) ? term.courses : []);
             const rowsHtml = enrollments.length ? enrollments.map((enr, eIdx) => {
-              const isGated = Boolean(enr.survey_gated) || String(enr.remarks || "").toLowerCase() === "survey required";
+              const approvedBypass = Boolean(enr.approved_under_ack_bypass);
               const cidRaw = String(enr.course_id || "");
               const cidEsc = escapeHtml(cidRaw);
+              if (approvedBypass && cidRaw) courseBypassApprovedMap[cidRaw] = true;
+              const missingReqs = Array.isArray(enr.missing_requirements) ? enr.missing_requirements : [];
+              const hasIncompleteReqs = missingReqs.some(r => r && !r.completed);
+              const lockCodes = Array.isArray(enr.lock_reason_codes) ? enr.lock_reason_codes : [];
+              const remarksLower = String(enr.remarks || "").toLowerCase();
+              const hasSurveyCode = lockCodes.includes("COURSE_EXIT_SURVEY_REQUIRED") || String(enr.lock_reason_code || "") === "COURSE_EXIT_SURVEY_REQUIRED";
+              const hasBypassCode = lockCodes.includes("BYPASS_ACK_SIGNATURE_REQUIRED") || String(enr.lock_reason_code || "") === "BYPASS_ACK_SIGNATURE_REQUIRED";
+              const reqSurveyObj = missingReqs.find(r => r && (r.id === "course_exit_survey" || r.action_type === "exit_survey"));
+              const reqAckObj = missingReqs.find(r => r && (r.id === "fm_usep_mid07_ack" || r.action_type === "sign_ack"));
+              const isBypassAckGated = Boolean(enr.bypass_ack_gated) || hasBypassCode || (reqAckObj ? !reqAckObj.completed : (approvedBypass && enr.ack_signed === false));
+              const isSurveyGated = reqSurveyObj
+                ? !reqSurveyObj.completed
+                : (hasSurveyCode || remarksLower.includes("survey required") || (!hasBypassCode && Boolean(enr.survey_gated)));
+              const isFinalLocked = Boolean(enr.final_grade_locked) || isSurveyGated || isBypassAckGated || hasIncompleteReqs;
+              const ackSigned = reqAckObj ? Boolean(reqAckObj.completed) : ((enr.ack_signed !== undefined) ? Boolean(enr.ack_signed) : !isBypassAckGated);
+              const surveyCompleted = reqSurveyObj ? Boolean(reqSurveyObj.completed) : ((enr.survey_completed !== undefined) ? Boolean(enr.survey_completed) : !isSurveyGated);
+
               const cloObj = (enr.clo_performance && typeof enr.clo_performance === "object" && !Array.isArray(enr.clo_performance)) ? enr.clo_performance : null;
               const cloList = cloObj && Array.isArray(cloObj.clos) ? cloObj.clos : (Array.isArray(enr.clos) ? enr.clos : (Array.isArray(enr.clo_ratings) ? enr.clo_ratings : (Array.isArray(enr.clo_performance) ? enr.clo_performance : [])));
               const cloSummary = (cloObj && cloObj.summary_label) || enr.clo_summary || "";
               const cloRowId = `torCloRow_${tIdx}_${eIdx}`;
 
               let remarksHtml = `<span class="sm-pill sm-pill-wrap ${_smStandingPillClass(enr.remarks)}">${escapeHtml(enr.remarks || "—")}</span>`;
-              if (isGated) {
+              if (isFinalLocked) {
+                const lockBadgeLabel = (isSurveyGated && isBypassAckGated)
+                  ? "Locked • 2 Requirements"
+                  : (isBypassAckGated ? "MID-07 Ack Required" : "Survey Required");
                 remarksHtml = `
                   <div style="display:flex; flex-direction:column; gap:4px; align-items:flex-start;">
-                    <span class="sm-pill sm-pill-wrap is-survey">Survey Required</span>
-                    ${cidRaw ? `<button type="button" class="sm-btn sm-btn-pos" style="height:24px; padding:0 8px; font-size:0.68rem;" data-course-id="${cidEsc}" onclick="openCourseExitSurveyModal(this.dataset.courseId)">Take Exit Survey</button>` : ""}
+                    <span class="sm-pill sm-pill-wrap is-survey">🔒 ${escapeHtml(lockBadgeLabel)}</span>
+                    ${cidRaw && isSurveyGated ? `<button type="button" class="sm-btn sm-btn-pos" style="height:24px; padding:0 8px; font-size:0.68rem;" data-course-id="${cidEsc}" onclick="openCourseExitSurveyModal(this.dataset.courseId)">Take Exit Survey</button>` : ""}
                   </div>
                 `;
               }
+
+              const torUnlockChecklistRowHtml = (isFinalLocked || hasIncompleteReqs) ? `
+                <tr class="sm-unlock-checklist-row">
+                  <td colspan="11">
+                    ${buildUnlockChecklistHtml({
+                      courseId: cidRaw,
+                      courseCode: enr.course_code || "",
+                      courseTitle: enr.course_title || "",
+                      facultyName: enr.faculty_name || enr.instructor_name || "",
+                      schedule: enr.schedule || "",
+                      approvedUnderBypass: approvedBypass || isBypassAckGated,
+                      surveyCompleted,
+                      ackSigned,
+                      missingRequirements: missingReqs,
+                      variant: "compact"
+                    })}
+                  </td>
+                </tr>
+              ` : "";
 
               let cloCellHtml = `<span class="srr-empty-note">No CLO mapping recorded yet</span>`;
               let cloExpandHtml = "";
@@ -1819,10 +2216,10 @@
                   <td>${escapeHtml(enr.course_title || "")}</td>
                   <td class="usep-tabular-nums">${_fmtNum(enr.units, 1)}</td>
                   <td class="usep-tabular-nums">${enr.midterm_grade !== null && enr.midterm_grade !== undefined ? _fmtNum(enr.midterm_grade, 1) : "—"}</td>
-                  <td class="usep-tabular-nums">${isGated ? "🔒" : (enr.final_grade !== null && enr.final_grade !== undefined ? _fmtNum(enr.final_grade, 1) : "—")}</td>
-                  <td class="usep-tabular-nums">${isGated ? "🔒" : (enr.afg !== null && enr.afg !== undefined ? _fmtNum(enr.afg, 2) : "—")}</td>
-                  <td class="usep-tabular-nums">${isGated ? "🔒" : (enr.afg_rounded !== null && enr.afg_rounded !== undefined ? _fmtNum(enr.afg_rounded, 0) : "—")}</td>
-                  <td class="usep-tabular-nums"><strong>${isGated ? "🔒" : escapeHtml(enr.transmuted_grade !== null && enr.transmuted_grade !== undefined ? String(enr.transmuted_grade) : "—")}</strong></td>
+                  <td class="usep-tabular-nums">${isFinalLocked ? "🔒" : (enr.final_grade !== null && enr.final_grade !== undefined ? _fmtNum(enr.final_grade, 1) : "—")}</td>
+                  <td class="usep-tabular-nums">${isFinalLocked ? "🔒" : (enr.afg !== null && enr.afg !== undefined ? _fmtNum(enr.afg, 2) : "—")}</td>
+                  <td class="usep-tabular-nums">${isFinalLocked ? "🔒" : (enr.afg_rounded !== null && enr.afg_rounded !== undefined ? _fmtNum(enr.afg_rounded, 0) : "—")}</td>
+                  <td class="usep-tabular-nums"><strong>${isFinalLocked ? "🔒" : escapeHtml(enr.transmuted_grade !== null && enr.transmuted_grade !== undefined ? String(enr.transmuted_grade) : "—")}</strong></td>
                   <td class="sm-col-remarks-tor">${remarksHtml}</td>
                   <td>
                     <div style="display:flex; flex-direction:column; gap:3px; align-items:flex-start;">
@@ -1833,6 +2230,7 @@
                   </td>
                   <td>${cloCellHtml}</td>
                 </tr>
+                ${torUnlockChecklistRowHtml}
                 ${cloExpandHtml}
               `;
             }).join("") : `<tr><td colspan="11" class="srr-empty-note" style="text-align:center; padding:12px;">No courses enrolled for this term.</td></tr>`;
@@ -2051,6 +2449,10 @@
     }
 
     document.addEventListener("DOMContentLoaded", function() {
+      document.querySelectorAll('[data-bypass-approved="1"]').forEach(el => {
+        const cid = el.getAttribute("data-course-id");
+        if (cid) courseBypassApprovedMap[cid] = true;
+      });
       switchStudentCourseView(currentViewMode);
       unlockReviewedButtons();
       formatManilaSignedPills();
@@ -2094,6 +2496,10 @@
     }
 
     function triggerCourseExitSurveyFromLock(courseId) {
+      const checklist = document.getElementById("finalGradeUnlockChecklist");
+      if (checklist) {
+        checklist.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
       const banner = document.getElementById("finalGradeSurveyLockBanner");
       if (banner) {
         banner.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -2127,8 +2533,30 @@
       const c = data.course || {};
       const g = data.grades || {};
       const gv = data.grade_visibility || {};
-      const surveyCompleted = Boolean(gv.survey_completed);
-      const finalUnlocked = gv.final_grade_unlocked !== undefined ? Boolean(gv.final_grade_unlocked) : surveyCompleted;
+      const surveyCompleted = Boolean(gv.survey_completed !== undefined ? gv.survey_completed : data.survey_completed);
+      const approvedUnderBypass = Boolean(gv.approved_under_ack_bypass || data.approved_under_ack_bypass);
+      if (approvedUnderBypass && c.course_id) {
+        courseBypassApprovedMap[c.course_id] = true;
+      }
+      const ackSigned = (gv.ack_signed !== undefined)
+        ? Boolean(gv.ack_signed)
+        : (data.ack_signed !== undefined ? Boolean(data.ack_signed) : true);
+      const missingReqs = Array.isArray(gv.missing_requirements)
+        ? gv.missing_requirements
+        : (Array.isArray(data.missing_requirements) ? data.missing_requirements : []);
+      const hasIncompleteReqs = missingReqs.some(r => r && !r.completed);
+      const explicitLocked = (gv.final_grade_locked !== undefined)
+        ? Boolean(gv.final_grade_locked)
+        : (data.final_grade_locked !== undefined ? Boolean(data.final_grade_locked) : undefined);
+      const explicitUnlocked = (gv.final_grade_unlocked !== undefined)
+        ? Boolean(gv.final_grade_unlocked)
+        : (data.final_grade_unlocked !== undefined ? Boolean(data.final_grade_unlocked) : undefined);
+      const finalGradeLocked = (explicitLocked !== undefined)
+        ? (explicitLocked || hasIncompleteReqs || (approvedUnderBypass && !ackSigned))
+        : (explicitUnlocked !== undefined
+          ? (!explicitUnlocked || hasIncompleteReqs || (approvedUnderBypass && !ackSigned))
+          : (!surveyCompleted || (approvedUnderBypass && !ackSigned) || hasIncompleteReqs));
+      const finalUnlocked = !finalGradeLocked;
       const gradesFinalized = Boolean(gv.all_assessments_finalized);
       const st = data.student || {};
       const stats = data.class_statistics || data.class_average || {};
@@ -2136,10 +2564,15 @@
       const clos = data.clo_attainment || [];
       const cats = data.categories || [];
       const allCourses = data.all_enrolled_courses || [];
-      const afgRounded = computeRoundedAfg(g);
-      const exactAfg = (g.average_final_grade !== null && g.average_final_grade !== undefined && Number.isFinite(Number(g.average_final_grade)))
+      // Strictly redact Final Grade fields when finalGradeLocked is True (never display stale/fake numbers)
+      const afgRounded = finalGradeLocked ? null : computeRoundedAfg(g);
+      const exactAfg = (!finalGradeLocked && g.average_final_grade !== null && g.average_final_grade !== undefined && Number.isFinite(Number(g.average_final_grade)))
         ? Number(g.average_final_grade)
         : null;
+      const transmutedSafe = finalGradeLocked ? null : (g.transmuted_grade !== null && g.transmuted_grade !== undefined ? g.transmuted_grade : null);
+      const passedSafe = finalGradeLocked ? false : Boolean(g.passed);
+      const statusLabelSafe = finalGradeLocked ? "" : (g.status_label || "ENROLLED");
+      const afgDiffSafe = finalGradeLocked ? null : comp.afg_diff;
       const classAvgAfgRounded = computeRoundedAfg({
         average_final_grade_rounded: stats.class_avg_afg_rounded,
         average_final_grade: stats.class_avg_afg
@@ -2160,44 +2593,47 @@
       }
 
       const escapedCid = escapeHtml(c.course_id || '');
-      const lockActionAttrs = !finalUnlocked && !surveyCompleted
-        ? `role="button" tabindex="0" onclick="triggerCourseExitSurveyFromLock('${escapedCid}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();triggerCourseExitSurveyFromLock('${escapedCid}');}" title="Click to complete Course Exit Survey and unlock Final Grade"`
+      const lockActionAttrs = finalGradeLocked
+        ? (approvedUnderBypass && !ackSigned
+          ? `role="button" tabindex="0" onclick="document.getElementById('finalGradeUnlockChecklist')?.scrollIntoView({behavior:'smooth',block:'center'});" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();document.getElementById('finalGradeUnlockChecklist')?.scrollIntoView({behavior:'smooth',block:'center'});}" title="Complete the Final Grade Unlock Checklist to reveal your Final Grade"`
+          : (!surveyCompleted ? `role="button" tabindex="0" onclick="triggerCourseExitSurveyFromLock('${escapedCid}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();triggerCourseExitSurveyFromLock('${escapedCid}');}" title="Click to complete Course Exit Survey and unlock Final Grade"` : ''))
         : '';
 
-      const surveyLockBannerHtml = !surveyCompleted ? `
-        <div id="finalGradeSurveyLockBanner" style="background:var(--usep-warning-bg, #fef3c7); border:2px solid var(--usep-warning-bright); border-radius:var(--usep-radius-lg); padding:16px 20px; margin-bottom:18px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px; box-shadow:var(--usep-shadow-sm);">
-          <div style="display:flex; align-items:flex-start; gap:12px;">
-            <span style="width:42px; height:42px; border-radius:var(--usep-radius-md); background:var(--usep-warning-border, #fde68a); display:inline-flex; align-items:center; justify-content:center; font-size:1.35rem; flex-shrink:0;">🔒</span>
-            <div>
-              <div style="font-weight:800; font-size:0.96rem; color:var(--usep-warning-dark, #92400e);">
-                🔒 Complete Course Exit Survey to View Final Grade
-              </div>
-              <div style="font-size:0.8rem; color:var(--usep-text-secondary, #475569); margin-top:3px; line-height:1.45; max-width:650px;">
-                ${gradesFinalized
-                  ? 'Your Midterm Grade, Finals Grade, and assessment scores are visible below. Submit your quick Course Exit Survey (CLOs &amp; course feedback) to immediately unlock and reveal your Final Grade (AFG, Transmuted Grade &amp; Final Standing).'
-                  : `Your Midterm Grade, Finals Grade, and recorded assessment scores remain visible below (${gv.unrecorded_count || 0} pending assessment(s)). Complete your Course Exit Survey now to unlock your Final Grade view.`}
-              </div>
-            </div>
+      const lockShortLabel = (approvedUnderBypass && !ackSigned && !surveyCompleted)
+        ? 'Complete Checklist (Survey & FM-USeP-MID-07)'
+        : (approvedUnderBypass && !ackSigned
+          ? 'Sign FM-USeP-MID-07 to View Final Grade'
+          : (surveyCompleted ? 'Pending Final Grades' : '🔒 Complete Course Exit Survey to View Final Grade'));
+
+      const surveyLockBannerHtml = (finalGradeLocked || hasIncompleteReqs) ? `
+        <div id="finalGradeSurveyLockBanner" style="margin-bottom:18px;">
+          ${buildUnlockChecklistHtml({
+            courseId: c.course_id || '',
+            courseCode: c.course_code || '',
+            courseTitle: c.course_title || '',
+            facultyName: c.faculty_name || '',
+            schedule: c.schedule || '',
+            approvedUnderBypass,
+            surveyCompleted,
+            ackSigned,
+            missingRequirements: missingReqs,
+            variant: "banner",
+            domId: "finalGradeUnlockChecklist"
+          })}
+          <div style="font-size:0.78rem; color:var(--usep-text-secondary, #475569); margin-top:8px; padding:0 4px;">
+            ${gradesFinalized
+              ? 'Your Midterm Grade, Finals Grade, and assessment scores remain visible below. Complete every item in the checklist above to unlock and reveal your Final Grade (AFG, Transmuted Grade &amp; Final Standing).'
+              : `Your Midterm Grade, Finals Grade, and recorded assessment scores remain visible below (${gv.unrecorded_count || 0} pending assessment(s)). Complete every checklist item above to unlock your Final Grade view.`}
           </div>
-          <button type="button" id="btnTakeCourseExitSurveyBanner" class="usep-btn-elevated usep-btn-elevated--maroon" style="font-size:0.84rem;" onclick="openCourseExitSurveyModal('${escapedCid}')">
-            📝 Take Course Exit Survey
-          </button>
-        </div>
-      ` : (!finalUnlocked ? `
-        <div style="background:var(--usep-info-bg); border:1.5px solid var(--usep-info-border); border-radius:var(--usep-radius-md); padding:12px 16px; margin-bottom:16px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
-          <div style="font-size:0.82rem; color:var(--usep-info-dark);">
-            <strong>✓ Course Exit Survey Completed:</strong> Your Final Grade will unlock automatically as soon as your instructor records all remaining assessments (${gv.unrecorded_count || 0} remaining).
-          </div>
-          <span class="badge-pill badge-ack">✓ Exit Survey Done</span>
         </div>
       ` : `
         <div style="background:var(--usep-success-bg); border:1.5px solid var(--usep-success-border); border-radius:var(--usep-radius-md); padding:10px 16px; margin-bottom:16px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
           <div style="font-size:0.82rem; color:var(--usep-success-dark); font-weight:700;">
-            🔓 Final Grade Unlocked — Course Exit Survey Completed (${escapeHtml(gv.survey_submitted_at || '')})
+            🔓 Final Grade Unlocked — All requirements completed${gv.survey_submitted_at ? ` (${escapeHtml(gv.survey_submitted_at)})` : ''}
           </div>
-          <span class="badge-pill badge-ack">✓ Survey Verified</span>
+          <span class="badge-pill badge-ack">✓ Checklist Verified</span>
         </div>
-      `);
+      `;
 
       let html = `
         <!-- Fast Course Switcher Navigation Bar -->
@@ -2260,21 +2696,21 @@
           <!-- Side-by-Side Key Metrics Grid -->
           <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(215px, 1fr)); gap:12px;">
             <!-- AFG Comparison Card -->
-            <div ${lockActionAttrs} style="background:var(--usep-surface, #ffffff); border:1px solid ${finalUnlocked ? 'var(--usep-teal-border)' : 'var(--usep-warning-bright)'}; border-radius:var(--usep-radius-md); padding:13px; ${!finalUnlocked && !surveyCompleted ? 'cursor:pointer;' : ''}">
+            <div ${lockActionAttrs} style="background:var(--usep-surface, #ffffff); border:1px solid ${finalUnlocked ? 'var(--usep-teal-border)' : 'var(--usep-warning-bright)'}; border-radius:var(--usep-radius-md); padding:13px; ${finalGradeLocked ? 'cursor:pointer;' : ''}">
               <div style="display:flex; justify-content:space-between; align-items:center;">
                 <div style="font-size:0.71rem; color:var(--usep-muted, #64748b); font-weight:700;">AFG (FINAL, ROUNDED)</div>
-                ${finalUnlocked ? formatVarianceBadge(comp.afg_diff, '%') : '<span style="font-size:0.72rem; color:var(--usep-warning-dark); font-weight:700;">🔒 Locked</span>'}
+                ${finalUnlocked ? formatVarianceBadge(afgDiffSafe, '%') : '<span style="font-size:0.72rem; color:var(--usep-warning-dark); font-weight:700;">🔒 Locked</span>'}
               </div>
               <div style="margin-top:5px;">
                 ${finalUnlocked && afgRounded !== null
                   ? `<div style="display:flex; align-items:baseline; gap:6px;">
                        <span class="usep-tabular-nums" style="font-size:1.45rem; font-weight:800; color:var(--usep-teal);">${afgRounded}%</span>
-                       <span class="usep-tabular-nums" style="font-size:0.85rem; font-weight:700; color:var(--usep-muted, #64748b);">(${escapeHtml(g.transmuted_grade || '—')})</span>
+                       <span class="usep-tabular-nums" style="font-size:0.85rem; font-weight:700; color:var(--usep-muted, #64748b);">(${escapeHtml(transmutedSafe || '—')})</span>
                      </div>
                      <div class="usep-tabular-nums" style="font-size:0.72rem; color:var(--usep-muted, #64748b); margin-top:2px;">
                        Exact AFG: ${exactAfg !== null ? exactAfg.toFixed(1) : afgRounded.toFixed(1)}%
                      </div>`
-                  : `<span style="font-size:0.86rem; font-weight:800; color:var(--usep-warning-dark); line-height:1.35;">${surveyCompleted ? '🔒 Pending Final Grades' : '🔒 Complete Course Exit Survey to View Final Grade'}</span>`}
+                  : `<span style="font-size:0.86rem; font-weight:800; color:var(--usep-warning-dark); line-height:1.35;">${escapeHtml(lockShortLabel)}</span>`}
               </div>
               <div style="font-size:0.74rem; color:var(--usep-muted, #64748b); margin-top:8px; padding-top:6px; border-top:1px dashed var(--usep-border-subtle); display:flex; justify-content:space-between;">
                 <span>Class Average:</span>
@@ -2335,25 +2771,25 @@
             <div style="font-size:0.70rem; color:var(--usep-slate-500); font-weight:700;">FINALS GRADE</div>
             <div class="usep-tabular-nums" style="font-size:1.35rem; font-weight:800; color:var(--usep-teal); margin-top:3px;">${g.finals_grade !== null && g.finals_grade !== undefined ? Number(g.finals_grade).toFixed(1) + '%' : '—'}</div>
           </div>
-          <div class="usep-card" ${lockActionAttrs} style="padding:12px; text-align:center; border-top:3px solid var(--usep-maroon); ${!finalUnlocked && !surveyCompleted ? 'cursor:pointer;' : ''}">
+          <div class="usep-card" ${lockActionAttrs} style="padding:12px; text-align:center; border-top:3px solid var(--usep-maroon); ${finalGradeLocked ? 'cursor:pointer;' : ''}">
             <div style="font-size:0.70rem; color:var(--usep-muted, #64748b); font-weight:700;">AFG (FINAL, ROUNDED)</div>
             ${finalUnlocked && afgRounded !== null
               ? `<div class="usep-tabular-nums" style="font-size:1.35rem; font-weight:800; color:var(--usep-text, #1e293b); margin-top:3px;">${afgRounded}%</div>
                  <div class="usep-tabular-nums" style="font-size:0.68rem; font-weight:600; color:var(--usep-muted, #64748b); margin-top:2px;">Exact AFG: ${exactAfg !== null ? exactAfg.toFixed(1) : afgRounded.toFixed(1)}%</div>`
-              : `<div style="font-size:1.15rem; font-weight:800; color:var(--usep-warning-dark, #92400e); margin-top:3px;">🔒</div><div style="font-size:0.66rem; font-weight:700; color:var(--usep-warning-dark, #92400e); margin-top:2px; line-height:1.25;">${surveyCompleted ? 'Pending Final' : 'Complete Course Exit Survey to View Final Grade'}</div>`}
+              : `<div style="font-size:1.15rem; font-weight:800; color:var(--usep-warning-dark, #92400e); margin-top:3px;">🔒</div><div style="font-size:0.66rem; font-weight:700; color:var(--usep-warning-dark, #92400e); margin-top:2px; line-height:1.25;">${escapeHtml(lockShortLabel)}</div>`}
           </div>
-          <div class="usep-card" ${lockActionAttrs} style="padding:12px; text-align:center; border-top:3px solid var(--usep-gold-bright); ${!finalUnlocked && !surveyCompleted ? 'cursor:pointer;' : ''}">
+          <div class="usep-card" ${lockActionAttrs} style="padding:12px; text-align:center; border-top:3px solid var(--usep-gold-bright); ${finalGradeLocked ? 'cursor:pointer;' : ''}">
             <div style="font-size:0.70rem; color:var(--usep-muted, #64748b); font-weight:700;">TRANSMUTED GRADE</div>
-            ${finalUnlocked
-              ? `<div class="usep-tabular-nums" style="font-size:1.35rem; font-weight:800; color:${g.passed ? 'var(--usep-success, #15803d)' : 'var(--usep-danger-bright, #dc2626)'}; margin-top:3px;">${escapeHtml(g.transmuted_grade || '—')}</div>`
-              : `<div style="font-size:1.15rem; font-weight:800; color:var(--usep-warning-dark, #92400e); margin-top:3px;">🔒</div><div style="font-size:0.66rem; font-weight:700; color:var(--usep-warning-dark, #92400e); margin-top:2px; line-height:1.25;">${surveyCompleted ? 'Pending Final' : 'Complete Course Exit Survey to View Final Grade'}</div>`}
+            ${finalUnlocked && transmutedSafe !== null
+              ? `<div class="usep-tabular-nums" style="font-size:1.35rem; font-weight:800; color:${passedSafe ? 'var(--usep-success, #15803d)' : 'var(--usep-danger-bright, #dc2626)'}; margin-top:3px;">${escapeHtml(transmutedSafe)}</div>`
+              : `<div style="font-size:1.15rem; font-weight:800; color:var(--usep-warning-dark, #92400e); margin-top:3px;">🔒</div><div style="font-size:0.66rem; font-weight:700; color:var(--usep-warning-dark, #92400e); margin-top:2px; line-height:1.25;">${escapeHtml(lockShortLabel)}</div>`}
           </div>
-          <div class="usep-card" ${lockActionAttrs} style="padding:12px; text-align:center; border-top:3px solid ${finalUnlocked ? (g.passed ? 'var(--usep-success-bright, #16a34a)' : 'var(--usep-danger-bright, #dc2626)') : 'var(--usep-warning-bright, #f59e0b)'}; ${!finalUnlocked && !surveyCompleted ? 'cursor:pointer;' : ''}">
+          <div class="usep-card" ${lockActionAttrs} style="padding:12px; text-align:center; border-top:3px solid ${finalUnlocked ? (passedSafe ? 'var(--usep-success-bright, #16a34a)' : 'var(--usep-danger-bright, #dc2626)') : 'var(--usep-warning-bright, #f59e0b)'}; ${finalGradeLocked ? 'cursor:pointer;' : ''}">
             <div style="font-size:0.70rem; color:var(--usep-muted, #64748b); font-weight:700;">ACADEMIC STANDING</div>
-            <span style="display:inline-block; margin-top:5px; padding:3px 9px; border-radius:var(--usep-radius-pill); font-size:0.74rem; font-weight:800; background:${finalUnlocked ? (g.passed ? 'var(--usep-success-bg, #dcfce7); color:var(--usep-success-dark, #15803d);' : 'var(--usep-danger-bg, #fee2e2); color:var(--usep-danger-dark, #b91c1c);') : 'var(--usep-warning-bg, #fef3c7); color:var(--usep-warning-dark, #92400e);'}">
-              ${finalUnlocked ? escapeHtml(g.status_label || 'ENROLLED') : (surveyCompleted ? 'PENDING FINAL' : 'LOCKED 🔒')}
+            <span style="display:inline-block; margin-top:5px; padding:3px 9px; border-radius:var(--usep-radius-pill); font-size:0.74rem; font-weight:800; background:${finalUnlocked ? (passedSafe ? 'var(--usep-success-bg, #dcfce7); color:var(--usep-success-dark, #15803d);' : 'var(--usep-danger-bg, #fee2e2); color:var(--usep-danger-dark, #b91c1c);') : 'var(--usep-warning-bg, #fef3c7); color:var(--usep-warning-dark, #92400e);'}">
+              ${finalUnlocked ? escapeHtml(statusLabelSafe || 'ENROLLED') : 'LOCKED 🔒'}
             </span>
-            ${!finalUnlocked && !surveyCompleted ? `<div style="font-size:0.66rem; font-weight:700; color:var(--usep-warning-dark, #92400e); margin-top:4px; line-height:1.25;">Complete Course Exit Survey to View Final Grade</div>` : ''}
+            ${finalGradeLocked ? `<div style="font-size:0.66rem; font-weight:700; color:var(--usep-warning-dark, #92400e); margin-top:4px; line-height:1.25;">${escapeHtml(lockShortLabel)}</div>` : ''}
           </div>
         </div>
 
@@ -2550,22 +2986,33 @@
       document.getElementById("perfModalBody").innerHTML = html;
     }
 
-    async function openReviewSyllabusModal(courseId, code, title, faculty) {
+    async function openReviewSyllabusModal(courseId, code, title, faculty, opts) {
+      const o = opts || {};
+      const postBypass = Boolean(o.postBypass) || isCourseBypassApproved(courseId);
+      const signedSource = o.signedSource || (postBypass ? "post_bypass_grade_unlock" : "");
       document.getElementById("reviewModalTitle").textContent = `${code} - ${title}`;
-      document.getElementById("reviewModalSubtitle").textContent = `Faculty: ${faculty || 'Instructor'}`;
-      document.getElementById("reviewPdfLink").href = `/api/courses/${courseId}/export-pdf`;
+      document.getElementById("reviewModalSubtitle").textContent = postBypass
+        ? `Faculty: ${faculty || 'Instructor'} • Approved Locked Syllabus (FM-USeP-MID-07 Unlock)`
+        : `Faculty: ${faculty || 'Instructor'}`;
+      document.getElementById("reviewPdfLink").href = `/api/courses/${encodeURIComponent(courseId)}/export-pdf`;
+      const proceedBtn = document.getElementById("btnProceedToSignFromReview");
+      if (proceedBtn) {
+        proceedBtn.textContent = postBypass
+          ? "✍️ Proceed to Sign FM-USeP-MID-07"
+          : "✍️ Proceed to Sign Acknowledgment";
+      }
       document.getElementById("reviewModalBody").innerHTML = '<div style="text-align:center; padding:30px; color:var(--usep-slate-500);">Loading course syllabus details...</div>';
       document.getElementById("reviewSyllabusBackdrop").style.display = "flex";
 
-      activeReviewCourseData = { courseId, code, title, faculty };
+      activeReviewCourseData = { courseId, code, title, faculty, schedule: o.schedule || "", signedSource };
 
       try {
-        const res = await fetch(`/api/courses/${courseId}`);
+        const res = await fetch(`/api/courses/${encodeURIComponent(courseId)}`);
         if (!res.ok) throw new Error("Failed to load course details");
         const course = await res.json();
         renderReviewSyllabusContent(course);
       } catch (e) {
-        document.getElementById("reviewModalBody").innerHTML = `<div style="color:var(--usep-danger); padding:20px; text-align:center;">Could not load syllabus preview: ${e.message}. You can view the full PDF using the button below.</div>`;
+        document.getElementById("reviewModalBody").innerHTML = `<div style="color:var(--usep-danger); padding:20px; text-align:center;">Could not load syllabus preview: ${escapeHtml(e.message)}. You can view the full PDF using the button below.</div>`;
       }
     }
 
@@ -2575,9 +3022,9 @@
 
     function proceedToSignFromReview() {
       if (!activeReviewCourseData) return;
-      const { courseId, code, title, faculty } = activeReviewCourseData;
+      const { courseId, code, title, faculty, schedule, signedSource } = activeReviewCourseData;
       closeReviewSyllabusModal();
-      openSignModal(courseId, code, title, faculty, '');
+      openSignModal(courseId, code, title, faculty, schedule || '', signedSource || '');
     }
 
     function renderReviewSyllabusContent(doc) {
@@ -3066,6 +3513,7 @@
           pill.textContent = "✓ Exit Survey Done";
           el.replaceWith(pill);
         });
+        applyCardChecklistUpdate(cid, { survey_completed: true });
 
         if (statusEl) {
           statusEl.style.display = "block";

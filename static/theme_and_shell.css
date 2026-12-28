@@ -6518,6 +6518,80 @@ body.sm-body-scroll-lock {
     border-color: #cbd5e1 !important;
     background: #ffffff !important;
   }
+
+  /* Two-step bypass, Student Portal Unlock Checklist & Semester Story Report print resets */
+  .ssr-modal-foot,
+  .ssr-term-select,
+  .ssr-chart-tooltip,
+  .ssr-modal-head button,
+  .sp-unlock-sign-btn,
+  .sp-unlock-survey-btn,
+  .srg-ack-bypass-overlay {
+    display: none !important;
+  }
+
+  .ssr-modal-overlay {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    backdrop-filter: none !important;
+  }
+
+  .ssr-modal-card,
+  .ssr-modal-body {
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    height: auto !important;
+    overflow: visible !important;
+    display: block !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    border-color: #cbd5e1 !important;
+    box-shadow: none !important;
+  }
+
+  .ssr-modal-head,
+  .ssr-headline-banner,
+  .ssr-kpi-card,
+  .ssr-chart-card,
+  .ssr-timeline-strip,
+  .ssr-narrative-grid > *,
+  .ssr-loa-card,
+  .ssr-provisional-banner,
+  .srg-ack-bypass-summary,
+  .sp-unlock-checklist,
+  .sp-unlock-item,
+  .sp-unlock-item--done,
+  .sp-unlock-item--pending,
+  .sp-bypass-notice-pill,
+  .sp-unlock-complete-pill,
+  .wf-bypass-pill,
+  .wf-bypass-pill--pending,
+  .wf-bypass-pill--authorized,
+  .wf-bypass-pill--rejected {
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    border-color: #cbd5e1 !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .ssr-chart-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
+  .sm-term-card--selected {
+    outline: none !important;
+    box-shadow: none !important;
+    border-color: #cbd5e1 !important;
+  }
 }
 
 /* --------------------------------------------------------------------------
@@ -7546,5 +7620,1061 @@ html[data-theme="dark"] .sm-loa-conflict-box {
     left: auto;
     right: 0;
     min-width: 190px;
+  }
+}
+
+/* ==========================================================================
+   9. Two-Step FM-USeP-MID-07 Bypass, Student Portal Unlock Checklist &
+      Semester Storytelling Report Modal (Light, Dark, Mobile 375px)
+   ========================================================================== */
+
+/* --- 9A. Stepper Pills & Dean Authorized Bypass Summary Card --- */
+.wf-bypass-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  white-space: normal;
+  text-align: center;
+  max-width: 100%;
+  margin-top: 4px;
+}
+
+.wf-bypass-pill--pending {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #f59e0b;
+}
+
+.wf-bypass-pill--authorized {
+  background: #eef2ff;
+  color: #3730a3;
+  border-color: #6366f1;
+  box-shadow: inset 3px 0 0 #d97706;
+}
+
+.wf-bypass-pill--rejected {
+  background: #ffe4e6;
+  color: #9f1239;
+  border-color: #f43f5e;
+}
+
+.srg-ack-bypass-summary {
+  margin: 12px 0;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #fffbeb 0%, #eef2ff 100%);
+  border: 1.5px solid #a5b4fc;
+  border-left: 5px solid #d97706;
+  color: #1e293b;
+  font-size: 0.81rem;
+  line-height: 1.45;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
+}
+
+.srg-ack-bypass-summary h4,
+.srg-ack-bypass-summary__title {
+  margin: 0 0 8px 0;
+  font-size: 0.9rem;
+  font-weight: 800;
+  color: #312e81;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.srg-ack-bypass-summary__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px 14px;
+  margin-top: 8px;
+}
+
+.srg-ack-bypass-summary__item {
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  padding: 7px 10px;
+}
+
+.srg-ack-bypass-summary__label {
+  display: block;
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #475569;
+  margin-bottom: 2px;
+}
+
+.srg-ack-bypass-summary__value {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #0f172a;
+  word-break: break-word;
+}
+
+.srg-ack-bypass-summary__reason {
+  margin-top: 9px;
+  padding: 9px 11px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid #6366f1;
+  color: #1e293b;
+  font-size: 0.8rem;
+}
+
+/* Two-Step Bypass Modals */
+.srg-ack-bypass-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10070;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, 0.58);
+  backdrop-filter: blur(2px);
+}
+
+.srg-ack-bypass-card {
+  width: min(680px, 95vw);
+  max-height: 90dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #ffffff;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  box-shadow: 0 24px 48px rgba(15, 23, 42, 0.28);
+}
+
+.srg-ack-bypass-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+  color: #0f172a;
+}
+
+.srg-ack-bypass-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 0.82rem;
+  color: #1e293b;
+}
+
+.srg-ack-bypass-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 12px 18px;
+  background: #f8fafc;
+  border-top: 1px solid #e2e8f0;
+}
+
+.srg-ack-bypass-snapshot {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  color: #1e293b;
+}
+
+.srg-ack-bypass-error {
+  padding: 8px 11px;
+  border-radius: 7px;
+  background: #fef2f2;
+  border: 1px solid #fca5a5;
+  color: #991b1b;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.srg-ack-bypass-unsigned-list {
+  max-height: 180px;
+  overflow-y: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 6px 10px;
+  font-size: 0.77rem;
+}
+
+.srg-ack-bypass-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  border: 1px solid transparent;
+}
+
+.srg-ack-bypass-badge--pending {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #f59e0b;
+}
+
+.srg-ack-bypass-badge--authorized {
+  background: #eef2ff;
+  color: #3730a3;
+  border-color: #6366f1;
+}
+
+.srg-ack-bypass-badge--rejected {
+  background: #ffe4e6;
+  color: #9f1239;
+  border-color: #f43f5e;
+}
+
+.srg-ack-bypass-badge--withdrawn {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #cbd5e1;
+}
+
+/* --- 9B. Student Portal Final Grade Unlock Checklist --- */
+.sp-bypass-notice-pill {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  line-height: 1.38;
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #f59e0b;
+  border-left: 3.5px solid #d97706;
+}
+
+.sp-unlock-complete-pill {
+  margin-top: 10px;
+  padding: 7px 11px;
+  border-radius: 8px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
+}
+
+.sp-unlock-checklist {
+  margin-top: 10px;
+  border-radius: 10px;
+  border: 1.5px solid #f59e0b;
+  background: #fffbeb;
+  color: #1e293b;
+  padding: 10px 12px;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05);
+}
+
+.sp-unlock-checklist--banner {
+  margin-top: 0;
+  padding: 14px 16px;
+  border-width: 2px;
+}
+
+.sp-unlock-checklist--compact {
+  margin-top: 0;
+  padding: 8px 10px;
+  border-width: 1px;
+  border-radius: 8px;
+}
+
+.sp-unlock-checklist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.sp-unlock-checklist-title {
+  font-size: 0.79rem;
+  font-weight: 800;
+  color: #92400e;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sp-unlock-checklist--banner .sp-unlock-checklist-title {
+  font-size: 0.92rem;
+}
+
+.sp-unlock-checklist-count {
+  font-size: 0.7rem;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #fde68a;
+  color: #78350f;
+  border: 1px solid #f59e0b;
+  white-space: nowrap;
+}
+
+.sp-unlock-items {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.sp-unlock-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  font-size: 0.77rem;
+  line-height: 1.38;
+}
+
+.sp-unlock-item--done {
+  background: #f0fdf4;
+  border-color: #86efac;
+  color: #166534;
+}
+
+.sp-unlock-item--pending {
+  background: #ffffff;
+  border-color: #fcd34d;
+  border-left: 3.5px solid #d97706;
+  color: #0f172a;
+}
+
+.sp-unlock-item-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.sp-unlock-check-icon {
+  font-size: 1rem;
+  line-height: 1.15;
+  flex-shrink: 0;
+  font-weight: 800;
+}
+
+.sp-unlock-item--done .sp-unlock-check-icon {
+  color: #15803d;
+}
+
+.sp-unlock-item--pending .sp-unlock-check-icon {
+  color: #b45309;
+}
+
+.sp-unlock-item-copy {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.sp-unlock-item-text {
+  font-weight: 700;
+  font-size: 0.77rem;
+  word-break: break-word;
+}
+
+.sp-unlock-item-desc {
+  font-size: 0.71rem;
+  color: #64748b;
+  margin-top: 2px;
+  line-height: 1.35;
+}
+
+.sp-unlock-item--done .sp-unlock-item-desc {
+  color: #166534;
+  opacity: 0.85;
+}
+
+.sp-unlock-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.sp-unlock-state-tag.is-done {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.69rem;
+  font-weight: 800;
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
+  white-space: nowrap;
+}
+
+.sp-unlock-sign-btn,
+.sp-unlock-survey-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 7px;
+  font-family: inherit;
+  font-size: 0.73rem;
+  font-weight: 800;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.14s ease, box-shadow 0.14s ease;
+  text-align: center;
+}
+
+.sp-unlock-sign-btn {
+  background: #7f1d1d;
+  color: #ffffff;
+  border: 1px solid #991b1b;
+  box-shadow: 0 1px 3px rgba(127, 29, 29, 0.25);
+}
+
+.sp-unlock-sign-btn:hover {
+  background: #991b1b;
+  transform: translateY(-1px);
+}
+
+.sp-unlock-survey-btn {
+  background: #0f766e;
+  color: #ffffff;
+  border: 1px solid #0d9488;
+  box-shadow: 0 1px 3px rgba(15, 118, 110, 0.22);
+}
+
+.sp-unlock-survey-btn:hover {
+  background: #115e59;
+  transform: translateY(-1px);
+}
+
+.sm-unlock-checklist-row td {
+  padding: 6px 10px 10px !important;
+  background: #fffdf5;
+  border-top: none !important;
+}
+
+/* --- 9C. Semester Storytelling Report Modal --- */
+.sm-term-card--selected {
+  border-color: #2563eb !important;
+  box-shadow: 0 0 0 2.5px rgba(37, 99, 235, 0.28), 0 6px 16px rgba(15, 23, 42, 0.09);
+}
+
+.ssr-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10060;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, 0.62);
+  backdrop-filter: blur(3px);
+}
+
+.ssr-modal-card {
+  width: min(1140px, 95vw);
+  max-height: 90dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 14px;
+  background: #f8fafc;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  box-shadow: 0 28px 60px rgba(15, 23, 42, 0.34);
+}
+
+.ssr-modal-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 20px;
+  background: linear-gradient(135deg, #1e3a8a 0%, #7f1d1d 100%);
+  color: #ffffff;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.ssr-modal-head h2,
+.ssr-modal-head h3 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.ssr-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  color: #0f172a;
+}
+
+.ssr-modal-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 20px;
+  background: #ffffff;
+  border-top: 1px solid #e2e8f0;
+}
+
+.ssr-term-select {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.96);
+  color: #0f172a;
+  font-family: inherit;
+  font-size: 0.79rem;
+  font-weight: 700;
+  cursor: pointer;
+  max-width: 100%;
+  outline: none;
+}
+
+.ssr-term-select:focus {
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.35);
+}
+
+.ssr-provisional-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 0.73rem;
+  font-weight: 800;
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #f59e0b;
+}
+
+.ssr-headline-banner {
+  padding: 15px 18px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #ffffff 0%, #eff6ff 100%);
+  border: 1px solid #bfdbfe;
+  border-left: 5px solid #1e3a8a;
+  color: #0f172a;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+}
+
+.ssr-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+}
+
+.ssr-kpi-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-top: 3px solid #1e3a8a;
+  border-radius: 10px;
+  padding: 12px 14px;
+  color: #0f172a;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+  min-width: 0;
+}
+
+.ssr-chart-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.ssr-chart-card {
+  position: relative;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 14px 16px;
+  color: #0f172a;
+  box-shadow: 0 1px 5px rgba(15, 23, 42, 0.04);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.ssr-chart-card svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+}
+
+.ssr-chart-tooltip {
+  position: fixed;
+  z-index: 10100;
+  pointer-events: none;
+  max-width: 280px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid #334155;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.32);
+  font-size: 0.74rem;
+  line-height: 1.4;
+}
+
+.ssr-timeline-strip {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  -webkit-overflow-scrolling: touch;
+}
+
+.ssr-narrative-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.ssr-narrative-grid > * {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 14px 16px;
+  color: #0f172a;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+  min-width: 0;
+}
+
+.ssr-loa-card {
+  padding: 18px 20px;
+  border-radius: 12px;
+  background: #eff6ff;
+  border: 1.5px solid #93c5fd;
+  border-left: 5px solid #2563eb;
+  color: #1e3a8a;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+/* --- 9D. Dark Mode (@media screen ONLY) --- */
+@media screen {
+html[data-theme="dark"] .wf-bypass-pill {
+  background: #1e293b;
+  color: #e2e8f0;
+  border-color: #475569;
+}
+
+html[data-theme="dark"] .wf-bypass-pill--pending {
+  background: rgba(146, 64, 14, 0.34);
+  color: #fde68a;
+  border-color: rgba(251, 191, 36, 0.6);
+}
+
+html[data-theme="dark"] .wf-bypass-pill--authorized {
+  background: rgba(55, 48, 163, 0.38);
+  color: #e0e7ff;
+  border-color: #818cf8;
+  box-shadow: inset 3px 0 0 #fbbf24;
+}
+
+html[data-theme="dark"] .wf-bypass-pill--rejected {
+  background: rgba(159, 18, 57, 0.34);
+  color: #fecdd3;
+  border-color: rgba(251, 113, 133, 0.62);
+}
+
+html[data-theme="dark"] .srg-ack-bypass-summary {
+  background: linear-gradient(135deg, rgba(120, 53, 15, 0.28) 0%, rgba(49, 46, 129, 0.34) 100%);
+  border-color: rgba(129, 140, 248, 0.55);
+  border-left-color: #fbbf24;
+  color: #f1f5f9;
+  box-shadow: 0 4px 12px rgba(2, 6, 23, 0.45);
+}
+
+html[data-theme="dark"] .srg-ack-bypass-summary h4,
+html[data-theme="dark"] .srg-ack-bypass-summary__title {
+  color: #e0e7ff;
+}
+
+html[data-theme="dark"] .srg-ack-bypass-summary__item {
+  background: rgba(15, 23, 42, 0.72);
+  border-color: #334155;
+}
+
+html[data-theme="dark"] .srg-ack-bypass-summary__label {
+  color: #cbd5e1;
+}
+
+html[data-theme="dark"] .srg-ack-bypass-summary__value {
+  color: #f8fafc;
+}
+
+html[data-theme="dark"] .srg-ack-bypass-summary__reason {
+  background: rgba(15, 23, 42, 0.78);
+  border-color: #334155;
+  border-left-color: #818cf8;
+  color: #e2e8f0;
+}
+
+html[data-theme="dark"] .srg-ack-bypass-overlay {
+  background: rgba(2, 6, 23, 0.78);
+}
+
+html[data-theme="dark"] .srg-ack-bypass-card {
+  background: #0f172a;
+  color: #f1f5f9;
+  border-color: #334155;
+  box-shadow: 0 28px 56px rgba(2, 6, 23, 0.68);
+}
+
+html[data-theme="dark"] .srg-ack-bypass-head,
+html[data-theme="dark"] .srg-ack-bypass-foot {
+  background: #162032;
+  border-color: #334155;
+  color: #f8fafc;
+}
+
+html[data-theme="dark"] .srg-ack-bypass-body {
+  color: #e2e8f0;
+}
+
+html[data-theme="dark"] .srg-ack-bypass-snapshot {
+  background: #1e293b;
+  border-color: #334155;
+  color: #f1f5f9;
+}
+
+html[data-theme="dark"] .srg-ack-bypass-error {
+  background: rgba(127, 29, 29, 0.36);
+  border-color: rgba(248, 113, 113, 0.6);
+  color: #fecaca;
+}
+
+html[data-theme="dark"] .srg-ack-bypass-unsigned-list {
+  background: #162032;
+  border-color: #334155;
+  color: #e2e8f0;
+}
+
+html[data-theme="dark"] .srg-ack-bypass-badge--pending {
+  background: rgba(146, 64, 14, 0.34);
+  color: #fde68a;
+  border-color: rgba(251, 191, 36, 0.6);
+}
+
+html[data-theme="dark"] .srg-ack-bypass-badge--authorized {
+  background: rgba(55, 48, 163, 0.38);
+  color: #e0e7ff;
+  border-color: #818cf8;
+}
+
+html[data-theme="dark"] .srg-ack-bypass-badge--rejected {
+  background: rgba(159, 18, 57, 0.34);
+  color: #fecdd3;
+  border-color: rgba(251, 113, 133, 0.62);
+}
+
+html[data-theme="dark"] .srg-ack-bypass-badge--withdrawn {
+  background: #1e293b;
+  color: #cbd5e1;
+  border-color: #475569;
+}
+
+html[data-theme="dark"] .sp-bypass-notice-pill {
+  background: rgba(146, 64, 14, 0.28);
+  color: #fde68a;
+  border-color: rgba(251, 191, 36, 0.52);
+  border-left-color: #fbbf24;
+}
+
+html[data-theme="dark"] .sp-unlock-complete-pill {
+  background: rgba(20, 83, 45, 0.36);
+  color: #bbf7d0;
+  border-color: rgba(74, 222, 128, 0.48);
+}
+
+html[data-theme="dark"] .sp-unlock-checklist {
+  background: rgba(120, 53, 15, 0.22);
+  border-color: rgba(251, 191, 36, 0.52);
+  color: #f1f5f9;
+}
+
+html[data-theme="dark"] .sp-unlock-checklist-title {
+  color: #fde68a;
+}
+
+html[data-theme="dark"] .sp-unlock-checklist-count {
+  background: rgba(180, 83, 9, 0.42);
+  color: #fef3c7;
+  border-color: rgba(251, 191, 36, 0.55);
+}
+
+html[data-theme="dark"] .sp-unlock-item {
+  background: #1e293b;
+  border-color: #334155;
+  color: #f8fafc;
+}
+
+html[data-theme="dark"] .sp-unlock-item--done {
+  background: rgba(20, 83, 45, 0.32);
+  border-color: rgba(74, 222, 128, 0.45);
+  color: #bbf7d0;
+}
+
+html[data-theme="dark"] .sp-unlock-item--pending {
+  background: #1e293b;
+  border-color: rgba(251, 191, 36, 0.45);
+  border-left-color: #fbbf24;
+  color: #f8fafc;
+}
+
+html[data-theme="dark"] .sp-unlock-item--done .sp-unlock-check-icon {
+  color: #4ade80;
+}
+
+html[data-theme="dark"] .sp-unlock-item--pending .sp-unlock-check-icon {
+  color: #fbbf24;
+}
+
+html[data-theme="dark"] .sp-unlock-item-desc {
+  color: #cbd5e1;
+}
+
+html[data-theme="dark"] .sp-unlock-item--done .sp-unlock-item-desc {
+  color: #86efac;
+}
+
+html[data-theme="dark"] .sp-unlock-state-tag.is-done {
+  background: rgba(20, 83, 45, 0.48);
+  color: #bbf7d0;
+  border-color: rgba(74, 222, 128, 0.52);
+}
+
+html[data-theme="dark"] .sp-unlock-sign-btn {
+  background: #991b1b;
+  color: #ffffff;
+  border-color: #f87171;
+}
+
+html[data-theme="dark"] .sp-unlock-sign-btn:hover {
+  background: #b91c1c;
+}
+
+html[data-theme="dark"] .sp-unlock-survey-btn {
+  background: #0f766e;
+  color: #ffffff;
+  border-color: #2dd4bf;
+}
+
+html[data-theme="dark"] .sp-unlock-survey-btn:hover {
+  background: #0d9488;
+}
+
+html[data-theme="dark"] .sm-unlock-checklist-row td {
+  background: #162032;
+}
+
+html[data-theme="dark"] .sm-term-card--selected {
+  border-color: #60a5fa !important;
+  box-shadow: 0 0 0 2.5px rgba(96, 165, 250, 0.34), 0 8px 20px rgba(2, 6, 23, 0.5);
+}
+
+html[data-theme="dark"] .ssr-modal-overlay {
+  background: rgba(2, 6, 23, 0.8);
+}
+
+html[data-theme="dark"] .ssr-modal-card {
+  background: #0b1120;
+  color: #f8fafc;
+  border-color: #334155;
+  box-shadow: 0 30px 64px rgba(2, 6, 23, 0.72);
+}
+
+html[data-theme="dark"] .ssr-modal-body {
+  color: #f1f5f9;
+}
+
+html[data-theme="dark"] .ssr-modal-foot {
+  background: #162032;
+  border-color: #334155;
+}
+
+html[data-theme="dark"] .ssr-term-select {
+  background: #1e293b;
+  color: #f8fafc;
+  border-color: #475569;
+}
+
+html[data-theme="dark"] .ssr-provisional-banner {
+  background: rgba(146, 64, 14, 0.34);
+  color: #fde68a;
+  border-color: rgba(251, 191, 36, 0.58);
+}
+
+html[data-theme="dark"] .ssr-headline-banner {
+  background: linear-gradient(135deg, #1e293b 0%, #162032 100%);
+  border-color: #334155;
+  border-left-color: #60a5fa;
+  color: #f8fafc;
+}
+
+html[data-theme="dark"] .ssr-kpi-card {
+  background: #1e293b;
+  border-color: #334155;
+  border-top-color: #60a5fa;
+  color: #f8fafc;
+}
+
+html[data-theme="dark"] .ssr-chart-card {
+  background: #1e293b;
+  border-color: #334155;
+  color: #f8fafc;
+}
+
+html[data-theme="dark"] .ssr-chart-tooltip {
+  background: #0b1120;
+  color: #f8fafc;
+  border-color: #475569;
+}
+
+html[data-theme="dark"] .ssr-timeline-strip {
+  background: #1e293b;
+  border-color: #334155;
+}
+
+html[data-theme="dark"] .ssr-narrative-grid > * {
+  background: #1e293b;
+  border-color: #334155;
+  color: #f8fafc;
+}
+
+html[data-theme="dark"] .ssr-loa-card {
+  background: rgba(30, 58, 138, 0.3);
+  border-color: rgba(96, 165, 250, 0.48);
+  border-left-color: #60a5fa;
+  color: #dbeafe;
+}
+}
+
+/* --- 9E. Responsive Mobile Layout (375px safe) --- */
+@media (max-width: 820px) {
+  .ssr-chart-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .ssr-modal-overlay,
+  .srg-ack-bypass-overlay {
+    padding: 8px;
+  }
+
+  .ssr-modal-card {
+    width: calc(100vw - 16px);
+    max-height: 94dvh;
+    border-radius: 12px;
+  }
+
+  .ssr-modal-head,
+  .ssr-modal-body,
+  .ssr-modal-foot,
+  .srg-ack-bypass-head,
+  .srg-ack-bypass-body,
+  .srg-ack-bypass-foot {
+    padding: 12px 13px;
+  }
+
+  .ssr-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .ssr-term-select {
+    width: 100%;
+  }
+
+  .srg-ack-bypass-card {
+    width: calc(100vw - 16px);
+    max-height: 92dvh;
+  }
+}
+
+@media (max-width: 480px) {
+  .ssr-kpi-grid,
+  .ssr-narrative-grid,
+  .srg-ack-bypass-summary__grid {
+    grid-template-columns: 1fr;
+  }
+
+  .sp-unlock-item {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .sp-unlock-item-actions,
+  .sp-unlock-sign-btn,
+  .sp-unlock-survey-btn {
+    width: 100%;
+  }
+
+  .ssr-modal-foot {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ssr-modal-foot > * {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .wf-bypass-pill {
+    font-size: 0.66rem;
+    padding: 2px 7px;
   }
 }

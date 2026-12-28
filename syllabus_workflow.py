@@ -18,6 +18,7 @@ import hashlib
 import json
 import logging
 import re
+import uuid
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -120,9 +121,27 @@ SECTION_LEVEL_META_FIELDS = {"section", "schedule", "room", "transmutation_base"
 # Metadata fields belonging to the Step 7 CLO Report / Course Assessment Plan (editable post-approval)
 CLO_REPORT_META_FIELDS = {"course_assessment_plan", "clo_report_data", "clo_report_synced_hash", "clo_report_notes"}
 
+# Two-step FM-USeP-MID-07 Student Acknowledgment Bypass constants
+BYPASS_TYPE_MID07_ACK = "FM-USeP-MID-07_ACKNOWLEDGMENT"
+ACK_BYPASS_REASON_CATEGORIES = (
+    "Academic Calendar / Deadline Urgency",
+    "Late Roster Encoding",
+    "Technical / Access Barrier",
+    "Administrative Directive",
+    "Other",
+)
+ACK_BYPASS_MIN_REASON_LEN = 15
+_TRIVIAL_ACK_BYPASS_REASONS = {
+    "n/a", "na", "none", "nil", "test", "bypass", "urgent", "ok", "tbd", "-",
+}
+
 
 def _now() -> str:
     return time_utils.now_iso()
+
+
+def _now_pst() -> str:
+    return time_utils.format_pst(time_utils.now_manila(), "%b %d, %Y %I:%M:%S %p PST")
 
 BOTTLENECK_SLA_DAYS = 3.0
 
@@ -446,6 +465,9 @@ def default_workflow() -> Dict[str, Any]:
         "last_bypass_at": None,
         "last_bypass_by": None,
         "change_bypass_log": [],
+        "ack_bypass": None,
+        "approved_under_ack_bypass": False,
+        "ack_rate_at_bypass": None,
         "signatures": [],  # current-cycle signatures [{step, role, username, full_name, title, decision, remarks, signed_at, signature_data, content_hash}]
         "checklist": {"responses": {}, "comments": {}, "overall_recommendation": "", "general_remarks": "",
                       "updated_by": None, "updated_at": None},
@@ -1619,6 +1641,582 @@ def sync_student_ack_threshold_transition(
 
     return True, stats
 
+
+# --------------------------------------------------------------------------
+# Two-Step FM-USeP-MID-07 Student Acknowledgment Bypass & Grade Gate
+# --------------------------------------------------------------------------
+def is_valid_admin_for_ack_bypass(user: Optional[Dict[str, Any]]) -> bool:
+    """Strictly require role == 'admin' or is_admin is True."""
+    if not isinstance(user, dict):
+        return False
+    return str(user.get("role") or "").strip().lower() == "admin" or user.get("is_admin") is True
+
+
+def _course_program_code(doc: Optional[Dict[str, Any]]) -> str:
+    if not isinstance(doc, dict):
+        return ""
+    bp = doc.get("blueprint") if isinstance(doc.get("blueprint"), dict) else {}
+    meta = bp.get("metadata") if isinstance(bp.get("metadata"), dict) else {}
+    return str(
+        meta.get("program_code")
+        or doc.get("program_code")
+        or doc.get("program")
+        or ""
+    ).strip().upper()
+
+
+def is_assigned_program_head_for_course(user: Optional[Dict[str, Any]], doc: Optional[Dict[str, Any]]) -> bool:
+    """
+    Strictly require 'program_head' in workflow roles AND in_scope for the course's program code
+    (normalizing 'EE' <-> 'BSEE', 'CE' <-> 'BSCE', etc.).
+    Rejects cross-program PH, untagged faculty, students, and does NOT let admin bypass the PH role check.
+    """
+    if not isinstance(user, dict) or not isinstance(doc, dict):
+        return False
+    if str(user.get("role") or "").strip().lower() == "student":
+        return False
+    if "program_head" not in _user_workflow_roles(user):
+        return False
+    doc_prog = _course_program_code(doc)
+    raw_progs = [str(p or "").strip().upper() for p in (user.get("program_codes") or []) if str(p or "").strip()]
+    if not raw_progs or "*" in raw_progs:
+        return True
+    if not doc_prog:
+        return False
+    if doc_prog in raw_progs:
+        return True
+    try:
+        import cdio_iga_engine
+        norm_doc = cdio_iga_engine.normalize_program_bs(doc_prog)
+        norm_user = {cdio_iga_engine.normalize_program_bs(p) for p in raw_progs}
+        if norm_doc and norm_doc != "ALL" and norm_doc in norm_user:
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def has_valid_authorized_ack_bypass(doc: Optional[Dict[str, Any]]) -> bool:
+    """
+    True iff wf['ack_bypass'] matches the current cycle, has bypass_status == 'authorized_by_program_head',
+    and contains non-empty bypass_reason, program_head_authorized_by, and program_head_authorized_at_pst.
+    """
+    if not isinstance(doc, dict):
+        return False
+    wf = doc.get("workflow") if isinstance(doc.get("workflow"), dict) else {}
+    ab = wf.get("ack_bypass")
+    if not isinstance(ab, dict):
+        return False
+    try:
+        ab_cycle = int(ab.get("cycle") or 0)
+        wf_cycle = int(wf.get("cycle", 1) or 1)
+    except (TypeError, ValueError):
+        return False
+    if ab_cycle != wf_cycle:
+        return False
+    if ab.get("bypass_status") != "authorized_by_program_head":
+        return False
+    return bool(
+        str(ab.get("bypass_reason") or "").strip()
+        and str(ab.get("program_head_authorized_by") or "").strip()
+        and str(ab.get("program_head_authorized_at_pst") or "").strip()
+    )
+
+
+def get_unsigned_students_for_ack(doc: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Returns active enrolled students who have not yet signed FM-USeP-MID-07.
+    Each entry: {student_id, name, program_year, email}.
+    """
+    if not isinstance(doc, dict):
+        return []
+    bp = doc.get("blueprint") if isinstance(doc.get("blueprint"), dict) else {}
+    students = bp.get("students") or []
+    removed_ids = {
+        normalize_student_ack_id(x)
+        for x in (bp.get("removed_student_ids") or [])
+        if normalize_student_ack_id(x)
+    }
+    _unique_acks, ack_ids, ack_names = _collect_active_student_acknowledgments(doc)
+
+    unsigned: List[Dict[str, Any]] = []
+    seen_ids: set = set()
+    seen_names: set = set()
+
+    for st in students:
+        if not isinstance(st, dict):
+            continue
+        raw_sid = str(st.get("student_id") or "").strip()
+        nid = normalize_student_ack_id(raw_sid)
+        if nid and nid in removed_ids:
+            continue
+        name_variants = _student_name_variants(st)
+        if nid:
+            if nid in seen_ids:
+                continue
+            seen_ids.add(nid)
+            seen_names.update(name_variants)
+        elif name_variants:
+            if any(nv in seen_names for nv in name_variants):
+                continue
+            seen_names.update(name_variants)
+        else:
+            continue
+
+        if (nid and nid in ack_ids) or any(nv in ack_names for nv in name_variants):
+            continue
+
+        display_name = (
+            str(st.get("name") or st.get("student_name") or "").strip()
+            or f"{str(st.get('last_name') or '').strip()}, {str(st.get('first_name') or '').strip()}".strip(", ")
+            or str(st.get("last_name") or "").strip()
+            or raw_sid
+        )
+        unsigned.append({
+            "student_id": raw_sid,
+            "name": display_name,
+            "program_year": str(st.get("program_year") or "").strip(),
+            "email": str(st.get("email") or "").strip(),
+        })
+    return unsigned
+
+
+def _validate_ack_bypass_reason(reason_category: Any, bypass_reason: Any, confirmed: Any) -> Tuple[str, str]:
+    cat_clean = str(reason_category or "").strip()
+    if cat_clean not in ACK_BYPASS_REASON_CATEGORIES:
+        raise WorkflowError(
+            "Please select a valid bypass reason category: "
+            + ", ".join(ACK_BYPASS_REASON_CATEGORIES)
+            + "."
+        )
+    reason_clean = str(bypass_reason or "").strip()
+    reason_norm = re.sub(r"\s+", " ", reason_clean).lower()
+    if not reason_clean or reason_norm in _TRIVIAL_ACK_BYPASS_REASONS or len(reason_clean) < ACK_BYPASS_MIN_REASON_LEN:
+        raise WorkflowError(
+            f"A substantive bypass justification of at least {ACK_BYPASS_MIN_REASON_LEN} characters is required "
+            "(trivial entries such as 'N/A', 'none', 'test', or 'urgent' are not accepted)."
+        )
+    if confirmed is not True:
+        raise WorkflowError(
+            "Please confirm submitting this FM-USeP-MID-07 bypass request with the stated justification."
+        )
+    return cat_clean, reason_clean
+
+
+def request_student_ack_bypass(
+    doc: Dict[str, Any],
+    user: Dict[str, Any],
+    reason_category: str,
+    bypass_reason: str,
+    memo_ref: str = "",
+    confirmed: bool = False,
+) -> Dict[str, Any]:
+    """
+    Step 1 of Two-Step FM-USeP-MID-07 Bypass:
+    Admin files a bypass request for Program Head authorization. Does NOT send to Dean.
+    Never fabricates or alters real student_acknowledgments.
+    """
+    if not is_valid_admin_for_ack_bypass(user):
+        raise PermissionError("Only a system administrator can request an FM-USeP-MID-07 acknowledgment bypass.")
+
+    wf = get_workflow(doc)
+    if wf.get("status") != "for_student_acknowledgment":
+        raise WorkflowError(
+            f"Student acknowledgment bypass can only be requested while in 'for_student_acknowledgment' "
+            f"(current status: {status_label(wf.get('status') or '')})."
+        )
+
+    stats = get_student_acknowledgment_stats(doc)
+    if stats.get("meets_threshold"):
+        raise WorkflowError(
+            "Student acknowledgment has already reached the required 80% threshold; bypass is not needed."
+        )
+
+    cur_cycle = int(wf.get("cycle", 1) or 1)
+    existing = wf.get("ack_bypass")
+    if (
+        isinstance(existing, dict)
+        and int(existing.get("cycle") or 0) == cur_cycle
+        and existing.get("bypass_status") == "pending_program_head"
+    ):
+        raise WorkflowConflictError(
+            "An overlapping FM-USeP-MID-07 bypass request is already pending Program Head authorization for this cycle."
+        )
+
+    cat_clean, reason_clean = _validate_ack_bypass_reason(reason_category, bypass_reason, confirmed)
+    memo_clean = str(memo_ref or "").strip()
+
+    now_iso = _now()
+    now_pst = _now_pst()
+    bypass_id = f"ACKBYP-{cur_cycle}-{uuid.uuid4().hex[:8].upper()}"
+    req_by = str(user.get("username") or "").strip()
+    req_by_name = str(user.get("full_name") or req_by).strip()
+    req_by_role = str(user.get("position_title") or user.get("role") or "admin").strip()
+    assigned_prog = _course_program_code(doc)
+
+    ack_bypass = {
+        "bypass_id": bypass_id,
+        "bypass_type": BYPASS_TYPE_MID07_ACK,
+        "cycle": cur_cycle,
+        "bypass_status": "pending_program_head",
+        "status_label": "Pending Program Head Authorization",
+        "actual_ack_count": stats["total_acknowledged"],
+        "total_enrolled": stats["total_students"],
+        "actual_ack_pct": stats["percentage"],
+        "min_required": stats["min_required"],
+        "reason_category": cat_clean,
+        "bypass_reason": reason_clean,
+        "memo_ref": memo_clean,
+        "requested_by": req_by,
+        "requested_by_name": req_by_name,
+        "requested_by_role": req_by_role,
+        "requested_at": now_iso,
+        "requested_at_pst": now_pst,
+        "assigned_program_code": assigned_prog,
+        "program_head_authorized_by": None,
+        "program_head_authorized_by_name": None,
+        "program_head_program_code": None,
+        "program_head_authorized_at_pst": None,
+        "decision_remarks": "",
+        "decided_by": None,
+        "decided_by_name": None,
+        "decided_at_pst": None,
+    }
+    wf["ack_bypass"] = ack_bypass
+
+    wf.setdefault("change_bypass_log", []).append({
+        "action": "ack_bypass_requested",
+        "bypass_id": bypass_id,
+        "bypass_type": BYPASS_TYPE_MID07_ACK,
+        "status": "Pending Program Head Authorization",
+        "cycle": cur_cycle,
+        "actual_ack_count": stats["total_acknowledged"],
+        "total_enrolled": stats["total_students"],
+        "actual_ack_pct": stats["percentage"],
+        "min_required": stats["min_required"],
+        "reason_category": cat_clean,
+        "bypass_reason": reason_clean,
+        "memo_ref": memo_clean,
+        "requested_by": req_by,
+        "requested_by_name": req_by_name,
+        "requested_by_role": req_by_role,
+        "timestamp": now_iso,
+        "timestamp_pst": now_pst,
+        "remarks": reason_clean,
+    })
+
+    _log(
+        wf,
+        req_by,
+        "ack_bypass_requested",
+        remarks=(
+            f"Requested FM-USeP-MID-07 bypass ({stats['total_acknowledged']}/{stats['total_students']}, "
+            f"{stats['percentage']}%) [{cat_clean}]: {reason_clean}"
+        ),
+        step="student_ack",
+    )
+    # Keep wf["status"] == "for_student_acknowledgment" (do NOT send to Dean yet)
+    _sync_doc_workflow_flags(doc, wf)
+    return wf
+
+
+def withdraw_student_ack_bypass(doc: Dict[str, Any], user: Dict[str, Any], reason: str = "") -> Dict[str, Any]:
+    """Allows an Admin to withdraw an active pending_program_head acknowledgment bypass request."""
+    if not is_valid_admin_for_ack_bypass(user):
+        raise PermissionError("Only a system administrator can withdraw an FM-USeP-MID-07 bypass request.")
+
+    wf = get_workflow(doc)
+    cur_cycle = int(wf.get("cycle", 1) or 1)
+    ab = wf.get("ack_bypass")
+    if (
+        not isinstance(ab, dict)
+        or int(ab.get("cycle") or 0) != cur_cycle
+        or ab.get("bypass_status") != "pending_program_head"
+    ):
+        raise WorkflowError("There is no active pending student acknowledgment bypass request to withdraw.")
+
+    now_iso = _now()
+    now_pst = _now_pst()
+    actor_uname = str(user.get("username") or "").strip()
+    actor_name = str(user.get("full_name") or actor_uname).strip()
+    clean_reason = str(reason or "").strip()
+
+    ab["bypass_status"] = "withdrawn"
+    ab["status_label"] = "Withdrawn"
+    ab["decided_by"] = actor_uname
+    ab["decided_by_name"] = actor_name
+    ab["decided_at_pst"] = now_pst
+    ab["decision_remarks"] = clean_reason
+
+    wf.setdefault("change_bypass_log", []).append({
+        "action": "ack_bypass_withdrawn",
+        "bypass_id": ab.get("bypass_id"),
+        "bypass_type": BYPASS_TYPE_MID07_ACK,
+        "status": "Withdrawn",
+        "cycle": cur_cycle,
+        "actual_ack_count": ab.get("actual_ack_count"),
+        "total_enrolled": ab.get("total_enrolled"),
+        "actual_ack_pct": ab.get("actual_ack_pct"),
+        "min_required": ab.get("min_required"),
+        "reason_category": ab.get("reason_category", ""),
+        "bypass_reason": ab.get("bypass_reason", ""),
+        "memo_ref": ab.get("memo_ref", ""),
+        "requested_by": ab.get("requested_by"),
+        "requested_by_name": ab.get("requested_by_name"),
+        "decided_by": actor_uname,
+        "decided_by_name": actor_name,
+        "remarks": clean_reason,
+        "timestamp": now_iso,
+        "timestamp_pst": now_pst,
+    })
+
+    _log(
+        wf,
+        actor_uname,
+        "ack_bypass_withdrawn",
+        remarks=clean_reason or "Pending FM-USeP-MID-07 bypass request withdrawn by administrator.",
+        step="student_ack",
+    )
+    wf["status"] = "for_student_acknowledgment"
+    _sync_doc_workflow_flags(doc, wf)
+    return wf
+
+
+def _canonical_username(uname: Any) -> str:
+    raw = str(uname or "").strip()
+    if not raw:
+        return ""
+    try:
+        import auth
+        return str(auth.LEGACY_USERNAME_ALIASES.get(raw, raw)).strip().lower()
+    except Exception:
+        return raw.lower()
+
+
+def decide_student_ack_bypass(
+    doc: Dict[str, Any],
+    user: Dict[str, Any],
+    decision: str,
+    remarks: str = "",
+    confirmed: bool = False,
+) -> Dict[str, Any]:
+    """
+    Step 2 of Two-Step FM-USeP-MID-07 Bypass:
+    Assigned Program Head authorizes (endorsing to Dean) or rejects (keeping at student ack).
+    Enforces strict two-party authorization (requester cannot authorize their own request).
+    """
+    decision_clean = str(decision or "").strip().lower()
+    if decision_clean not in ("authorize", "reject"):
+        raise WorkflowError("Invalid decision. Must be 'authorize' or 'reject'.")
+
+    if not is_assigned_program_head_for_course(user, doc):
+        raise PermissionError(
+            "Only the assigned Program Head for this course's program can decide this FM-USeP-MID-07 bypass request."
+        )
+
+    wf = get_workflow(doc)
+    cur_cycle = int(wf.get("cycle", 1) or 1)
+    ab = wf.get("ack_bypass")
+    if wf.get("status") != "for_student_acknowledgment":
+        raise WorkflowError(
+            f"Bypass decision requires status 'for_student_acknowledgment' "
+            f"(current status: {status_label(wf.get('status') or '')})."
+        )
+    if (
+        not isinstance(ab, dict)
+        or int(ab.get("cycle") or 0) != cur_cycle
+        or ab.get("bypass_status") != "pending_program_head"
+    ):
+        raise WorkflowError("There is no active pending student acknowledgment bypass request for this cycle.")
+
+    caller_uname = str(user.get("username") or "").strip()
+    req_uname = str(ab.get("requested_by") or "").strip()
+    if caller_uname and req_uname and (
+        caller_uname.lower() == req_uname.lower()
+        or _canonical_username(caller_uname) == _canonical_username(req_uname)
+    ):
+        raise PermissionError(
+            "Two-party authorization is required: the same user cannot both request and authorize this bypass."
+        )
+
+    now_iso = _now()
+    now_pst = _now_pst()
+    caller_name = str(user.get("full_name") or caller_uname).strip()
+    clean_remarks = str(remarks or "").strip()
+
+    user_progs = [str(p).strip().upper() for p in (user.get("program_codes") or []) if str(p).strip()]
+    ph_prog = str(ab.get("assigned_program_code") or "").strip().upper() or (user_progs[0] if user_progs else "")
+
+    if decision_clean == "authorize":
+        if confirmed is not True:
+            raise WorkflowError(
+                "Please confirm authorization before endorsing this bypassed syllabus to the Dean."
+            )
+        ab["bypass_status"] = "authorized_by_program_head"
+        ab["status_label"] = "Authorized & Endorsed to Dean"
+        ab["program_head_authorized_by"] = caller_uname
+        ab["program_head_authorized_by_name"] = caller_name
+        ab["program_head_program_code"] = ph_prog
+        ab["program_head_authorized_at_pst"] = now_pst
+        ab["decision_remarks"] = clean_remarks
+        ab["decided_by"] = caller_uname
+        ab["decided_by_name"] = caller_name
+        ab["decided_at_pst"] = now_pst
+
+        wf["status"] = "for_dean_approval"
+        wf["status_label"] = STATUS_LABELS["for_dean_approval"]
+        wf["step_entered_at"] = now_iso
+        _sync_doc_workflow_flags(doc, wf)
+
+        wf.setdefault("change_bypass_log", []).append({
+            "action": "ack_bypass_authorized",
+            "bypass_id": ab.get("bypass_id"),
+            "bypass_type": BYPASS_TYPE_MID07_ACK,
+            "status": "Authorized & Endorsed to Dean",
+            "cycle": cur_cycle,
+            "actual_ack_count": ab.get("actual_ack_count"),
+            "total_enrolled": ab.get("total_enrolled"),
+            "actual_ack_pct": ab.get("actual_ack_pct"),
+            "min_required": ab.get("min_required"),
+            "reason_category": ab.get("reason_category", ""),
+            "bypass_reason": ab.get("bypass_reason", ""),
+            "memo_ref": ab.get("memo_ref", ""),
+            "requested_by": ab.get("requested_by"),
+            "requested_by_name": ab.get("requested_by_name"),
+            "authorized_by": caller_uname,
+            "authorized_by_name": caller_name,
+            "program_code": ph_prog,
+            "remarks": clean_remarks,
+            "timestamp": now_iso,
+            "timestamp_pst": now_pst,
+        })
+        _log(
+            wf,
+            caller_uname,
+            "ack_bypass_authorized",
+            remarks=clean_remarks or (
+                f"Program Head authorized FM-USeP-MID-07 bypass "
+                f"({ab.get('actual_ack_count')}/{ab.get('total_enrolled')}, {ab.get('actual_ack_pct')}%) "
+                f"and endorsed to Dean."
+            ),
+            step="program_head",
+        )
+        return wf
+
+    # Reject
+    if not clean_remarks:
+        raise WorkflowError("Please provide remarks explaining why this bypass request was rejected.")
+
+    ab["bypass_status"] = "rejected_by_program_head"
+    ab["status_label"] = "Rejected"
+    ab["decision_remarks"] = clean_remarks
+    ab["decided_by"] = caller_uname
+    ab["decided_by_name"] = caller_name
+    ab["decided_at_pst"] = now_pst
+
+    wf["status"] = "for_student_acknowledgment"
+    _sync_doc_workflow_flags(doc, wf)
+
+    wf.setdefault("change_bypass_log", []).append({
+        "action": "ack_bypass_rejected",
+        "bypass_id": ab.get("bypass_id"),
+        "bypass_type": BYPASS_TYPE_MID07_ACK,
+        "status": "Rejected",
+        "cycle": cur_cycle,
+        "actual_ack_count": ab.get("actual_ack_count"),
+        "total_enrolled": ab.get("total_enrolled"),
+        "actual_ack_pct": ab.get("actual_ack_pct"),
+        "min_required": ab.get("min_required"),
+        "reason_category": ab.get("reason_category", ""),
+        "bypass_reason": ab.get("bypass_reason", ""),
+        "memo_ref": ab.get("memo_ref", ""),
+        "requested_by": ab.get("requested_by"),
+        "requested_by_name": ab.get("requested_by_name"),
+        "decided_by": caller_uname,
+        "decided_by_name": caller_name,
+        "program_code": ph_prog,
+        "remarks": clean_remarks,
+        "timestamp": now_iso,
+        "timestamp_pst": now_pst,
+    })
+    _log(
+        wf,
+        caller_uname,
+        "ack_bypass_rejected",
+        remarks=f"Program Head rejected FM-USeP-MID-07 bypass request: {clean_remarks}",
+        step="program_head",
+    )
+    return wf
+
+
+def student_has_signed_acknowledgment(doc: Optional[Dict[str, Any]], student_id: Any) -> bool:
+    """Checks whether normalized student_id exists in the course's active student acknowledgments."""
+    nid = normalize_student_ack_id(student_id)
+    if not nid or not isinstance(doc, dict):
+        return False
+    _unique_acks, ack_ids, _ack_names = _collect_active_student_acknowledgments(doc)
+    return nid in ack_ids
+
+
+def evaluate_student_final_grade_gate(
+    doc: Optional[Dict[str, Any]],
+    student_id: Any,
+    survey_completed: bool,
+) -> Dict[str, Any]:
+    """
+    Evaluates whether a student's Final Grade is locked or unlocked.
+    - Always requires Course Exit Survey completion.
+    - When syllabus was approved under an FM-USeP-MID-07 bypass, ALSO requires
+      the student to personally sign FM-USeP-MID-07 before final grade unlock.
+    """
+    course_doc = doc if isinstance(doc, dict) else {}
+    wf = course_doc.get("workflow") if isinstance(course_doc.get("workflow"), dict) else {}
+    cid = str(course_doc.get("course_id") or course_doc.get("id") or "").strip()
+
+    approved_under_bypass = bool(
+        (course_doc.get("approved_under_ack_bypass") is True)
+        or (wf.get("approved_under_ack_bypass") is True)
+    )
+    ack_signed = student_has_signed_acknowledgment(course_doc, student_id)
+    survey_done = bool(survey_completed)
+
+    missing_requirements: List[Dict[str, Any]] = [
+        {
+            "id": "course_exit_survey",
+            "label": "Complete Course Exit Survey",
+            "completed": survey_done,
+            "action_type": "exit_survey",
+            "action_route": f"/api/student/courses/{cid}/exit-survey" if cid else "/student/dashboard",
+        }
+    ]
+    if approved_under_bypass:
+        missing_requirements.append({
+            "id": "fm_usep_mid07_ack",
+            "label": "Sign Course Syllabus Student Acknowledgment (FM-USeP-MID-07)",
+            "description": "Required because this course syllabus was approved prior to full student acknowledgment.",
+            "completed": bool(ack_signed),
+            "action_type": "sign_ack",
+            "action_route": "/api/student/sign-acknowledgment",
+        })
+
+    lock_reason_codes: List[str] = []
+    if approved_under_bypass and not ack_signed:
+        lock_reason_codes.append("BYPASS_ACK_SIGNATURE_REQUIRED")
+    if not survey_done:
+        lock_reason_codes.append("COURSE_EXIT_SURVEY_REQUIRED")
+
+    final_grade_locked = bool(lock_reason_codes)
+    return {
+        "approved_under_ack_bypass": approved_under_bypass,
+        "ack_signed": bool(ack_signed),
+        "survey_completed": survey_done,
+        "final_grade_locked": final_grade_locked,
+        "final_grade_unlocked": not final_grade_locked,
+        "lock_reason_code": lock_reason_codes[0] if lock_reason_codes else None,
+        "lock_reason_codes": lock_reason_codes,
+        "missing_requirements": missing_requirements,
+    }
+
 # --------------------------------------------------------------------------
 # Syllabus diff, change detection, bypass audit log & inspection payload
 # --------------------------------------------------------------------------
@@ -2234,10 +2832,10 @@ def sign(
             payload={"conflict": True, "reason": "changes_detected_since_submission", **change_info},
         )
 
-    # 80% Student Acknowledgment Threshold Enforcement
+    # 80% Student Acknowledgment Threshold Enforcement (allow only with valid PH-authorized bypass)
     if step["key"] == "student_ack" and decision == "approve":
         stats = get_student_acknowledgment_stats(doc)
-        if not stats["meets_threshold"]:
+        if not stats["meets_threshold"] and not has_valid_authorized_ack_bypass(doc):
             raise WorkflowError(
                 f"Cannot endorse syllabus to Dean: Student acknowledgment has not reached the required 80% threshold "
                 f"({stats['total_acknowledged']}/{stats['total_students']} signed, {stats['percentage']}%. "
@@ -2246,7 +2844,7 @@ def sign(
 
     if step["key"] == "dean" and decision == "approve":
         stats = get_student_acknowledgment_stats(doc)
-        if not stats["meets_threshold"]:
+        if not stats["meets_threshold"] and not has_valid_authorized_ack_bypass(doc):
             raise WorkflowError(
                 f"Cannot sign/approve syllabus: Student acknowledgment has not reached the required 80% threshold "
                 f"({stats['total_acknowledged']}/{stats['total_students']} signed, {stats['percentage']}%. "
@@ -2388,6 +2986,40 @@ def sign(
         wf["step_entered_at"] = None
         if has_inspection and effective_inspected_at:
             wf["dean_inspected_at"] = effective_inspected_at
+
+        stats_at_approval = get_student_acknowledgment_stats(doc)
+        ack_byp = wf.get("ack_bypass")
+        byp_authorized = has_valid_authorized_ack_bypass(doc) or (
+            isinstance(ack_byp, dict)
+            and int(ack_byp.get("cycle") or 0) == int(wf.get("cycle", 1) or 1)
+            and ack_byp.get("bypass_status") == "authorized_by_program_head"
+        )
+        if not stats_at_approval["meets_threshold"] and byp_authorized:
+            wf["approved_under_ack_bypass"] = True
+            doc["approved_under_ack_bypass"] = True
+            if not wf.get("ack_rate_at_bypass"):
+                byp_dict = ack_byp if isinstance(ack_byp, dict) else {}
+                rate_snap = {
+                    "actual_ack_count": byp_dict.get("actual_ack_count", stats_at_approval["total_acknowledged"]),
+                    "total_enrolled": byp_dict.get("total_enrolled", stats_at_approval["total_students"]),
+                    "actual_ack_pct": byp_dict.get("actual_ack_pct", stats_at_approval["percentage"]),
+                    "min_required": byp_dict.get("min_required", stats_at_approval["min_required"]),
+                    "reason_category": byp_dict.get("reason_category", ""),
+                    "bypass_reason": byp_dict.get("bypass_reason", ""),
+                    "memo_ref": byp_dict.get("memo_ref", ""),
+                    "requested_by": byp_dict.get("requested_by"),
+                    "requested_by_name": byp_dict.get("requested_by_name"),
+                    "requested_at_pst": byp_dict.get("requested_at_pst"),
+                    "authorized_by": byp_dict.get("program_head_authorized_by"),
+                    "authorized_by_name": byp_dict.get("program_head_authorized_by_name"),
+                    "program_code": byp_dict.get("program_head_program_code") or byp_dict.get("assigned_program_code") or "",
+                    "decision_remarks": byp_dict.get("decision_remarks", ""),
+                    "decided_at_pst": byp_dict.get("program_head_authorized_at_pst") or byp_dict.get("decided_at_pst"),
+                    "stamped_at_pst": _now_pst(),
+                }
+                wf["ack_rate_at_bypass"] = copy.deepcopy(rate_snap)
+                doc["ack_rate_at_bypass"] = copy.deepcopy(rate_snap)
+
         _sync_doc_workflow_flags(doc, wf)
         _log(wf, user["username"], "approved", step=step["key"])
         try:
@@ -2434,8 +3066,14 @@ def public_view(doc: Dict[str, Any]) -> Dict[str, Any]:
     change_info = detect_review_changes(doc)
     author_sig_snap = resolve_author_signature_snapshot(doc)
     eval_validation = validate_evaluation_form_completion(doc)
+    ack_bypass = wf.get("ack_bypass")
+    approved_under_ack_bypass = bool(
+        (wf.get("approved_under_ack_bypass") is True)
+        or (doc.get("approved_under_ack_bypass") is True)
+    )
+    ack_rate_at_bypass = wf.get("ack_rate_at_bypass") or doc.get("ack_rate_at_bypass")
 
-    return {
+    pub_dict: Dict[str, Any] = {
         "authors": authors,
         "author_submissions": author_submissions,
         "author_signature_snapshot": author_sig_snap,
@@ -2479,6 +3117,9 @@ def public_view(doc: Dict[str, Any]) -> Dict[str, Any]:
         "change_bypass_log": wf.get("change_bypass_log") or [],
         "last_bypass_at": wf.get("last_bypass_at"),
         "last_bypass_by": wf.get("last_bypass_by"),
+        "ack_bypass": copy.deepcopy(ack_bypass) if isinstance(ack_bypass, dict) else None,
+        "approved_under_ack_bypass": approved_under_ack_bypass,
+        "ack_rate_at_bypass": copy.deepcopy(ack_rate_at_bypass) if isinstance(ack_rate_at_bypass, dict) else None,
         "assigned_committee": wf.get("assigned_committee"),
         "assigned_committee_name": wf.get("assigned_committee_name"),
         "submission_notes": wf.get("submission_notes"),
@@ -2495,6 +3136,9 @@ def public_view(doc: Dict[str, Any]) -> Dict[str, Any]:
         "is_revision_pending": wf.get("status") in REVISION_STATUSES,
         "steps": [{"key": s["key"], "label": s["label"], "action_label": s["action_label"], "role": s["role"]} for s in WORKFLOW_STEPS],
     }
+    if isinstance(ack_bypass, dict):
+        pub_dict["unsigned_students"] = get_unsigned_students_for_ack(doc)
+    return pub_dict
 
 
 def build_inspection_payload(doc: Dict[str, Any]) -> Dict[str, Any]:
@@ -2525,6 +3169,10 @@ def build_inspection_payload(doc: Dict[str, Any]) -> Dict[str, Any]:
         "terms": copy.deepcopy(bp.get("terms") or []),
         "tos": copy.deepcopy(bp.get("tos") if bp.get("tos") is not None else course_doc.get("tos")),
         "student_ack_stats": wf_pub.get("student_ack_stats") or get_student_acknowledgment_stats(course_doc),
+        "ack_bypass": wf_pub.get("ack_bypass"),
+        "approved_under_ack_bypass": bool(wf_pub.get("approved_under_ack_bypass")),
+        "ack_rate_at_bypass": wf_pub.get("ack_rate_at_bypass"),
+        "unsigned_students": get_unsigned_students_for_ack(course_doc),
         "author_signature_snapshot": wf_pub.get("author_signature_snapshot") or resolve_author_signature_snapshot(course_doc),
         "evaluation_validation": wf_pub.get("evaluation_validation") or validate_evaluation_form_completion(course_doc),
         "workflow": wf_pub,

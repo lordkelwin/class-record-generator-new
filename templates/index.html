@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" sizes="192x192" href="{{ url_for('static', filename='icons/icon-192.png') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='usep-design-tokens.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='iga_cdio_dashboards.css') }}" />
-  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css', v='20261229a') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css', v='20261229b') }}" />
   <script src="/static/auth_session_cleanup.js"></script>
   <style>
     :root {
@@ -4378,6 +4378,7 @@
           <button type="button" class="btn btn-outline-primary btn-sm" onclick="exportAcknowledgmentPdf()" title="Download official controlled form FM-USeP-MID-07">
             📄 Download FM-USeP-MID-07 (.pdf)
           </button>
+          <span id="studentAckBypassActions" style="display:inline-flex; gap:6px; align-items:center; flex-wrap:wrap;"></span>
         </div>
       </div>
       <div style="padding-top:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
@@ -4388,6 +4389,7 @@
           Form Control: <strong>FM-USeP-MID-07</strong> (Rev. 00, Eff. 18 Aug 2026)
         </div>
       </div>
+      <div id="studentAckBypassStatusBanner" style="display:none; margin-top:8px;"></div>
       <div id="studentAckListContainer" style="margin-top:10px; max-height:220px; overflow-y:auto; border:1px solid #e2e8f0; border-radius:6px; background:#f8fafc;">
         <!-- Filled by renderStudentAcknowledgments -->
       </div>
@@ -18371,14 +18373,21 @@
           const totalEnrolled = ackStats.total_students;
           const totalAck = ackStats.total_acknowledged;
           const pendingCount = ackStats.pending_count;
+          const ackBypass = wf.ack_bypass || null;
+          const bypassPillHtml = (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.renderAckBypassBadgeHtml === "function")
+            ? window.SyllabusReviewGuard.renderAckBypassBadgeHtml(ackBypass, ackStats, wf.approved_under_ack_bypass)
+            : "";
 
           if (curIdx > 5 || wf.status === "approved") {
             subTextEl.innerHTML = `<span class="wf-st-done">✓ ${totalAck}/${totalEnrolled} Signed</span>` +
-                                  (pendingCount > 0 ? `<br><span class="wf-st-ts" style="font-size:0.7rem;">${pendingCount} Pending (${ackStats.percentage}%)</span>` : `<br><span class="wf-st-done" style="font-size:0.7rem;">100% Complete</span>`);
+                                  (pendingCount > 0 ? `<br><span class="wf-st-ts" style="font-size:0.7rem;">${pendingCount} Pending (${ackStats.percentage}%)</span>` : `<br><span class="wf-st-done" style="font-size:0.7rem;">100% Complete</span>`) +
+                                  (bypassPillHtml ? `<br>${bypassPillHtml}` : "");
           } else if (curIdx === 5) {
-            subTextEl.innerHTML = `<span class="wf-st-wait">⏳ ${totalAck}/${totalEnrolled} Signed</span><br><span class="wf-st-wait" style="font-size:0.7rem;">${pendingCount} Pending</span>`;
+            subTextEl.innerHTML = `<span class="wf-st-wait">⏳ ${totalAck}/${totalEnrolled} Signed</span><br><span class="wf-st-wait" style="font-size:0.7rem;">${pendingCount} Pending</span>` +
+                                  (bypassPillHtml ? `<br>${bypassPillHtml}` : "");
           } else {
-            subTextEl.innerHTML = `<span class="wf-st-pending">${totalAck}/${totalEnrolled} Signed</span><br><span class="wf-st-pending" style="font-size:0.7rem;">Pending QA</span>`;
+            subTextEl.innerHTML = `<span class="wf-st-pending">${totalAck}/${totalEnrolled} Signed</span><br><span class="wf-st-pending" style="font-size:0.7rem;">Pending QA</span>` +
+                                  (bypassPillHtml ? `<br>${bypassPillHtml}` : "");
           }
         } else { // 3: program_head, 4: qa_head, 6: dean
           const sig = sigs.find(s => s.step === stepKeys[i]);
@@ -18449,36 +18458,87 @@
       btnContainer.appendChild(btnEval);
 
       // 4. Sign / Approve buttons (if current user can act on this step)
+      const _ackStatsTop = normalizeStudentAckStats(wf.student_ack_stats, wf, (blueprint && blueprint.students) || []);
+      const _ackBypassTop = wf.ack_bypass || null;
+      const _bypassStatusTop = (_ackBypassTop && _ackBypassTop.bypass_status) || "";
+      const _hasAuthorizedBypassTop = Boolean(_bypassStatusTop === "authorized_by_program_head" || wf.approved_under_ack_bypass);
+      const _isAdminUserTop = Boolean((window.CURRENT_USER || currentUser || {}).role === "admin");
+
+      if (wf.status === "for_student_acknowledgment" && !_ackStatsTop.meets_threshold) {
+        if (_isAdminUserTop && _bypassStatusTop === "pending_program_head") {
+          const btnWdBypass = document.createElement("button");
+          btnWdBypass.type = "button";
+          btnWdBypass.className = "btn btn-outline-danger btn-sm";
+          btnWdBypass.style.fontWeight = "700";
+          btnWdBypass.innerHTML = "↩️ Withdraw Pending Bypass";
+          btnWdBypass.onclick = () => {
+            if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.withdrawAckBypass === "function") {
+              window.SyllabusReviewGuard.withdrawAckBypass(currentCourseId);
+            }
+          };
+          btnContainer.appendChild(btnWdBypass);
+        } else if (_isAdminUserTop && _bypassStatusTop !== "pending_program_head" && !_hasAuthorizedBypassTop) {
+          const btnReqBypass = document.createElement("button");
+          btnReqBypass.type = "button";
+          btnReqBypass.className = "btn btn-warning btn-sm";
+          btnReqBypass.style.fontWeight = "700";
+          btnReqBypass.innerHTML = "🛡️ Request Bypass (Send to Program Head)";
+          btnReqBypass.onclick = () => {
+            if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.openAckBypassRequestModal === "function") {
+              window.SyllabusReviewGuard.openAckBypassRequestModal(currentCourseId);
+            }
+          };
+          btnContainer.appendChild(btnReqBypass);
+        }
+
+        if (_bypassStatusTop === "pending_program_head" && wf.can_review_ack_bypass) {
+          const btnRevBypass = document.createElement("button");
+          btnRevBypass.type = "button";
+          btnRevBypass.className = "btn btn-primary btn-sm";
+          btnRevBypass.style.fontWeight = "800";
+          btnRevBypass.innerHTML = "📋 Review Bypass Request";
+          btnRevBypass.onclick = () => {
+            if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.openAckBypassReviewModal === "function") {
+              window.SyllabusReviewGuard.openAckBypassReviewModal(currentCourseId);
+            }
+          };
+          btnContainer.appendChild(btnRevBypass);
+        }
+      }
+
       if (wf.can_sign) {
         const btnSign = document.createElement("button");
         btnSign.className = "btn btn-success btn-sm";
-        const ackStats = normalizeStudentAckStats(wf.student_ack_stats, wf, (blueprint && blueprint.students) || []);
+        const ackStats = _ackStatsTop;
 
         if (wf.status === "for_student_acknowledgment") {
           const ackNotice = document.createElement("div");
-          ackNotice.style.cssText = `padding:8px 12px; border-radius:6px; font-size:0.79rem; margin-bottom:8px; border:1px solid ${ackStats.meets_threshold ? '#86efac; background:#f0fdf4; color:#166534;' : '#fde68a; background:#fffbeb; color:#92400e;'}`;
+          const canEndorseAck = ackStats.meets_threshold || _hasAuthorizedBypassTop;
+          ackNotice.style.cssText = `padding:8px 12px; border-radius:6px; font-size:0.79rem; margin-bottom:8px; border:1px solid ${ackStats.meets_threshold ? '#86efac; background:#f0fdf4; color:#166534;' : (_hasAuthorizedBypassTop ? '#818cf8; background:#eef2ff; color:#312e81;' : '#fde68a; background:#fffbeb; color:#92400e;')}`;
           ackNotice.innerHTML = `
-            <div style="font-weight:700;">${ackStats.meets_threshold ? '✅ 80% Student Acknowledgment Threshold Reached!' : '⏳ Student Acknowledgment in Progress (FM-USeP-MID-07)'}</div>
+            <div style="font-weight:700;">${ackStats.meets_threshold ? '✅ 80% Student Acknowledgment Threshold Reached!' : (_hasAuthorizedBypassTop ? '🛡️ Bypass Authorized by Program Head — Ready for Dean Endorsement' : '⏳ Student Acknowledgment in Progress (FM-USeP-MID-07)')}</div>
             <div style="font-size:0.74rem; margin-top:2px;">
               <strong>${ackStats.total_acknowledged}</strong> of <strong>${ackStats.total_students}</strong> enrolled students have signed (<strong>${ackStats.percentage}%</strong>).
-              ${ackStats.meets_threshold ? 'The syllabus is ready to be officially endorsed to the Dean.' : `At least <strong>${ackStats.min_required}</strong> student signatures (80%) are required before endorsing to the Dean.`}
+              ${ackStats.meets_threshold ? 'The syllabus is ready to be officially endorsed to the Dean.' : (_hasAuthorizedBypassTop ? 'Authorized via two-step bypass. Proceed to endorse to the Dean for inspection.' : `At least <strong>${ackStats.min_required}</strong> student signatures (80%) are required before endorsing to the Dean.`)}
             </div>
           `;
           btnContainer.appendChild(ackNotice);
 
-          if (!ackStats.meets_threshold) {
+          if (!canEndorseAck) {
             btnSign.disabled = true;
             btnSign.className = "btn btn-secondary btn-sm";
             btnSign.style.cssText = "cursor:not-allowed; opacity:0.7; font-weight:700;";
             btnSign.innerHTML = "⏳ Endorsement Locked (Awaiting 80% Student Signatures)";
             btnSign.title = `Need at least ${ackStats.min_required} student signatures (80%) before endorsing to Dean. Currently ${ackStats.total_acknowledged}/${ackStats.total_students} (${ackStats.percentage}%).`;
           } else {
-            btnSign.innerHTML = "✍️ Endorse to Dean for Signature";
+            btnSign.innerHTML = _hasAuthorizedBypassTop && !ackStats.meets_threshold
+              ? "✍️ Endorse Bypass to Dean for Signature"
+              : "✍️ Endorse to Dean for Signature";
             btnSign.onclick = () => openSignatureModal("approve");
           }
           btnContainer.appendChild(btnSign);
         } else if (wf.status === "for_dean_approval") {
-          if (!ackStats.meets_threshold) {
+          if (!ackStats.meets_threshold && !_hasAuthorizedBypassTop) {
             const deanBlockNotice = document.createElement("div");
             deanBlockNotice.style.cssText = "padding:8px 12px; border-radius:6px; font-size:0.79rem; margin-bottom:8px; border:1px solid #fca5a5; background:#fef2f2; color:#991b1b;";
             deanBlockNotice.innerHTML = `
@@ -18495,7 +18555,9 @@
             btnSign.innerHTML = "🔒 Dean Approval Blocked (Student Ack < 80%)";
             btnSign.title = `Dean cannot approve until student acknowledgment reaches at least 80% (currently ${ackStats.percentage}%).`;
           } else {
-            btnSign.innerHTML = "✍️ Final Approval & Lock-in (Dean)";
+            btnSign.innerHTML = _hasAuthorizedBypassTop && !ackStats.meets_threshold
+              ? "✍️ Inspect Authorized Bypass &amp; Approve (Dean)"
+              : "✍️ Final Approval & Lock-in (Dean)";
             btnSign.onclick = () => {
               if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.openSyllabusInspectionModal === "function") {
                 window.SyllabusReviewGuard.openSyllabusInspectionModal(currentCourseId);
@@ -18613,6 +18675,10 @@
       } else {
         changesContainer.innerHTML = "";
       }
+    }
+
+    if (typeof renderStudentAckBypassPanelControls === "function") {
+      renderStudentAckBypassPanelControls(wf, normalizeStudentAckStats(wf.student_ack_stats, wf, (blueprint && blueprint.students) || []));
     }
 
     // Enforce class record lock & syllabus lock
@@ -20339,6 +20405,17 @@
       const ackStats = (c.student_ack_stats || wf.student_ack_stats)
         ? normalizeStudentAckStats(c.student_ack_stats || wf.student_ack_stats, wf, null)
         : null;
+      const ackBypass = c.ack_bypass || wf.ack_bypass || null;
+      const bypassStatus = (ackBypass && ackBypass.bypass_status) || "";
+      const hasAuthorizedBypass = Boolean(bypassStatus === "authorized_by_program_head" || c.approved_under_ack_bypass || wf.approved_under_ack_bypass);
+      const canReviewAckBypass = Boolean(
+        bypassStatus === "pending_program_head" &&
+        (c.can_review_ack_bypass || wf.can_review_ack_bypass || c.action_type === "ack_bypass_review")
+      );
+      const isAdminPortal = Boolean((window.CURRENT_USER || currentUser || {}).role === "admin");
+      const bypassPillPortal = (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.renderAckBypassBadgeHtml === "function")
+        ? window.SyllabusReviewGuard.renderAckBypassBadgeHtml(ackBypass, ackStats, c.approved_under_ack_bypass || wf.approved_under_ack_bypass)
+        : "";
       const isApproved = status === "approved";
       const isReturned = status === "returned";
       const isRevPending = ["revision_for_program_head", "revision_for_associate_dean", "revision_for_dean"].includes(status);
@@ -20397,9 +20474,9 @@
                   <span style="font-weight:700; color:${ackStats.meets_threshold ? '#15803d' : '#b45309'};">
                     ${ackStats.total_acknowledged}/${ackStats.total_students} (${ackStats.percentage}%)
                   </span>
-                  <span class="badge" style="font-size:0.68rem; padding:2px 6px; background:${ackStats.meets_threshold ? '#dcfce7; color:#15803d;' : '#fef3c7; color:#92400e;'}">
-                    ${ackStats.meets_threshold ? '✓ 80% Threshold Met' : '⏳ Below 80% Threshold'}
-                  </span>
+                  ${bypassPillPortal
+                    ? `<span style="margin-left:4px;">${bypassPillPortal}</span>`
+                    : `<span class="badge" style="font-size:0.68rem; padding:2px 6px; background:${ackStats.meets_threshold ? '#dcfce7; color:#15803d;' : '#fef3c7; color:#92400e;'}">${ackStats.meets_threshold ? '✓ 80% Threshold Met' : '⏳ Below 80% Threshold'}</span>`}
                 </div>
               ` : ''}
               ${wf.assigned_committee_name ? `
@@ -20469,7 +20546,17 @@
                 </button>
                 ${isApproved ? `<span class="badge" style="background:#dcfce7; color:#166534; font-weight:700;">🔒 Approved &amp; Officially Sealed</span>` : (isReturned ? `<span class="badge" style="background:#fee2e2; color:#991b1b; font-weight:700;">↩️ Returned to Faculty</span>` : `<span class="badge" style="background:#fef3c7; color:#854d0e; font-weight:700;">⏳ Awaiting: ${escapeHtml(wf.current_step_label || 'Review')}</span>`)}
               ` : `
-                ${c.user_can_act ? (
+                ${canReviewAckBypass ? `
+                  <button class="btn btn-sm btn-primary" onclick="if(window.SyllabusReviewGuard){window.SyllabusReviewGuard.openAckBypassReviewModal('${escapeHtml(c.id)}');}" style="font-weight:800;">
+                    📋 Review Bypass Request
+                  </button>
+                ` : ''}
+                ${(isAdminPortal && status === 'for_student_acknowledgment' && bypassStatus === 'pending_program_head') ? `
+                  <button class="btn btn-sm btn-outline-danger" onclick="if(window.SyllabusReviewGuard){window.SyllabusReviewGuard.withdrawAckBypass('${escapeHtml(c.id)}');}" style="font-weight:700;">
+                    ↩️ Withdraw Pending Bypass
+                  </button>
+                ` : ''}
+                ${(c.user_can_act && c.action_type !== 'ack_bypass_review') ? (
                   isRevPending ? `
                     <button class="btn btn-sm btn-primary" onclick="reviewRevisionRequestDirect('${c.id}', '${status === 'revision_for_dean' ? 'approve' : 'endorse'}')" style="font-weight:700;">
                       ${status === 'revision_for_dean' ? '✅ Approve Revision Request (Unlock Syllabus)' : '✍️ Endorse Revision Request to Dean'}
@@ -20481,17 +20568,17 @@
                     <button class="btn btn-sm btn-outline-primary" onclick="openCourseFromRequest('${c.id}', 'checklist')" style="font-weight:700;">
                       📝 ${(status === 'for_committee_review' || status === 'for_committee_chair') ? 'Fill Review Checklist (FM-USeP-MID-02)' : 'Review Checklist (FM-USeP-MID-02)'}
                     </button>
-                    ${(status === 'for_dean_approval' && ackStats && !ackStats.meets_threshold) ? `
+                    ${(status === 'for_dean_approval' && ackStats && !ackStats.meets_threshold && !hasAuthorizedBypass) ? `
                       <button class="btn btn-sm btn-secondary" disabled style="font-weight:700; cursor:not-allowed; opacity:0.65;" title="Cannot approve: Student acknowledgment is currently at ${ackStats.percentage}% (minimum 80% required).">
                         🔒 Dean Approval Blocked (Ack &lt; 80%)
                       </button>
-                    ` : (status === 'for_student_acknowledgment' && ackStats && !ackStats.meets_threshold) ? `
+                    ` : (status === 'for_student_acknowledgment' && ackStats && !ackStats.meets_threshold && !hasAuthorizedBypass) ? `
                       <button class="btn btn-sm btn-secondary" disabled style="font-weight:700; cursor:not-allowed; opacity:0.65;" title="Awaiting at least 80% student acknowledgment signatures before faculty can endorse to Dean.">
                         ⏳ Awaiting 80% Student Signatures
                       </button>
                     ` : (status === 'for_dean_approval' ? `
                       <button class="btn btn-sm btn-success" onclick="if(window.SyllabusReviewGuard){window.SyllabusReviewGuard.openSyllabusInspectionModal('${escapeHtml(c.id)}');}else{quickSignRequest('${escapeHtml(c.id)}','approve');}" style="font-weight:700;">
-                        ✍️ Approve &amp; Lock Syllabus
+                        ✍️ ${hasAuthorizedBypass && ackStats && !ackStats.meets_threshold ? 'Inspect Bypass &amp; Approve Syllabus' : 'Approve &amp; Lock Syllabus'}
                       </button>
                     ` : `
                       <button class="btn btn-sm btn-success" onclick="quickSignRequest('${escapeHtml(c.id)}', 'approve')" style="font-weight:700;">
@@ -25600,6 +25687,86 @@
   // -------------------------------------------------------------------------
   let studentAckPadState = { canvas: null, ctx: null, drawing: false, hasDrawn: false };
 
+  function renderStudentAckBypassPanelControls(wfInput, ackStatsInput) {
+    const actionsEl = document.getElementById("studentAckBypassActions");
+    const bannerEl = document.getElementById("studentAckBypassStatusBanner");
+    if (!actionsEl && !bannerEl) return;
+
+    const wf = wfInput || currentWorkflow || {};
+    const ackStats = ackStatsInput || normalizeStudentAckStats(wf.student_ack_stats, wf, (blueprint && blueprint.students) || []);
+    const ab = wf.ack_bypass || null;
+    const bypassStatus = (ab && ab.bypass_status) || "";
+    const isAdminUser = Boolean((window.CURRENT_USER || currentUser || {}).role === "admin");
+    const hasAuthorizedBypass = Boolean(bypassStatus === "authorized_by_program_head" || wf.approved_under_ack_bypass);
+    const canReviewBypass = Boolean(bypassStatus === "pending_program_head" && wf.can_review_ack_bypass);
+
+    if (actionsEl) {
+      actionsEl.innerHTML = "";
+      if (currentCourseId && wf.status === "for_student_acknowledgment" && !ackStats.meets_threshold) {
+        if (isAdminUser && bypassStatus === "pending_program_head") {
+          const btnWd = document.createElement("button");
+          btnWd.type = "button";
+          btnWd.className = "btn btn-outline-danger btn-sm";
+          btnWd.style.fontWeight = "700";
+          btnWd.innerHTML = "↩️ Withdraw Pending Bypass";
+          btnWd.onclick = () => {
+            if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.withdrawAckBypass === "function") {
+              window.SyllabusReviewGuard.withdrawAckBypass(currentCourseId);
+            }
+          };
+          actionsEl.appendChild(btnWd);
+        } else if (isAdminUser && !hasAuthorizedBypass) {
+          const btnReq = document.createElement("button");
+          btnReq.type = "button";
+          btnReq.className = "btn btn-warning btn-sm";
+          btnReq.style.fontWeight = "700";
+          btnReq.innerHTML = "🛡️ Request Bypass (Send to Program Head)";
+          btnReq.onclick = () => {
+            if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.openAckBypassRequestModal === "function") {
+              window.SyllabusReviewGuard.openAckBypassRequestModal(currentCourseId);
+            }
+          };
+          actionsEl.appendChild(btnReq);
+        }
+        if (canReviewBypass) {
+          const btnRev = document.createElement("button");
+          btnRev.type = "button";
+          btnRev.className = "btn btn-primary btn-sm";
+          btnRev.style.fontWeight = "800";
+          btnRev.innerHTML = "📋 Review Bypass Request";
+          btnRev.onclick = () => {
+            if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.openAckBypassReviewModal === "function") {
+              window.SyllabusReviewGuard.openAckBypassReviewModal(currentCourseId);
+            }
+          };
+          actionsEl.appendChild(btnRev);
+        }
+      }
+    }
+
+    if (bannerEl) {
+      if (hasAuthorizedBypass && window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.renderAckBypassSummaryCardHtml === "function") {
+        bannerEl.style.display = "block";
+        bannerEl.innerHTML = window.SyllabusReviewGuard.renderAckBypassSummaryCardHtml(wf, { student_ack_stats: ackStats });
+      } else if (bypassStatus === "pending_program_head" || bypassStatus === "rejected_by_program_head") {
+        const pillHtml = (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.renderAckBypassBadgeHtml === "function")
+          ? window.SyllabusReviewGuard.renderAckBypassBadgeHtml(ab, ackStats, wf.approved_under_ack_bypass)
+          : "";
+        bannerEl.style.display = "block";
+        bannerEl.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; font-size:0.78rem;">
+            <div>${pillHtml} ${ab && ab.reason_category ? `<span style="margin-left:6px;"><strong>${escapeHtml(ab.reason_category)}:</strong> ${escapeHtml(ab.bypass_reason || '')}</span>` : ''}</div>
+            ${ab && ab.decision_remarks ? `<div style="font-size:0.74rem; opacity:0.88;"><strong>Remarks:</strong> "${escapeHtml(ab.decision_remarks)}"</div>` : ''}
+          </div>
+        `;
+      } else {
+        bannerEl.style.display = "none";
+        bannerEl.innerHTML = "";
+      }
+    }
+  }
+  window.renderStudentAckBypassPanelControls = renderStudentAckBypassPanelControls;
+
   async function loadStudentAcknowledgments(opts = {}) {
     const reqCourseId = currentCourseId;
     if (!reqCourseId) return;
@@ -25642,16 +25809,23 @@
       }
 
       if (progressEl) {
+        const wfForAck = data.workflow || currentWorkflow || {};
+        const bypassPillAck = (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.renderAckBypassBadgeHtml === "function")
+          ? window.SyllabusReviewGuard.renderAckBypassBadgeHtml(wfForAck.ack_bypass, ackStats, wfForAck.approved_under_ack_bypass)
+          : "";
         if (totalStud > 0) {
           const pctDisplay = (data.student_ack_stats && data.student_ack_stats.percentage != null)
             ? data.student_ack_stats.percentage
             : Math.round((count / totalStud) * 100);
           const thresholdBadge = ackStats.meets_threshold
             ? `<span class="badge wf-ack-badge-met">&#10003; &ge; 80% Threshold Met &rarr; Endorsed to Dean</span>`
-            : `<span class="badge wf-ack-badge-pending">&#9203; Need ${ackStats.min_required}/${totalStud} (80%) for Dean Endorsement</span>`;
+            : (bypassPillAck || `<span class="badge wf-ack-badge-pending">&#9203; Need ${ackStats.min_required}/${totalStud} (80%) for Dean Endorsement</span>`);
           progressEl.innerHTML = `Student Acknowledgment Status: <strong>${count} of ${totalStud} enrolled students acknowledged (${pctDisplay}%)</strong> ${thresholdBadge}`;
         } else {
           progressEl.innerHTML = `Student Acknowledgment Status: <span style="color:#64748b; font-weight:normal;">No students enrolled yet. Use <strong>Import Student List</strong> or <strong>Manually Encode</strong> above.</span>`;
+        }
+        if (typeof renderStudentAckBypassPanelControls === "function") {
+          renderStudentAckBypassPanelControls(wfForAck, ackStats);
         }
       }
 
@@ -34227,9 +34401,9 @@ bindGridKeyboardNavigation(document);
 </div>
 
 <div id="liveToastContainer"></div>
-<script src="/static/syllabus_review_guard.js"></script>
+<script src="/static/syllabus_review_guard.js?v=20261229b"></script>
 <script src="/static/class_record_inspection_modal.js"></script>
-<script src="/static/plan_of_study_manager.js?v=20261229a"></script>
+<script src="/static/plan_of_study_manager.js?v=20261229b"></script>
 <script src="/static/clo_report_manager.js"></script>
 <script src="/static/grade_outcomes_charts.js"></script>
 <script src="/static/attendance_manager.js"></script>
@@ -34243,8 +34417,9 @@ bindGridKeyboardNavigation(document);
 <script src="{{ url_for('static', filename='idle_timeout.js') }}" defer></script>
 <script src="{{ url_for('static', filename='notifications_drawer.js') }}" defer></script>
 <script src="{{ url_for('static', filename='pwa-register.js') }}" defer></script>
-<script src="/static/semestral_report_ribbon.js?v=20261229a" defer></script>
-<script src="/static/student_monitoring.js?v=20261229a" defer></script>
+<script src="/static/semestral_report_ribbon.js?v=20261229b" defer></script>
+<script src="/static/student_monitoring.js?v=20261229b" defer></script>
+<script src="/static/semester_story_report.js?v=20261229b" defer></script>
 {% include "_firebase_web_sdk.html" %}
 </body>
 </html>

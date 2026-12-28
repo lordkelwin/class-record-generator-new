@@ -1913,15 +1913,64 @@ def _build_enrollment_dict(
 
     survey_completed = True
     survey_gated = False
+    final_grade_locked = False
+    lock_reason_code: Optional[str] = None
+    lock_reason_codes: List[str] = []
+    missing_requirements: List[Dict[str, Any]] = []
+    approved_under_ack_bypass = False
+    ack_signed = True
     if apply_survey_gate:
         survey_completed = _is_survey_completed(student_id, cid)
-        if not survey_completed:
+        gate: Optional[Dict[str, Any]] = None
+        try:
+            import syllabus_workflow as _sw
+
+            gate_fn = getattr(_sw, "evaluate_student_final_grade_gate", None)
+            if callable(gate_fn):
+                gate = gate_fn(doc, student_id, survey_completed)
+        except Exception as exc:
+            logger.debug(
+                "evaluate_student_final_grade_gate failed for %s/%s: %s",
+                cid,
+                student_id,
+                exc,
+            )
+
+        if isinstance(gate, dict):
+            approved_under_ack_bypass = bool(gate.get("approved_under_ack_bypass"))
+            ack_signed = bool(gate.get("ack_signed", True))
+            missing_requirements = list(gate.get("missing_requirements") or [])
+            lock_reason_codes = list(gate.get("lock_reason_codes") or [])
+            lock_reason_code = gate.get("lock_reason_code")
+            final_grade_locked = bool(gate.get("final_grade_locked"))
+        else:
+            if not survey_completed:
+                final_grade_locked = True
+                lock_reason_codes = ["COURSE_EXIT_SURVEY_REQUIRED"]
+                lock_reason_code = "COURSE_EXIT_SURVEY_REQUIRED"
+                missing_requirements = [
+                    {
+                        "id": "course_exit_survey",
+                        "label": "Complete Course Exit Survey",
+                        "completed": False,
+                        "action_type": "exit_survey",
+                    }
+                ]
+
+        if final_grade_locked:
             survey_gated = True
             final_grade = None
             afg = None
             afg_rounded = None
             transmuted_grade = None
-            remarks = "Survey Required"
+            need_survey = "COURSE_EXIT_SURVEY_REQUIRED" in lock_reason_codes
+            need_ack = "BYPASS_ACK_SIGNATURE_REQUIRED" in lock_reason_codes
+            if need_survey and need_ack:
+                remarks = "Survey & FM-USeP-MID-07 Required"
+            elif need_ack:
+                remarks = "FM-USeP-MID-07 Signature Required"
+            else:
+                remarks = "Survey Required"
 
     return {
         "course_id": cid,
@@ -1944,6 +1993,12 @@ def _build_enrollment_dict(
         "is_finalized": is_finalized,
         "survey_completed": survey_completed,
         "survey_gated": survey_gated,
+        "final_grade_locked": final_grade_locked,
+        "lock_reason_code": lock_reason_code,
+        "lock_reason_codes": lock_reason_codes,
+        "missing_requirements": missing_requirements,
+        "approved_under_ack_bypass": approved_under_ack_bypass,
+        "ack_signed": ack_signed,
         "clo_performance": clo_perf,
         "source": "class_record",
         "source_label": "Class Record",

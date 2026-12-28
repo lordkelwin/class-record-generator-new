@@ -349,6 +349,151 @@ def generate_syllabus_acknowledgment_pdf(bp_or_doc: Any, doc: Optional[Dict[str,
                     r.cell("")
                 r.cell(_clean_text(s["display_date"], pdf.has_ttf), align="C" if s.get("display_date") == "(Date)" else "L")
 
+        # Administrative Endorsement Footnote when syllabus proceeded under an authorized FM-USeP-MID-07 bypass
+        ack_bypass = wf.get("ack_bypass") if isinstance(wf.get("ack_bypass"), dict) else {}
+        rate_snap = wf.get("ack_rate_at_bypass") or target_doc.get("ack_rate_at_bypass")
+        rate_snap = rate_snap if isinstance(rate_snap, dict) else {}
+        approved_under_bypass = bool(
+            (target_doc.get("approved_under_ack_bypass") is True)
+            or (wf.get("approved_under_ack_bypass") is True)
+        )
+        bypass_authorized = ack_bypass.get("bypass_status") == "authorized_by_program_head"
+
+        if approved_under_bypass or bool(rate_snap) or bypass_authorized:
+            # Compute live signed count accurately without altering blank unsigned rows
+            if raw_students:
+                live_total = len(raw_students)
+                live_signed = sum(
+                    1
+                    for s in raw_students
+                    if (
+                        (ack_map.get((s.get("student_id") or "").strip().lower())
+                         or ack_map.get((s.get("name") or s.get("student_name") or f"{s.get('last_name', '')}, {s.get('first_name', '')}".strip(", ") or s.get("last_name") or "").strip().lower()))
+                        and (
+                            (ack_map.get((s.get("student_id") or "").strip().lower())
+                             or ack_map.get((s.get("name") or s.get("student_name") or f"{s.get('last_name', '')}, {s.get('first_name', '')}".strip(", ") or s.get("last_name") or "").strip().lower())
+                            ).get("signature_data")
+                            or (ack_map.get((s.get("student_id") or "").strip().lower())
+                                or ack_map.get((s.get("name") or s.get("student_name") or f"{s.get('last_name', '')}, {s.get('first_name', '')}".strip(", ") or s.get("last_name") or "").strip().lower())
+                            ).get("acknowledged_at")
+                        )
+                    )
+                )
+            else:
+                live_total = int(rate_snap.get("total_enrolled") or ack_bypass.get("total_enrolled") or len(acks) or 0)
+                live_signed = len(acks)
+            live_pct = round((live_signed / live_total * 100.0), 1) if live_total > 0 else 0.0
+
+            byp_count = rate_snap.get("actual_ack_count")
+            if byp_count is None:
+                byp_count = ack_bypass.get("actual_ack_count", live_signed)
+            byp_total = rate_snap.get("total_enrolled")
+            if byp_total is None:
+                byp_total = ack_bypass.get("total_enrolled", live_total)
+            byp_pct = rate_snap.get("actual_ack_pct")
+            if byp_pct is None:
+                byp_pct = ack_bypass.get("actual_ack_pct", live_pct)
+
+            reason_cat = str(rate_snap.get("reason_category") or ack_bypass.get("reason_category") or "").strip()
+            reason_txt = str(rate_snap.get("bypass_reason") or ack_bypass.get("bypass_reason") or "").strip()
+            memo_ref = str(rate_snap.get("memo_ref") or ack_bypass.get("memo_ref") or "").strip()
+
+            req_name = str(
+                rate_snap.get("requested_by_name")
+                or ack_bypass.get("requested_by_name")
+                or rate_snap.get("requested_by")
+                or ack_bypass.get("requested_by")
+                or "Administrator"
+            ).strip()
+            req_pst = str(
+                rate_snap.get("requested_at_pst")
+                or ack_bypass.get("requested_at_pst")
+                or time_utils.format_pst(ack_bypass.get("requested_at") or "", "%b %d, %Y %I:%M:%S %p PST")
+            ).strip()
+
+            auth_name = str(
+                rate_snap.get("authorized_by_name")
+                or ack_bypass.get("program_head_authorized_by_name")
+                or rate_snap.get("authorized_by")
+                or ack_bypass.get("program_head_authorized_by")
+                or "Program Head"
+            ).strip()
+            auth_prog = str(
+                rate_snap.get("program_code")
+                or ack_bypass.get("program_head_program_code")
+                or ack_bypass.get("assigned_program_code")
+                or meta.get("program_code")
+                or ""
+            ).strip()
+            auth_remarks = str(
+                rate_snap.get("decision_remarks")
+                if rate_snap.get("decision_remarks") is not None
+                else (ack_bypass.get("decision_remarks") or "")
+            ).strip()
+            auth_pst = str(
+                rate_snap.get("decided_at_pst")
+                or ack_bypass.get("program_head_authorized_at_pst")
+                or ack_bypass.get("decided_at_pst")
+                or ""
+            ).strip()
+
+            lines = [
+                f"Acknowledgment Rate at Bypass: {byp_count} / {byp_total} ({byp_pct}%)   |   Current Live Signed Count: {live_signed} / {live_total} ({live_pct}%)",
+            ]
+            reason_parts = []
+            if reason_cat:
+                reason_parts.append(f"Category: {reason_cat}")
+            if memo_ref:
+                reason_parts.append(f"Memo/Ref No.: {memo_ref}")
+            if reason_parts:
+                lines.append(" | ".join(reason_parts))
+            if reason_txt:
+                lines.append(f"Justification: {reason_txt}")
+            lines.append(
+                f"Requested by (Admin): {req_name}" + (f"  ({req_pst})" if req_pst else "")
+            )
+            auth_line = f"Authorized by (Program Head): {auth_name}"
+            if auth_prog:
+                auth_line += f" [{auth_prog}]"
+            if auth_pst:
+                auth_line += f"  ({auth_pst})"
+            lines.append(auth_line)
+            if auth_remarks:
+                lines.append(f"Program Head Remarks: {auth_remarks}")
+
+            pdf.ln(5.0)
+            # Estimate total box height cleanly and move to next page if needed
+            pad_x = 3.2
+            pad_y = 2.6
+            inner_w = page_w - 2 * pad_x
+            line_h = 3.6
+            pdf.set_font(pdf.font_main, "", 7.2)
+            body_text = _clean_text("\n".join(lines), pdf.has_ttf)
+            wrapped_lines = pdf.multi_cell(inner_w, line_h, body_text, dry_run=True, output="LINES")
+            box_h = pad_y * 2 + 4.4 + max(1, len(wrapped_lines)) * line_h + 1.0
+
+            if pdf.get_y() + box_h > (330.2 - 19.05):
+                pdf.add_page()
+
+            bx = pdf.l_margin
+            by = pdf.get_y()
+            pdf.set_fill_color(255, 255, 255)
+            pdf.set_draw_color(90, 90, 90)
+            pdf.set_line_width(0.25)
+            pdf.rect(bx, by, page_w, box_h, style="D")
+
+            pdf.set_xy(bx + pad_x, by + pad_y)
+            pdf.set_text_color(20, 20, 20)
+            pdf.set_font(pdf.font_main, "B", 7.8)
+            pdf.cell(inner_w, 4.0, _clean_text("ADMINISTRATIVE ENDORSEMENT FOOTNOTE (FM-USeP-MID-07 THRESHOLD BYPASS)", pdf.has_ttf), border=0, new_x="LMARGIN", new_y="NEXT")
+
+            pdf.set_x(bx + pad_x)
+            pdf.set_font(pdf.font_main, "", 7.2)
+            pdf.set_text_color(45, 45, 45)
+            pdf.multi_cell(inner_w, line_h, body_text, border=0, align="L")
+            pdf.set_text_color(0, 0, 0)
+            pdf.set_y(by + box_h + 1.0)
+
         return bytes(pdf.output())
     finally:
         for tf in temp_files:

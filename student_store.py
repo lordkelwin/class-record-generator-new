@@ -856,6 +856,26 @@ def find_courses_for_student(student_id: str) -> Dict[str, Any]:
 
             status_category = "acknowledged" if ack_record is not None else ("pending" if is_qa_approved else "in_review")
             srv_rec = completed_surveys.get(cid)
+            survey_done = bool(srv_rec and srv_rec.get("is_completed"))
+
+            import syllabus_workflow
+            gate = syllabus_workflow.evaluate_student_final_grade_gate(doc, sid, survey_done)
+            raw_rate = wf.get("ack_rate_at_bypass") or doc.get("ack_rate_at_bypass")
+            ack_rate_summary = (
+                {
+                    "actual_ack_count": raw_rate.get("actual_ack_count"),
+                    "total_enrolled": raw_rate.get("total_enrolled"),
+                    "actual_ack_pct": raw_rate.get("actual_ack_pct"),
+                    "min_required": raw_rate.get("min_required"),
+                    "reason_category": raw_rate.get("reason_category", ""),
+                    "memo_ref": raw_rate.get("memo_ref", ""),
+                    "requested_at_pst": raw_rate.get("requested_at_pst"),
+                    "authorized_by_name": raw_rate.get("authorized_by_name"),
+                    "decided_at_pst": raw_rate.get("decided_at_pst"),
+                }
+                if isinstance(raw_rate, dict)
+                else None
+            )
 
             course_item = {
                 "course_id": cid,
@@ -879,8 +899,15 @@ def find_courses_for_student(student_id: str) -> Dict[str, Any]:
                 "total_enrolled": len(students),
                 "total_acknowledged": len(acks),
                 "status_category": status_category,
-                "survey_completed": bool(srv_rec and srv_rec.get("is_completed")),
+                "survey_completed": survey_done,
                 "survey_submitted_at": srv_rec.get("submitted_at") if srv_rec else None,
+                "approved_under_ack_bypass": gate["approved_under_ack_bypass"],
+                "final_grade_locked": gate["final_grade_locked"],
+                "final_grade_unlocked": gate["final_grade_unlocked"],
+                "lock_reason_code": gate["lock_reason_code"],
+                "lock_reason_codes": gate["lock_reason_codes"],
+                "missing_requirements": gate["missing_requirements"],
+                "ack_rate_at_bypass": ack_rate_summary,
             }
 
             if ack_record is not None:
@@ -971,6 +998,7 @@ def record_student_acknowledgment(
     student_name: str = "",
     ip_address: str = "",
     comment: str = "",
+    signed_source: str = "",
 ) -> Tuple[bool, str, Dict[str, Any]]:
     """
     Submits a student's electronic signature and timestamp for a course syllabus acknowledgment.
@@ -1011,6 +1039,14 @@ def record_student_acknowledgment(
     now_ts = time_utils.now_iso()
     now_date = time_utils.now_str("%B %d, %Y")
 
+    approved_under_bypass = bool(
+        (doc.get("approved_under_ack_bypass") is True)
+        or (wf.get("approved_under_ack_bypass") is True)
+    )
+    effective_source = str(signed_source or "").strip() or (
+        "post_bypass_grade_unlock" if approved_under_bypass else ""
+    )
+
     new_ack = {
         "student_id": sid,
         "student_name": s_name,
@@ -1020,6 +1056,7 @@ def record_student_acknowledgment(
         "date": now_date,
         "ip_address": ip_address,
         "comment": (comment or "").strip(),
+        "signed_source": effective_source,
     }
 
     import syllabus_workflow

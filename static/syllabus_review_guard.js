@@ -18,7 +18,34 @@
   ];
 
   const INSPECTION_MODAL_ID = "syllabusInspectionModal";
+  const ACK_BYPASS_REQ_MODAL_ID = "ackBypassRequestModal";
+  const ACK_BYPASS_REV_MODAL_ID = "ackBypassReviewModal";
   const STYLE_TAG_ID = "syllabusReviewGuardStyles";
+
+  const BYPASS_TYPE_MID07_ACK = "FM-USeP-MID-07_ACKNOWLEDGMENT";
+  const ACK_BYPASS_REASON_CATEGORIES = [
+    "Academic Calendar / Deadline Urgency",
+    "Late Roster Encoding",
+    "Technical / Access Barrier",
+    "Administrative Directive",
+    "Other",
+  ];
+  const ACK_BYPASS_MIN_REASON_LEN = 15;
+  const ACK_BYPASS_TRIVIAL_REASONS = new Set([
+    "n/a", "na", "none", "nil", "test", "bypass", "urgent", "ok", "tbd", "-",
+  ]);
+
+  const _ackBypassReqState = {
+    courseId: null,
+    statusData: null,
+    isSubmitting: false,
+  };
+  const _ackBypassRevState = {
+    courseId: null,
+    statusData: null,
+    isSubmitting: false,
+  };
+  let _escapeListenerBound = false;
 
   const _modalState = {
     courseId: null,
@@ -108,6 +135,107 @@
     if (!h) return "—";
     const s = String(h).trim();
     return s.length > 12 ? s.slice(0, 12) + "…" : s;
+  }
+
+  function _getCsrfToken() {
+    if (global.CSRF_TOKEN) return String(global.CSRF_TOKEN);
+    try {
+      const meta = document.querySelector('meta[name="csrf-token"]');
+      if (meta && meta.getAttribute("content")) return String(meta.getAttribute("content"));
+    } catch (_) {}
+    return "";
+  }
+
+  function _buildJsonHeaders(extra) {
+    const token = _getCsrfToken();
+    const headers = Object.assign({ "Content-Type": "application/json" }, extra || {});
+    if (token) {
+      headers["X-CSRF-Token"] = token;
+      headers["X-CSRFToken"] = token;
+    }
+    return headers;
+  }
+
+  function _validateBypassReason(raw) {
+    const text = String(raw || "").trim();
+    if (!text) {
+      return { valid: false, error: "Written justification is required." };
+    }
+    const normalized = text.toLowerCase().replace(/\s+/g, " ");
+    const strippedPunct = normalized.replace(/[^a-z0-9/ -]/g, "").trim();
+    if (ACK_BYPASS_TRIVIAL_REASONS.has(normalized) || ACK_BYPASS_TRIVIAL_REASONS.has(strippedPunct)) {
+      return {
+        valid: false,
+        error: "Please provide a specific, substantive academic/administrative justification (not 'N/A', 'none', 'test', or similar placeholder).",
+      };
+    }
+    if (text.length < ACK_BYPASS_MIN_REASON_LEN) {
+      return {
+        valid: false,
+        error: `Justification must be at least ${ACK_BYPASS_MIN_REASON_LEN} characters (currently ${text.length}/${ACK_BYPASS_MIN_REASON_LEN}).`,
+      };
+    }
+    return { valid: true, error: "" };
+  }
+
+  function _ensureEscapeListener() {
+    if (_escapeListenerBound || typeof document === "undefined") return;
+    _escapeListenerBound = true;
+    document.addEventListener("keydown", function (e) {
+      if (e.key !== "Escape") return;
+      const revModal = document.getElementById(ACK_BYPASS_REV_MODAL_ID);
+      if (revModal && revModal.style.display === "flex") {
+        closeAckBypassReviewModal();
+        return;
+      }
+      const reqModal = document.getElementById(ACK_BYPASS_REQ_MODAL_ID);
+      if (reqModal && reqModal.style.display === "flex") {
+        closeAckBypassRequestModal();
+        return;
+      }
+      const inspModal = document.getElementById(INSPECTION_MODAL_ID);
+      if (inspModal && inspModal.style.display === "flex") {
+        closeSyllabusInspectionModal();
+      }
+    });
+  }
+
+  function _hasValidAuthorizedAckBypass(wf, data) {
+    const w = wf || {};
+    const d = data || {};
+    const ab = w.ack_bypass || d.ack_bypass || null;
+    return Boolean(
+      (ab && ab.bypass_status === "authorized_by_program_head") ||
+      w.approved_under_ack_bypass === true ||
+      d.approved_under_ack_bypass === true
+    );
+  }
+
+  function _normalizeAckCounts(src, fallbackStats) {
+    const s = src || {};
+    const fs = fallbackStats || {};
+    const total = Number(
+      s.total_enrolled != null ? s.total_enrolled : (fs.total_students != null ? fs.total_students : 0)
+    );
+    const acked = Number(
+      s.actual_ack_count != null ? s.actual_ack_count : (fs.total_acknowledged != null ? fs.total_acknowledged : 0)
+    );
+    const pct =
+      s.actual_ack_pct != null
+        ? Number(s.actual_ack_pct)
+        : fs.percentage != null
+          ? Number(fs.percentage)
+          : total > 0
+            ? Math.round((acked / total) * 100)
+            : 0;
+    const minReq =
+      s.min_required != null
+        ? Number(s.min_required)
+        : fs.min_required != null
+          ? Number(fs.min_required)
+          : Math.ceil(total * 0.8);
+    const pending = Math.max(0, total - acked);
+    return { total, acked, pct, minReq, pending };
   }
 
   function _getHostState() {
@@ -326,7 +454,7 @@
         inset: 0;
         background: rgba(15, 23, 42, 0.72);
         backdrop-filter: blur(3px);
-        z-index: 1150;
+        z-index: 1250;
         display: none;
         align-items: center;
         justify-content: center;
@@ -809,8 +937,494 @@
         color: #FDE68A;
         border-color: rgba(251, 191, 36, 0.45);
       }
+
+      /* Two-Step FM-USeP-MID-07 Bypass Modals, Summary Card & Stepper Pills */
+      .wf-bypass-pill {
+        display: inline-block;
+        margin-top: 4px;
+        padding: 2px 7px;
+        border-radius: 999px;
+        font-size: 0.64rem;
+        font-weight: 800;
+        line-height: 1.25;
+        letter-spacing: 0.01em;
+        white-space: normal;
+        max-width: 170px;
+      }
+      .wf-bypass-pill--pending {
+        background: #fef3c7;
+        color: #92400e;
+        border: 1px solid #f59e0b;
+      }
+      .wf-bypass-pill--authorized {
+        background: #e0e7ff;
+        color: #3730a3;
+        border: 1px solid #6366f1;
+      }
+      .wf-bypass-pill--rejected {
+        background: #ffe4e6;
+        color: #9f1239;
+        border: 1px solid #fb7185;
+      }
+      [data-theme="dark"] .wf-bypass-pill--pending {
+        background: rgba(245, 158, 11, 0.22);
+        color: #FDE68A;
+        border-color: rgba(251, 191, 36, 0.55);
+      }
+      [data-theme="dark"] .wf-bypass-pill--authorized {
+        background: rgba(99, 102, 241, 0.24);
+        color: #C7D2FE;
+        border-color: rgba(129, 140, 248, 0.6);
+      }
+      [data-theme="dark"] .wf-bypass-pill--rejected {
+        background: rgba(244, 63, 94, 0.22);
+        color: #FECDD3;
+        border-color: rgba(251, 113, 133, 0.55);
+      }
+
+      .srg-ack-bypass-summary {
+        background: linear-gradient(135deg, #eef2ff 0%, #fffbeb 100%);
+        border: 1.5px solid #6366f1;
+        border-radius: 10px;
+        padding: 12px 14px;
+        margin-bottom: 12px;
+        color: #1e293b;
+        box-shadow: 0 2px 6px rgba(79, 70, 229, 0.1);
+      }
+      .srg-ack-bypass-summary-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 8px;
+        padding-bottom: 6px;
+        border-bottom: 1px solid rgba(99, 102, 241, 0.28);
+      }
+      .srg-ack-bypass-summary-title {
+        margin: 0;
+        font-size: 0.9rem;
+        font-weight: 800;
+        color: #312e81;
+      }
+      .srg-ack-bypass-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+        gap: 8px;
+        font-size: 0.77rem;
+      }
+      .srg-ack-bypass-cell {
+        background: rgba(255, 255, 255, 0.85);
+        border: 1px solid rgba(99, 102, 241, 0.25);
+        border-radius: 7px;
+        padding: 7px 9px;
+      }
+      .srg-ack-bypass-label {
+        font-size: 0.67rem;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: #4338ca;
+        margin-bottom: 2px;
+      }
+      .srg-ack-bypass-val {
+        color: #0f172a;
+        font-weight: 600;
+        word-break: break-word;
+        white-space: pre-wrap;
+      }
+      [data-theme="dark"] .srg-ack-bypass-summary {
+        background: linear-gradient(135deg, rgba(49, 46, 129, 0.36) 0%, rgba(120, 53, 15, 0.26) 100%);
+        border-color: rgba(129, 140, 248, 0.58);
+        color: #F8FAFC;
+      }
+      [data-theme="dark"] .srg-ack-bypass-summary-head {
+        border-bottom-color: rgba(129, 140, 248, 0.35);
+      }
+      [data-theme="dark"] .srg-ack-bypass-summary-title { color: #C7D2FE; }
+      [data-theme="dark"] .srg-ack-bypass-cell {
+        background: rgba(15, 23, 42, 0.72);
+        border-color: rgba(129, 140, 248, 0.32);
+      }
+      [data-theme="dark"] .srg-ack-bypass-label { color: #A5B4FC; }
+      [data-theme="dark"] .srg-ack-bypass-val { color: #F8FAFC; }
+
+      .srg-bypass-entry--pending { border-left-color: #f59e0b !important; }
+      .srg-bypass-entry--authorized { border-left-color: #6366f1 !important; }
+      .srg-bypass-entry--rejected { border-left-color: #e11d48 !important; }
+      .srg-bypass-entry--withdrawn { border-left-color: #64748b !important; }
+
+      .srg-status-pill {
+        display: inline-block;
+        padding: 1px 7px;
+        border-radius: 999px;
+        font-size: 0.67rem;
+        font-weight: 800;
+        vertical-align: middle;
+      }
+      .srg-status-pill--pending { background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; }
+      .srg-status-pill--authorized { background: #e0e7ff; color: #3730a3; border: 1px solid #6366f1; }
+      .srg-status-pill--rejected { background: #ffe4e6; color: #9f1239; border: 1px solid #fb7185; }
+      .srg-status-pill--withdrawn { background: #e2e8f0; color: #334155; border: 1px solid #94a3b8; }
+      [data-theme="dark"] .srg-status-pill--pending { background: rgba(245, 158, 11, 0.24); color: #FDE68A; border-color: rgba(251, 191, 36, 0.5); }
+      [data-theme="dark"] .srg-status-pill--authorized { background: rgba(99, 102, 241, 0.26); color: #C7D2FE; border-color: rgba(129, 140, 248, 0.55); }
+      [data-theme="dark"] .srg-status-pill--rejected { background: rgba(244, 63, 94, 0.24); color: #FECDD3; border-color: rgba(251, 113, 133, 0.55); }
+      [data-theme="dark"] .srg-status-pill--withdrawn { background: rgba(148, 163, 184, 0.2); color: #E2E8F0; border-color: rgba(148, 163, 184, 0.45); }
+
+      /* Centered Scrollable Two-Step Bypass Modals */
+      .srg-ack-modal-overlay {
+        position: fixed;
+        inset: 0;
+        background: rgba(15, 23, 42, 0.68);
+        backdrop-filter: blur(3px);
+        z-index: 1200;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+      }
+      .srg-ack-modal-box {
+        background: #ffffff;
+        color: #0f172a;
+        border: 1px solid #cbd5e1;
+        border-radius: 14px;
+        width: min(680px, 95vw);
+        max-height: 90dvh;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        box-shadow: 0 24px 60px rgba(15, 23, 42, 0.35);
+      }
+      .srg-ack-modal-box--wide {
+        width: min(760px, 95vw);
+      }
+      .srg-ack-modal-header {
+        background: linear-gradient(135deg, #7f1d1d 0%, #92400e 100%);
+        color: #ffffff;
+        padding: 14px 18px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 10px;
+        flex-shrink: 0;
+        border-bottom: 2px solid rgba(251, 191, 36, 0.5);
+      }
+      .srg-ack-modal-header--review {
+        background: linear-gradient(135deg, #1e3a8a 0%, #3730a3 100%);
+        border-bottom-color: rgba(165, 180, 252, 0.6);
+      }
+      .srg-ack-modal-header h3 {
+        margin: 0;
+        font-size: 1.02rem;
+        font-weight: 800;
+        color: #ffffff;
+      }
+      .srg-ack-modal-sub {
+        font-size: 0.74rem;
+        color: #f1f5f9;
+        margin-top: 2px;
+      }
+      .srg-ack-modal-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        padding: 16px 18px;
+        background: #f8fafc;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .srg-ack-modal-footer {
+        flex-shrink: 0;
+        padding: 12px 18px;
+        background: #ffffff;
+        border-top: 1px solid #cbd5e1;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .srg-ack-snapshot {
+        background: #fffbeb;
+        border: 1.5px solid #f59e0b;
+        border-radius: 10px;
+        padding: 10px 12px;
+        font-size: 0.8rem;
+        color: #78350f;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .srg-ack-form-group {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .srg-ack-form-group label {
+        font-size: 0.79rem;
+        font-weight: 700;
+        color: #1e293b;
+      }
+      .srg-ack-form-group select,
+      .srg-ack-form-group input[type="text"],
+      .srg-ack-form-group textarea {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 8px 10px;
+        border: 1px solid #cbd5e1;
+        border-radius: 7px;
+        font-size: 0.82rem;
+        background: #ffffff;
+        color: #0f172a;
+        font-family: inherit;
+      }
+      .srg-ack-form-group select:focus,
+      .srg-ack-form-group input[type="text"]:focus,
+      .srg-ack-form-group textarea:focus {
+        outline: 2px solid #3b82f6;
+        outline-offset: 1px;
+        border-color: #3b82f6;
+      }
+      .srg-ack-error-inline {
+        background: #fef2f2;
+        border: 1px solid #fca5a5;
+        color: #991b1b;
+        border-radius: 7px;
+        padding: 7px 10px;
+        font-size: 0.78rem;
+        font-weight: 700;
+      }
+      .srg-ack-unsigned-list {
+        max-height: 165px;
+        overflow-y: auto;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        background: #ffffff;
+      }
+      .srg-ack-card {
+        background: #ffffff;
+        border: 1px solid #cbd5e1;
+        border-radius: 9px;
+        padding: 10px 12px;
+        font-size: 0.8rem;
+      }
+      .srg-ack-card-title {
+        font-size: 0.76rem;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+        color: #1e3a8a;
+        margin: 0 0 6px;
+      }
+      .srg-ack-decision-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      @media (max-width: 640px) {
+        .srg-ack-decision-grid { grid-template-columns: 1fr; }
+        .srg-ack-modal-box { max-height: 94dvh; border-radius: 10px; }
+      }
+      .srg-ack-decision-pane {
+        border: 1.5px solid #cbd5e1;
+        border-radius: 9px;
+        padding: 10px 12px;
+        background: #ffffff;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .srg-ack-decision-pane--auth {
+        border-color: #6366f1;
+        background: #eef2ff;
+      }
+      .srg-ack-decision-pane--reject {
+        border-color: #fb7185;
+        background: #fff1f2;
+      }
+
+      [data-theme="dark"] .srg-ack-modal-box {
+        background: #1E293B;
+        color: #F8FAFC;
+        border-color: #334155;
+      }
+      [data-theme="dark"] .srg-ack-modal-body { background: #0F172A; }
+      [data-theme="dark"] .srg-ack-modal-footer {
+        background: #1E293B;
+        border-top-color: #334155;
+        color: #F8FAFC;
+      }
+      [data-theme="dark"] .srg-ack-snapshot {
+        background: rgba(245, 158, 11, 0.16);
+        border-color: rgba(251, 191, 36, 0.5);
+        color: #FDE68A;
+      }
+      [data-theme="dark"] .srg-ack-form-group label { color: #E2E8F0; }
+      [data-theme="dark"] .srg-ack-form-group select,
+      [data-theme="dark"] .srg-ack-form-group input[type="text"],
+      [data-theme="dark"] .srg-ack-form-group textarea {
+        background: #0F172A;
+        color: #F8FAFC;
+        border-color: #475569;
+      }
+      [data-theme="dark"] .srg-ack-error-inline {
+        background: rgba(239, 68, 68, 0.18);
+        border-color: rgba(248, 113, 113, 0.55);
+        color: #FCA5A5;
+      }
+      [data-theme="dark"] .srg-ack-unsigned-list,
+      [data-theme="dark"] .srg-ack-card {
+        background: #1E293B;
+        border-color: #334155;
+        color: #E2E8F0;
+      }
+      [data-theme="dark"] .srg-ack-card-title { color: #93C5FD; }
+      [data-theme="dark"] .srg-ack-decision-pane--auth {
+        background: rgba(67, 56, 202, 0.2);
+        border-color: rgba(129, 140, 248, 0.55);
+      }
+      [data-theme="dark"] .srg-ack-decision-pane--reject {
+        background: rgba(190, 18, 60, 0.2);
+        border-color: rgba(251, 113, 133, 0.55);
+      }
     `;
     document.head.appendChild(style);
+  }
+
+  function _bypassStatusMeta(statusVal) {
+    const raw = String(statusVal || "").toLowerCase();
+    if (raw.includes("pending")) {
+      return {
+        label: "Pending Program Head Authorization",
+        pillCls: "srg-status-pill--pending",
+        entryCls: "srg-bypass-entry--pending",
+      };
+    }
+    if (raw.includes("authorized") || raw.includes("endorsed")) {
+      return {
+        label: "Authorized & Endorsed to Dean",
+        pillCls: "srg-status-pill--authorized",
+        entryCls: "srg-bypass-entry--authorized",
+      };
+    }
+    if (raw.includes("reject")) {
+      return {
+        label: "Rejected",
+        pillCls: "srg-status-pill--rejected",
+        entryCls: "srg-bypass-entry--rejected",
+      };
+    }
+    if (raw.includes("withdraw")) {
+      return {
+        label: "Withdrawn",
+        pillCls: "srg-status-pill--withdrawn",
+        entryCls: "srg-bypass-entry--withdrawn",
+      };
+    }
+    return {
+      label: statusVal || "Recorded",
+      pillCls: "srg-status-pill--withdrawn",
+      entryCls: "srg-bypass-entry--pending",
+    };
+  }
+
+  function renderAckBypassBadgeHtml(ackBypass, fallbackStats, approvedUnderBypass) {
+    const ab = ackBypass && typeof ackBypass === "object" ? ackBypass : null;
+    if (!ab && !approvedUnderBypass) return "";
+    const status = (ab && ab.bypass_status) || (approvedUnderBypass ? "authorized_by_program_head" : "");
+    const counts = _normalizeAckCounts(ab, fallbackStats);
+    const rateTxt = `${counts.acked}/${counts.total}, ${counts.pct}%`;
+    if (status === "pending_program_head") {
+      return `<div class="wf-bypass-pill wf-bypass-pill--pending">Bypass Pending PH Auth (${_esc(rateTxt)})</div>`;
+    }
+    if (status === "authorized_by_program_head" || approvedUnderBypass) {
+      return `<div class="wf-bypass-pill wf-bypass-pill--authorized">Bypass Authorized by PH (${_esc(rateTxt)}) &rarr; Endorsed to Dean</div>`;
+    }
+    if (status === "rejected_by_program_head") {
+      return `<div class="wf-bypass-pill wf-bypass-pill--rejected">Bypass Rejected by PH (${_esc(rateTxt)})</div>`;
+    }
+    return "";
+  }
+
+  function renderAckBypassSummaryCardHtml(wf, data) {
+    ensureStyles();
+    const w = wf || {};
+    const d = data || {};
+    const ab = w.ack_bypass || d.ack_bypass || null;
+    const rateSnap = w.ack_rate_at_bypass || d.ack_rate_at_bypass || null;
+    const isAuthorized = Boolean(
+      (ab && ab.bypass_status === "authorized_by_program_head") ||
+      w.approved_under_ack_bypass === true ||
+      d.approved_under_ack_bypass === true
+    );
+    if (!isAuthorized) return "";
+
+    const rec = Object.assign({}, ab || {}, rateSnap || {});
+    const liveStats = d.student_ack_stats || w.student_ack_stats || {};
+    const atCounts = _normalizeAckCounts(rec, liveStats);
+    const liveCounts = _normalizeAckCounts(null, liveStats);
+    const reasonCat = rec.reason_category || "Administrative Directive";
+    const reasonText = rec.bypass_reason || "—";
+    const memoRef = rec.memo_ref || "";
+    const reqName = rec.requested_by_name || rec.requested_by || "Administrator";
+    const reqRole = rec.requested_by_role ? ` (${String(rec.requested_by_role).toUpperCase()})` : "";
+    const reqTs = rec.requested_at_pst || (rec.requested_at ? _formatPst(rec.requested_at) : "—");
+    const authName = rec.authorized_by_name || rec.program_head_authorized_by_name || rec.program_head_authorized_by || rec.authorized_by || "Program Head";
+    const authProg = rec.program_code || rec.program_head_program_code || rec.assigned_program_code || "";
+    const authTs = rec.program_head_authorized_at_pst || rec.decided_at_pst || (rec.stamped_at_pst || "—");
+    const authRemarks = rec.decision_remarks || "";
+
+    return `
+      <div class="srg-ack-bypass-summary" role="region" aria-label="Authorized FM-USeP-MID-07 Bypass Summary">
+        <div class="srg-ack-bypass-summary-head">
+          <h4 class="srg-ack-bypass-summary-title">
+            🛡️ Authorized FM-USeP-MID-07 Bypass Summary
+          </h4>
+          <span class="srg-status-pill srg-status-pill--authorized">
+            ${w.approved_under_ack_bypass || d.approved_under_ack_bypass ? "Approved Under Authorized Bypass" : "Authorized by Program Head &rarr; Endorsed to Dean"}
+          </span>
+        </div>
+        <div class="srg-ack-bypass-grid">
+          <div class="srg-ack-bypass-cell">
+            <div class="srg-ack-bypass-label">Acknowledgment Rate at Bypass</div>
+            <div class="srg-ack-bypass-val">${_esc(atCounts.acked)} / ${_esc(atCounts.total)} (${_esc(atCounts.pct)}%) &bull; Standard: &ge; 80% (${_esc(atCounts.minReq)} req.)</div>
+          </div>
+          <div class="srg-ack-bypass-cell">
+            <div class="srg-ack-bypass-label">Current Live Signed Rate</div>
+            <div class="srg-ack-bypass-val">${_esc(liveCounts.acked)} / ${_esc(liveCounts.total)} (${_esc(liveCounts.pct)}%) &bull; ${liveCounts.pending} unsigned</div>
+          </div>
+          <div class="srg-ack-bypass-cell">
+            <div class="srg-ack-bypass-label">Reason Category${memoRef ? " &bull; Memo / Ref No." : ""}</div>
+            <div class="srg-ack-bypass-val">${_esc(reasonCat)}${memoRef ? ` &bull; Ref: ${_esc(memoRef)}` : ""}</div>
+          </div>
+          <div class="srg-ack-bypass-cell">
+            <div class="srg-ack-bypass-label">Admin Requester</div>
+            <div class="srg-ack-bypass-val">${_esc(reqName)}${_esc(reqRole)}<br><span style="font-size:0.71rem; opacity:0.85;">${_esc(reqTs)}</span></div>
+          </div>
+          <div class="srg-ack-bypass-cell">
+            <div class="srg-ack-bypass-label">Program Head Authorizer${authProg ? ` (${_esc(authProg)})` : ""}</div>
+            <div class="srg-ack-bypass-val">${_esc(authName)}<br><span style="font-size:0.71rem; opacity:0.85;">${_esc(authTs)}</span></div>
+          </div>
+          <div class="srg-ack-bypass-cell" style="grid-column: 1 / -1;">
+            <div class="srg-ack-bypass-label">Stated Bypass Justification</div>
+            <div class="srg-ack-bypass-val">${_esc(reasonText)}</div>
+          </div>
+          ${authRemarks ? `
+            <div class="srg-ack-bypass-cell" style="grid-column: 1 / -1;">
+              <div class="srg-ack-bypass-label">Program Head Authorization Remarks</div>
+              <div class="srg-ack-bypass-val">"${_esc(authRemarks)}"</div>
+            </div>
+          ` : ""}
+        </div>
+        <div style="margin-top:8px; font-size:0.72rem; opacity:0.9;">
+          Mandatory inspection-before-lock remains active. Unsigned student signatures are never fabricated; missing students must sign FM-USeP-MID-07 in the Student Portal before final grades unlock.
+        </div>
+      </div>
+    `;
   }
 
   function _renderBypassAuditLogHtml(bypassLog) {
@@ -819,6 +1433,46 @@
       .slice()
       .reverse()
       .map((entry) => {
+        const isMid07 =
+          entry.bypass_type === BYPASS_TYPE_MID07_ACK ||
+          entry.type === BYPASS_TYPE_MID07_ACK ||
+          Boolean(entry.bypass_status || entry.actual_ack_count != null || entry.requested_by);
+
+        if (isMid07) {
+          const meta = _bypassStatusMeta(entry.status || entry.status_label || entry.bypass_status);
+          const counts = _normalizeAckCounts(entry, null);
+          const countsTxt = entry.total_enrolled != null || entry.actual_ack_count != null
+            ? `${counts.acked}/${counts.total} enrolled (${counts.pct}%)`
+            : "";
+          const cat = entry.reason_category ? `<strong>${_esc(entry.reason_category)}</strong>` : "";
+          const reason = entry.bypass_reason || entry.reason || "";
+          const memo = entry.memo_ref ? ` &bull; Ref: <code>${_esc(entry.memo_ref)}</code>` : "";
+          const reqWho = entry.requested_by_name || entry.requested_by || entry.full_name || entry.username || "";
+          const reqTs = entry.requested_at_pst || (entry.requested_at ? _formatPst(entry.requested_at) : "");
+          const authWho = entry.program_head_authorized_by_name || entry.authorized_by_name || entry.decided_by_name || entry.program_head_authorized_by || entry.decided_by || "";
+          const authTs = entry.program_head_authorized_at_pst || entry.decided_at_pst || entry.timestamp_pst || _formatPst(entry.timestamp || entry.at);
+          const remarks = entry.decision_remarks || entry.remarks || "";
+
+          return `
+            <div class="srg-bypass-entry ${meta.entryCls}">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+                <div>
+                  <strong>FM-USeP-MID-07 Ack Bypass</strong>
+                  <span class="srg-status-pill ${meta.pillCls}" style="margin-left:5px;">${_esc(entry.status || meta.label)}</span>
+                </div>
+                <span style="font-size:0.7rem; opacity:0.85;">${_esc(authTs || reqTs)}</span>
+              </div>
+              ${countsTxt ? `<div style="margin-top:3px;"><strong>Ack Rate:</strong> ${_esc(countsTxt)}${memo}</div>` : ""}
+              ${(cat || reason) ? `<div style="margin-top:2px;">${cat}${cat && reason ? ": " : ""}${reason ? _esc(reason) : ""}</div>` : ""}
+              <div style="margin-top:3px; font-size:0.71rem; opacity:0.9;">
+                ${reqWho ? `<span><strong>Requester:</strong> ${_esc(reqWho)}${reqTs ? ` (${_esc(reqTs)})` : ""}</span>` : ""}
+                ${authWho ? `<span style="margin-left:8px;"><strong>PH / Actor:</strong> ${_esc(authWho)}${entry.program_head_program_code ? ` (${_esc(entry.program_head_program_code)})` : ""}</span>` : ""}
+              </div>
+              ${remarks ? `<div style="margin-top:2px;"><strong>Remarks:</strong> "${_esc(remarks)}"</div>` : ""}
+            </div>
+          `;
+        }
+
         const who = entry.full_name || entry.username || "Signatory";
         const role = entry.step_label || entry.role || "Reviewer";
         const ts = _formatPst(entry.timestamp || entry.at);
@@ -993,6 +1647,11 @@
             item.workflow = nextWf;
             item.change_detected = Boolean(nextWf.change_detected);
             item.diff_count = Number(nextWf.diff_count || 0);
+            if (nextWf.ack_bypass !== undefined) item.ack_bypass = nextWf.ack_bypass;
+            if (nextWf.approved_under_ack_bypass !== undefined) item.approved_under_ack_bypass = Boolean(nextWf.approved_under_ack_bypass);
+            if (nextWf.ack_rate_at_bypass !== undefined) item.ack_rate_at_bypass = nextWf.ack_rate_at_bypass;
+            if (nextWf.can_review_ack_bypass !== undefined) item.can_review_ack_bypass = Boolean(nextWf.can_review_ack_bypass);
+            if (nextWf.can_request_ack_bypass !== undefined) item.can_request_ack_bypass = Boolean(nextWf.can_request_ack_bypass);
             if (nextWf.status === "approved" || nextWf.resolved === true) {
               item.user_can_act = false;
               item.resolved = true;
@@ -1557,19 +2216,29 @@
           .join("")}</div>`
       : `<div style="font-size:0.78rem; font-style:italic; opacity:0.8;">No sealed signatures yet in this cycle.</div>`;
 
-    return `
+      const hasAuthorizedBypass = _hasValidAuthorizedAckBypass(wf, data);
+      const bypassSummaryHtml = hasAuthorizedBypass ? renderAckBypassSummaryCardHtml(wf, data) : "";
+      const bypassBadgeClass = meetsAck ? "srg-badge-ok" : (hasAuthorizedBypass ? "srg-badge-info" : "srg-badge-warn");
+      const bypassBadgeLabel = meetsAck
+        ? "80% Threshold Met"
+        : hasAuthorizedBypass
+          ? "Authorized Bypass (Endorsed to Dean)"
+          : `Requires ${minReq} (80%)`;
+
+      return `
       ${changeBannerHtml}
+      ${bypassSummaryHtml}
       ${renderSyllabusReaderHtml(data)}
 
       <!-- 7. Student Acknowledgment & Sealed Signatures -->
       <div class="srg-section-card">
         <div class="srg-section-title">
           <span>📜 VII. Student Acknowledgment (FM-USeP-MID-07) &amp; Sealed Signatures</span>
-          <span class="${meetsAck ? "srg-badge-ok" : "srg-badge-warn"}">
-            ${totalAck}/${totalStu} Students (${ackPct}%) — ${meetsAck ? "80% Threshold Met" : `Requires ${minReq} (80%)`}
+          <span class="${bypassBadgeClass}">
+            ${totalAck}/${totalStu} Students (${ackPct}%) — ${bypassBadgeLabel}
           </span>
         </div>
-        ${!meetsAck && wf.status === "for_dean_approval" ? `
+        ${!meetsAck && wf.status === "for_dean_approval" && !hasAuthorizedBypass ? `
           <div class="srg-conflict-banner" style="margin-bottom:10px;">
             🔒 Student acknowledgment is below the 80% threshold (${totalAck}/${totalStu}, ${ackPct}%). Dean approval is blocked until at least ${minReq} students sign FM-USeP-MID-07.
           </div>
@@ -1589,7 +2258,8 @@
     const hasChanges = Boolean(changeInfo.change_detected || wf.change_detected);
     const ack = data.student_ack_stats || wf.student_ack_stats || {};
     const isDeanStep = wf.status === "for_dean_approval";
-    const ackBlocked = Boolean(isDeanStep && ack && ack.meets_threshold === false);
+    const hasAuthorizedBypass = _hasValidAuthorizedAckBypass(wf, data);
+    const ackBlocked = Boolean(isDeanStep && ack && ack.meets_threshold === false && !hasAuthorizedBypass);
 
     const user = _getCurrentUser();
     const hasSavedSig = Boolean(user && (user.signature_data || user.has_signature));
@@ -1967,6 +2637,7 @@
       _toast("No active course selected.", "warning");
       return;
     }
+    _ensureEscapeListener();
     const modal = _ensureInspectionModalDom();
     _modalState.courseId = cid;
     _modalState.opts = opts || {};
@@ -1977,15 +2648,648 @@
     await _loadAndRenderInspection(cid);
   }
 
+  /* =========================================================================
+     Two-Step FM-USeP-MID-07 Student Acknowledgment Bypass Modals
+     (Admin Request -> Assigned Program Head Authorization -> Dean Inspection)
+     ========================================================================= */
+
+  function _ensureAckBypassRequestModalDom() {
+    ensureStyles();
+    _ensureEscapeListener();
+    let modal = document.getElementById(ACK_BYPASS_REQ_MODAL_ID);
+    if (modal) return modal;
+
+    modal = document.createElement("div");
+    modal.id = ACK_BYPASS_REQ_MODAL_ID;
+    modal.className = "srg-ack-modal-overlay";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.setAttribute("aria-labelledby", "ackBypassReqTitle");
+    modal.onclick = function (e) {
+      if (e.target === modal) closeAckBypassRequestModal();
+    };
+    modal.innerHTML = `
+      <div class="srg-ack-modal-box">
+        <div class="srg-ack-modal-header">
+          <div>
+            <h3 id="ackBypassReqTitle">Request FM-USeP-MID-07 Bypass</h3>
+            <div id="ackBypassReqSubtitle" class="srg-ack-modal-sub">Two-Step Authorization: Admin Request &rarr; Program Head &rarr; Dean</div>
+          </div>
+          <button type="button" class="srg-modal-close" aria-label="Close" onclick="window.SyllabusReviewGuard.closeAckBypassRequestModal()">&times;</button>
+        </div>
+        <div id="ackBypassReqBody" class="srg-ack-modal-body"></div>
+        <div id="ackBypassReqFooter" class="srg-ack-modal-footer"></div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+    return modal;
+  }
+
+  function closeAckBypassRequestModal() {
+    const modal = document.getElementById(ACK_BYPASS_REQ_MODAL_ID);
+    if (modal) modal.style.display = "none";
+    _ackBypassReqState.isSubmitting = false;
+  }
+
+  async function _loadAckBypassStatus(courseId) {
+    const res = await fetch(`/api/courses/${encodeURIComponent(courseId)}/workflow/ack-bypass/status?_t=${Date.now()}`, {
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { "Cache-Control": "no-cache" },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Failed to load bypass status (HTTP ${res.status})`);
+    }
+    return data;
+  }
+
+  function _renderAckBypassReqModalContent(data) {
+    const bodyEl = document.getElementById("ackBypassReqBody");
+    const footEl = document.getElementById("ackBypassReqFooter");
+    if (!bodyEl || !footEl) return;
+
+    const cid = _ackBypassReqState.courseId;
+    const safeCid = _esc(cid).replace(/'/g, "\\'");
+    const ab = data.ack_bypass || null;
+    const stats = data.student_ack_stats || {};
+    const counts = _normalizeAckCounts(null, stats);
+    const categories = Array.isArray(data.bypass_reason_categories) && data.bypass_reason_categories.length
+      ? data.bypass_reason_categories
+      : ACK_BYPASS_REASON_CATEGORIES;
+    const isPending = Boolean(ab && ab.bypass_status === "pending_program_head");
+    const isAuthorized = Boolean(ab && ab.bypass_status === "authorized_by_program_head");
+    const canReq = data.can_request_ack_bypass !== false && !isPending && !isAuthorized && !stats.meets_threshold;
+
+    const snapshotHtml = `
+      <div class="srg-ack-snapshot">
+        <div>
+          <strong>Live FM-USeP-MID-07 Snapshot:</strong>
+          ${counts.acked} of ${counts.total} enrolled students acknowledged (<strong>${counts.pct}%</strong>)
+        </div>
+        <div>
+          <strong>${counts.pending}</strong> pending unsigned &bull; Standard: <strong>&ge; 80% (${counts.minReq} req.)</strong>
+        </div>
+      </div>
+    `;
+
+    if (isPending) {
+      bodyEl.innerHTML = `
+        ${snapshotHtml}
+        <div class="srg-ack-card">
+          <h4 class="srg-ack-card-title">Pending Bypass Request Already Active</h4>
+          <div style="margin-bottom:4px;">
+            <span class="srg-status-pill srg-status-pill--pending">Pending Program Head Authorization</span>
+          </div>
+          <div><strong>Category:</strong> ${_esc(ab.reason_category || "—")}</div>
+          <div style="margin-top:3px;"><strong>Stated Reason:</strong> ${_esc(ab.bypass_reason || "—")}</div>
+          ${ab.memo_ref ? `<div style="margin-top:3px;"><strong>Memo / Ref No.:</strong> ${_esc(ab.memo_ref)}</div>` : ""}
+          <div style="margin-top:4px; font-size:0.74rem; opacity:0.85;">
+            Requested by <strong>${_esc(ab.requested_by_name || ab.requested_by || "Admin")}</strong> at ${_esc(ab.requested_at_pst || _formatPst(ab.requested_at))}
+          </div>
+        </div>
+      `;
+      footEl.innerHTML = `
+        <button type="button" class="btn btn-light btn-sm" onclick="window.SyllabusReviewGuard.closeAckBypassRequestModal()">Close</button>
+        <button type="button" class="btn btn-outline-danger btn-sm" style="font-weight:700;" onclick="window.SyllabusReviewGuard.withdrawAckBypass('${safeCid}').then(function(r){ if(r) window.SyllabusReviewGuard.closeAckBypassRequestModal(); })">
+          Withdraw Pending Bypass
+        </button>
+      `;
+      return;
+    }
+
+    if (isAuthorized) {
+      bodyEl.innerHTML = `${snapshotHtml}${renderAckBypassSummaryCardHtml({ ack_bypass: ab, approved_under_ack_bypass: data.approved_under_ack_bypass, ack_rate_at_bypass: data.ack_rate_at_bypass, student_ack_stats: stats }, data)}`;
+      footEl.innerHTML = `
+        <span style="font-size:0.74rem; opacity:0.85;">Bypass already authorized and endorsed to Dean.</span>
+        <button type="button" class="btn btn-light btn-sm" onclick="window.SyllabusReviewGuard.closeAckBypassRequestModal()">Close</button>
+      `;
+      return;
+    }
+
+    if (!canReq) {
+      const why = stats.meets_threshold
+        ? "The 80% student acknowledgment threshold has already been met. No bypass is needed."
+        : "You do not currently have permission to submit a bypass request for this course at its current workflow stage.";
+      bodyEl.innerHTML = `${snapshotHtml}<div class="srg-ack-error-inline">${_esc(why)}</div>`;
+      footEl.innerHTML = `
+        <span></span>
+        <button type="button" class="btn btn-light btn-sm" onclick="window.SyllabusReviewGuard.closeAckBypassRequestModal()">Close</button>
+      `;
+      return;
+    }
+
+    const catOptionsHtml = categories
+      .map((cat) => `<option value="${_esc(cat)}">${_esc(cat)}</option>`)
+      .join("");
+
+    bodyEl.innerHTML = `
+      ${snapshotHtml}
+      <div class="srg-ack-card" style="font-size:0.76rem;">
+        Submitting this request does <strong>not</strong> fabricate student signatures and does <strong>not</strong> bypass directly to the Dean.
+        The assigned Program Head must review unsigned students and authorize the bypass before Dean inspection.
+      </div>
+      <div id="ackBypassReqError" class="srg-ack-error-inline" style="display:none;"></div>
+      <div class="srg-ack-form-group">
+        <label for="ackBypassReqCategory">Reason Category <span style="color:#dc2626;">*</span></label>
+        <select id="ackBypassReqCategory">${catOptionsHtml}</select>
+      </div>
+      <div class="srg-ack-form-group">
+        <label for="ackBypassReqReason">
+          Written Justification <span style="color:#dc2626;">*</span>
+          <span id="ackBypassReqCharCount" style="font-weight:500; font-size:0.72rem; opacity:0.8; float:right;">0 / ${ACK_BYPASS_MIN_REASON_LEN} min chars</span>
+        </label>
+        <textarea id="ackBypassReqReason" rows="4" placeholder="Explain clearly why the FM-USeP-MID-07 threshold is being escalated for Program Head authorization (minimum 15 characters)..."></textarea>
+      </div>
+      <div class="srg-ack-form-group">
+        <label for="ackBypassReqMemo">Memo / Reference No. <span style="font-weight:500; opacity:0.75;">(optional)</span></label>
+        <input type="text" id="ackBypassReqMemo" placeholder="e.g., MEMO-COE-2026-042" />
+      </div>
+      <label class="srg-confirm-box" for="ackBypassReqConfirmChk" style="font-size:0.78rem;">
+        <input type="checkbox" id="ackBypassReqConfirmChk" style="width:16px; height:16px; flex-shrink:0; cursor:pointer;" />
+        <span>I confirm submitting this FM-USeP-MID-07 bypass request with the stated reason to the assigned Program Head for authorization.</span>
+      </label>
+    `;
+
+    footEl.innerHTML = `
+      <button type="button" class="btn btn-light btn-sm" onclick="window.SyllabusReviewGuard.closeAckBypassRequestModal()">Cancel</button>
+      <button type="button" id="ackBypassReqSubmitBtn" class="btn btn-warning btn-sm" style="font-weight:800;">
+        Submit Request to Program Head
+      </button>
+    `;
+
+    const reasonEl = document.getElementById("ackBypassReqReason");
+    const countEl = document.getElementById("ackBypassReqCharCount");
+    const errEl = document.getElementById("ackBypassReqError");
+    const submitBtn = document.getElementById("ackBypassReqSubmitBtn");
+
+    function showReqErr(msg) {
+      if (!errEl) return;
+      errEl.textContent = msg;
+      errEl.style.display = msg ? "block" : "none";
+    }
+
+    if (reasonEl && countEl) {
+      reasonEl.addEventListener("input", function () {
+        const len = String(reasonEl.value || "").trim().length;
+        countEl.textContent = `${len} / ${ACK_BYPASS_MIN_REASON_LEN} min chars`;
+        if (errEl && errEl.style.display === "block" && _validateBypassReason(reasonEl.value).valid) {
+          showReqErr("");
+        }
+      });
+    }
+
+    if (submitBtn) {
+      submitBtn.onclick = async function () {
+        if (_ackBypassReqState.isSubmitting) return;
+        const catEl = document.getElementById("ackBypassReqCategory");
+        const memoEl = document.getElementById("ackBypassReqMemo");
+        const chkEl = document.getElementById("ackBypassReqConfirmChk");
+
+        const reasonCategory = catEl ? catEl.value : categories[0];
+        const bypassReason = reasonEl ? String(reasonEl.value || "").trim() : "";
+        const memoRef = memoEl ? String(memoEl.value || "").trim() : "";
+        const confirmed = Boolean(chkEl && chkEl.checked);
+
+        const validation = _validateBypassReason(bypassReason);
+        if (!validation.valid) {
+          showReqErr(validation.error);
+          if (reasonEl) reasonEl.focus();
+          return;
+        }
+        if (!confirmed) {
+          showReqErr("Please tick the confirmation checkbox before submitting the bypass request.");
+          if (chkEl) chkEl.focus();
+          return;
+        }
+
+        showReqErr("");
+        _ackBypassReqState.isSubmitting = true;
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Submitting Request...";
+
+        try {
+          const res = await fetch(`/api/courses/${encodeURIComponent(cid)}/workflow/ack-bypass/request`, {
+            method: "POST",
+            credentials: "same-origin",
+            cache: "no-store",
+            headers: _buildJsonHeaders(),
+            body: JSON.stringify({
+              reason_category: reasonCategory,
+              bypass_reason: bypassReason,
+              memo_ref: memoRef,
+              confirmed: true,
+            }),
+          });
+          const resp = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            _ackBypassReqState.isSubmitting = false;
+            submitBtn.disabled = false;
+            submitBtn.textContent = "Submit Request to Program Head";
+            showReqErr(resp.error || `Failed to submit bypass request (HTTP ${res.status}).`);
+            return;
+          }
+
+          closeAckBypassRequestModal();
+          _refreshAllViewsAfterWorkflowChange(cid, resp.workflow || null);
+          _toast(resp.message || "FM-USeP-MID-07 bypass request sent to Program Head for authorization.", "success");
+        } catch (err) {
+          _ackBypassReqState.isSubmitting = false;
+          submitBtn.disabled = false;
+          submitBtn.textContent = "Submit Request to Program Head";
+          showReqErr("Network error submitting bypass request: " + err.message);
+        }
+      };
+    }
+  }
+
+  async function openAckBypassRequestModal(courseId) {
+    const cid = courseId || _getActiveCourseId();
+    if (!cid) {
+      _toast("No active course selected.", "warning");
+      return;
+    }
+    const modal = _ensureAckBypassRequestModalDom();
+    const bodyEl = document.getElementById("ackBypassReqBody");
+    const footEl = document.getElementById("ackBypassReqFooter");
+    _ackBypassReqState.courseId = cid;
+    _ackBypassReqState.statusData = null;
+    _ackBypassReqState.isSubmitting = false;
+    modal.style.display = "flex";
+    if (bodyEl) bodyEl.innerHTML = `<div style="padding:28px; text-align:center; font-weight:700;">⏳ Loading live FM-USeP-MID-07 status...</div>`;
+    if (footEl) footEl.innerHTML = `<button type="button" class="btn btn-light btn-sm" onclick="window.SyllabusReviewGuard.closeAckBypassRequestModal()">Close</button>`;
+
+    try {
+      const data = await _loadAckBypassStatus(cid);
+      _ackBypassReqState.statusData = data;
+      _renderAckBypassReqModalContent(data);
+    } catch (err) {
+      if (bodyEl) bodyEl.innerHTML = `<div class="srg-ack-error-inline">${_esc(err.message)}</div>`;
+    }
+  }
+
+  async function withdrawAckBypass(courseId, reasonOverride) {
+    const cid = courseId || _getActiveCourseId();
+    if (!cid) return null;
+
+    let reason = reasonOverride;
+    if (reason === undefined || reason === null) {
+      const entered = global.prompt(
+        "Withdraw the pending FM-USeP-MID-07 bypass request?\nOptional reason for withdrawal:",
+        ""
+      );
+      if (entered === null) return null;
+      reason = entered;
+    }
+
+    try {
+      const res = await fetch(`/api/courses/${encodeURIComponent(cid)}/workflow/ack-bypass/withdraw`, {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: _buildJsonHeaders(),
+        body: JSON.stringify({ reason: String(reason || "").trim() }),
+      });
+      const resp = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        _toast(resp.error || `Failed to withdraw bypass request (HTTP ${res.status}).`, "error");
+        return null;
+      }
+      _refreshAllViewsAfterWorkflowChange(cid, resp.workflow || null);
+      _toast(resp.message || "Pending FM-USeP-MID-07 bypass request withdrawn.", "success");
+      return resp;
+    } catch (err) {
+      _toast("Network error withdrawing bypass request: " + err.message, "error");
+      return null;
+    }
+  }
+
+  function _ensureAckBypassReviewModalDom() {
+    ensureStyles();
+    _ensureEscapeListener();
+    let modal = document.getElementById(ACK_BYPASS_REV_MODAL_ID);
+    if (modal) return modal;
+
+    modal = document.createElement("div");
+    modal.id = ACK_BYPASS_REV_MODAL_ID;
+    modal.className = "srg-ack-modal-overlay";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.setAttribute("aria-labelledby", "ackBypassRevTitle");
+    modal.onclick = function (e) {
+      if (e.target === modal) closeAckBypassReviewModal();
+    };
+    modal.innerHTML = `
+      <div class="srg-ack-modal-box srg-ack-modal-box--wide">
+        <div class="srg-ack-modal-header srg-ack-modal-header--review">
+          <div>
+            <h3 id="ackBypassRevTitle">Review FM-USeP-MID-07 Bypass Request</h3>
+            <div id="ackBypassRevSubtitle" class="srg-ack-modal-sub">Program Head Authorization Step (Two-Party Verification)</div>
+          </div>
+          <button type="button" class="srg-modal-close" aria-label="Close" onclick="window.SyllabusReviewGuard.closeAckBypassReviewModal()">&times;</button>
+        </div>
+        <div id="ackBypassRevBody" class="srg-ack-modal-body"></div>
+        <div id="ackBypassRevFooter" class="srg-ack-modal-footer"></div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+    return modal;
+  }
+
+  function closeAckBypassReviewModal() {
+    const modal = document.getElementById(ACK_BYPASS_REV_MODAL_ID);
+    if (modal) modal.style.display = "none";
+    _ackBypassRevState.isSubmitting = false;
+  }
+
+  function _renderAckBypassRevModalContent(data) {
+    const bodyEl = document.getElementById("ackBypassRevBody");
+    const footEl = document.getElementById("ackBypassRevFooter");
+    if (!bodyEl || !footEl) return;
+
+    const cid = _ackBypassRevState.courseId;
+    const safeCid = _esc(cid).replace(/'/g, "\\'");
+    const ab = data.ack_bypass || {};
+    const stats = data.student_ack_stats || {};
+    const counts = _normalizeAckCounts(null, stats);
+    const unsigned = Array.isArray(data.unsigned_students) ? data.unsigned_students : [];
+    const isPending = ab.bypass_status === "pending_program_head";
+    const canReview = Boolean(data.can_review_ack_bypass) && isPending;
+
+    const unsignedTableHtml = unsigned.length
+      ? `
+        <div class="srg-ack-unsigned-list">
+          <table class="srg-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Student ID</th>
+                <th>Student Name</th>
+                <th>Program / Year</th>
+                <th>Email</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${unsigned.map((stu, idx) => `
+                <tr>
+                  <td>${idx + 1}</td>
+                  <td style="font-weight:700;">${_esc(stu.student_id || "—")}</td>
+                  <td>${_esc(stu.name || "—")}</td>
+                  <td>${_esc(stu.program_year || "—")}</td>
+                  <td>${_esc(stu.email || "—")}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      `
+      : `<div style="font-size:0.78rem; font-style:italic; opacity:0.85;">No unsigned students found in current roster.</div>`;
+
+    const requestDetailsHtml = ab.bypass_id || ab.bypass_reason
+      ? `
+        <div class="srg-ack-card">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+            <h4 class="srg-ack-card-title" style="margin:0;">Admin Bypass Request Details</h4>
+            <button type="button" class="btn btn-outline-primary btn-sm" style="font-weight:700;" onclick="window.SyllabusReviewGuard.openSyllabusInspectionModal('${safeCid}')">
+              🔍 Inspect Syllabus
+            </button>
+          </div>
+          <div class="srg-ack-bypass-grid">
+            <div class="srg-kv">
+              <div class="srg-kv-label">Requested By</div>
+              <div class="srg-kv-val">${_esc(ab.requested_by_name || ab.requested_by || "—")}${ab.requested_by_role ? ` (${_esc(String(ab.requested_by_role).toUpperCase())})` : ""}</div>
+            </div>
+            <div class="srg-kv">
+              <div class="srg-kv-label">Request Timestamp (PST)</div>
+              <div class="srg-kv-val">${_esc(ab.requested_at_pst || (ab.requested_at ? _formatPst(ab.requested_at) : "—"))}</div>
+            </div>
+            <div class="srg-kv">
+              <div class="srg-kv-label">Reason Category</div>
+              <div class="srg-kv-val">${_esc(ab.reason_category || "—")}</div>
+            </div>
+            <div class="srg-kv">
+              <div class="srg-kv-label">Memo / Reference No.</div>
+              <div class="srg-kv-val">${_esc(ab.memo_ref || "None provided")}</div>
+            </div>
+          </div>
+          <div class="srg-kv" style="margin-top:8px;">
+            <div class="srg-kv-label">Stated Bypass Justification</div>
+            <div class="srg-kv-val">${_esc(ab.bypass_reason || "—")}</div>
+          </div>
+        </div>
+      `
+      : `<div class="srg-ack-error-inline">No active bypass request was found for this course.</div>`;
+
+    const decisionHtml = canReview
+      ? `
+        <div id="ackBypassRevError" class="srg-ack-error-inline" style="display:none;"></div>
+        <div class="srg-ack-decision-grid">
+          <div class="srg-ack-decision-pane srg-ack-decision-pane--auth">
+            <h4 class="srg-ack-card-title" style="color:#3730a3; margin:0;">Authorize Bypass &amp; Endorse to Dean</h4>
+            <div class="srg-ack-form-group">
+              <label for="ackBypassAuthRemarks">Authorization Remarks <span style="font-weight:500; opacity:0.75;">(optional)</span></label>
+              <textarea id="ackBypassAuthRemarks" rows="3" placeholder="Optional authorization note for the Dean and audit trail..."></textarea>
+            </div>
+            <label class="srg-confirm-box" for="ackBypassAuthConfirmChk" style="font-size:0.75rem;">
+              <input type="checkbox" id="ackBypassAuthConfirmChk" style="width:15px; height:15px; flex-shrink:0; cursor:pointer;" />
+              <span>I authorize bypassing the FM-USeP-MID-07 threshold for the stated reason and endorse this syllabus to the Dean for inspection and final approval.</span>
+            </label>
+            <button type="button" id="ackBypassAuthBtn" class="btn btn-primary btn-sm" style="font-weight:800;">
+              Authorize Bypass &amp; Endorse to Dean
+            </button>
+          </div>
+
+          <div class="srg-ack-decision-pane srg-ack-decision-pane--reject">
+            <h4 class="srg-ack-card-title" style="color:#9f1239; margin:0;">Reject Bypass Request</h4>
+            <div class="srg-ack-form-group">
+              <label for="ackBypassRejectRemarks">Rejection Reason <span style="color:#dc2626;">*</span></label>
+              <textarea id="ackBypassRejectRemarks" rows="3" placeholder="Required: Explain why this bypass request is rejected. Syllabus stays at FM-USeP-MID-07..."></textarea>
+            </div>
+            <div style="font-size:0.72rem; opacity:0.85;">
+              Rejecting keeps the syllabus at <strong>FM-USeP-MID-07</strong> so remaining students can sign.
+            </div>
+            <button type="button" id="ackBypassRejectBtn" class="btn btn-danger btn-sm" style="font-weight:800; margin-top:auto;">
+              Reject Bypass Request
+            </button>
+          </div>
+        </div>
+      `
+      : `
+        <div class="srg-ack-card" style="font-size:0.78rem;">
+          <strong>Read-Only View:</strong>
+          ${!isPending
+            ? `This bypass request is currently <strong>${_esc(ab.status_label || ab.bypass_status || "not pending")}</strong>.`
+            : "Only the assigned Program Head (who did not submit the bypass request) can authorize or reject this request."}
+        </div>
+      `;
+
+    bodyEl.innerHTML = `
+      <div class="srg-ack-snapshot">
+        <div>
+          <strong>Live FM-USeP-MID-07 Snapshot:</strong>
+          ${counts.acked} / ${counts.total} (<strong>${counts.pct}%</strong>) acknowledged
+        </div>
+        <div>
+          <strong>${counts.pending}</strong> unsigned student(s) &bull; Standard: <strong>&ge; 80% (${counts.minReq} req.)</strong>
+        </div>
+      </div>
+      ${requestDetailsHtml}
+      <div class="srg-ack-card">
+        <h4 class="srg-ack-card-title">Unsigned / Pending Students (${unsigned.length})</h4>
+        ${unsignedTableHtml}
+      </div>
+      ${decisionHtml}
+    `;
+
+    footEl.innerHTML = `
+      <span style="font-size:0.73rem; opacity:0.8;">Two-party verification required &bull; Decision logged to audit trail in PST</span>
+      <button type="button" class="btn btn-light btn-sm" onclick="window.SyllabusReviewGuard.closeAckBypassReviewModal()">Close</button>
+    `;
+
+    if (!canReview) return;
+
+    const errEl = document.getElementById("ackBypassRevError");
+    const authBtn = document.getElementById("ackBypassAuthBtn");
+    const rejectBtn = document.getElementById("ackBypassRejectBtn");
+
+    function showRevErr(msg) {
+      if (!errEl) return;
+      errEl.textContent = msg;
+      errEl.style.display = msg ? "block" : "none";
+    }
+
+    async function submitDecision(decision) {
+      if (_ackBypassRevState.isSubmitting) return;
+      let remarks = "";
+      let confirmed = false;
+
+      if (decision === "authorize") {
+        const chk = document.getElementById("ackBypassAuthConfirmChk");
+        const rem = document.getElementById("ackBypassAuthRemarks");
+        remarks = rem ? String(rem.value || "").trim() : "";
+        confirmed = Boolean(chk && chk.checked);
+        if (!confirmed) {
+          showRevErr("Please check the authorization confirmation box before endorsing to the Dean.");
+          if (chk) chk.focus();
+          return;
+        }
+      } else {
+        const rem = document.getElementById("ackBypassRejectRemarks");
+        remarks = rem ? String(rem.value || "").trim() : "";
+        if (!remarks) {
+          showRevErr("Please provide a rejection reason explaining why the bypass request is denied.");
+          if (rem) rem.focus();
+          return;
+        }
+      }
+
+      showRevErr("");
+      _ackBypassRevState.isSubmitting = true;
+      if (authBtn) authBtn.disabled = true;
+      if (rejectBtn) rejectBtn.disabled = true;
+      if (decision === "authorize" && authBtn) authBtn.textContent = "Authorizing...";
+      if (decision === "reject" && rejectBtn) rejectBtn.textContent = "Rejecting...";
+
+      try {
+        const res = await fetch(`/api/courses/${encodeURIComponent(cid)}/workflow/ack-bypass/decision`, {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: _buildJsonHeaders(),
+          body: JSON.stringify({
+            decision: decision,
+            remarks: remarks,
+            confirmed: confirmed,
+          }),
+        });
+        const resp = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          _ackBypassRevState.isSubmitting = false;
+          if (authBtn) {
+            authBtn.disabled = false;
+            authBtn.textContent = "Authorize Bypass & Endorse to Dean";
+          }
+          if (rejectBtn) {
+            rejectBtn.disabled = false;
+            rejectBtn.textContent = "Reject Bypass Request";
+          }
+          showRevErr(resp.error || `Failed to submit decision (HTTP ${res.status}).`);
+          return;
+        }
+
+        closeAckBypassReviewModal();
+        _refreshAllViewsAfterWorkflowChange(cid, resp.workflow || null);
+        _toast(
+          resp.message ||
+            (decision === "authorize"
+              ? "Bypass authorized and syllabus endorsed to the Dean for inspection."
+              : "Bypass request rejected. Syllabus remains at FM-USeP-MID-07."),
+          "success"
+        );
+      } catch (err) {
+        _ackBypassRevState.isSubmitting = false;
+        if (authBtn) {
+          authBtn.disabled = false;
+          authBtn.textContent = "Authorize Bypass & Endorse to Dean";
+        }
+        if (rejectBtn) {
+          rejectBtn.disabled = false;
+          rejectBtn.textContent = "Reject Bypass Request";
+        }
+        showRevErr("Network error submitting decision: " + err.message);
+      }
+    }
+
+    if (authBtn) authBtn.onclick = function () { submitDecision("authorize"); };
+    if (rejectBtn) rejectBtn.onclick = function () { submitDecision("reject"); };
+  }
+
+  async function openAckBypassReviewModal(courseId) {
+    const cid = courseId || _getActiveCourseId();
+    if (!cid) {
+      _toast("No active course selected.", "warning");
+      return;
+    }
+    const modal = _ensureAckBypassReviewModalDom();
+    const bodyEl = document.getElementById("ackBypassRevBody");
+    const footEl = document.getElementById("ackBypassRevFooter");
+    _ackBypassRevState.courseId = cid;
+    _ackBypassRevState.statusData = null;
+    _ackBypassRevState.isSubmitting = false;
+    modal.style.display = "flex";
+    if (bodyEl) bodyEl.innerHTML = `<div style="padding:28px; text-align:center; font-weight:700;">⏳ Loading bypass request and unsigned student list...</div>`;
+    if (footEl) footEl.innerHTML = `<button type="button" class="btn btn-light btn-sm" onclick="window.SyllabusReviewGuard.closeAckBypassReviewModal()">Close</button>`;
+
+    try {
+      const data = await _loadAckBypassStatus(cid);
+      _ackBypassRevState.statusData = data;
+      _renderAckBypassRevModalContent(data);
+    } catch (err) {
+      if (bodyEl) bodyEl.innerHTML = `<div class="srg-ack-error-inline">${_esc(err.message)}</div>`;
+    }
+  }
+
+  global.openAckBypassRequestModal = openAckBypassRequestModal;
+  global.openAckBypassReviewModal = openAckBypassReviewModal;
+  global.withdrawAckBypass = withdrawAckBypass;
+
   global.SyllabusReviewGuard = {
     IN_REVIEW_STATUSES: IN_REVIEW_STATUSES,
+    ACK_BYPASS_REASON_CATEGORIES: ACK_BYPASS_REASON_CATEGORIES,
     isInReview: isInReview,
     renderChangesDetectedBannerHtml: renderChangesDetectedBannerHtml,
     renderSyllabusReaderHtml: renderSyllabusReaderHtml,
     formatAuthorSignatureHtml: formatAuthorSignatureHtml,
+    renderAckBypassBadgeHtml: renderAckBypassBadgeHtml,
+    renderAckBypassSummaryCardHtml: renderAckBypassSummaryCardHtml,
     bypassChangesFromUI: bypassChangesFromUI,
     openSyllabusInspectionModal: openSyllabusInspectionModal,
     closeSyllabusInspectionModal: closeSyllabusInspectionModal,
+    openAckBypassRequestModal: openAckBypassRequestModal,
+    closeAckBypassRequestModal: closeAckBypassRequestModal,
+    openAckBypassReviewModal: openAckBypassReviewModal,
+    closeAckBypassReviewModal: closeAckBypassReviewModal,
+    withdrawAckBypass: withdrawAckBypass,
     _bypassInsideInspectionModal: _bypassInsideInspectionModal,
   };
 })(window);

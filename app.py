@@ -2210,6 +2210,7 @@ def api_get_workflow_requests():
         w_roles.add(str(user.get("role")).strip().lower())
     is_admin = (user.get("role") == "admin")
     is_staff = (user.get("role") == "staff" or "staff" in w_roles)
+    user_uname_l = str(user.get("username") or "").strip().lower()
     can_view_institutional = is_authorized_oversight_user(user)
 
     for c in all_courses:
@@ -2260,6 +2261,44 @@ def api_get_workflow_requests():
             c["last_reminder_sent_at"] = q_age.get("last_reminder_sent_at")
             c["student_ack_stats"] = syllabus_workflow.get_student_acknowledgment_stats(doc_raw)
 
+        ack_bypass = wf.get("ack_bypass") if isinstance(wf.get("ack_bypass"), dict) else (raw_wf.get("ack_bypass") if isinstance(raw_wf.get("ack_bypass"), dict) else None)
+        approved_under_ack_bypass = bool(
+            wf.get("approved_under_ack_bypass")
+            or raw_wf.get("approved_under_ack_bypass")
+            or (isinstance(doc_raw, dict) and doc_raw.get("approved_under_ack_bypass"))
+        )
+        ack_rate_at_bypass = (
+            wf.get("ack_rate_at_bypass")
+            or raw_wf.get("ack_rate_at_bypass")
+            or (doc_raw.get("ack_rate_at_bypass") if isinstance(doc_raw, dict) else None)
+        )
+        bypass_status = str((ack_bypass or {}).get("bypass_status") or "").strip().lower()
+        is_bypass_requester = bool(
+            user_uname_l
+            and isinstance(ack_bypass, dict)
+            and str(ack_bypass.get("requested_by") or "").strip().lower() == user_uname_l
+        )
+        ack_stats_c = c.get("student_ack_stats") or {}
+        can_request_ack_bypass = bool(
+            doc_raw
+            and syllabus_workflow.is_valid_admin_for_ack_bypass(user)
+            and wf_status == "for_student_acknowledgment"
+            and not ack_stats_c.get("meets_threshold")
+            and bypass_status != "pending_program_head"
+        )
+        can_review_ack_bypass = bool(
+            doc_raw
+            and wf_status == "for_student_acknowledgment"
+            and bypass_status == "pending_program_head"
+            and syllabus_workflow.is_assigned_program_head_for_course(user, doc_raw)
+            and not is_bypass_requester
+        )
+        c["ack_bypass"] = ack_bypass
+        c["approved_under_ack_bypass"] = approved_under_ack_bypass
+        c["ack_rate_at_bypass"] = ack_rate_at_bypass
+        c["can_request_ack_bypass"] = can_request_ack_bypass
+        c["can_review_ack_bypass"] = can_review_ack_bypass
+
         raw_cr_wf = (doc_raw.get("class_record_workflow") or {}) if isinstance(doc_raw, dict) else {}
         cr_status = str(cr_wf.get("status") or raw_cr_wf.get("status") or "draft").strip().lower()
         cr_is_finalized = bool(
@@ -2289,7 +2328,13 @@ def api_get_workflow_requests():
             "for_qa_countersign", "for_student_acknowledgment", "for_dean_approval",
             "revision_for_program_head", "revision_for_associate_dean", "revision_for_dean"
         }
-        if can_act and (not is_syl_approved_or_resolved or in_active_revision) and wf_status in ACTIVE_SYL_REVIEW_STATUSES:
+        if can_review_ack_bypass:
+            c_bypass = dict(c)
+            c_bypass["user_can_act"] = True
+            c_bypass["action_type"] = "ack_bypass_review"
+            c_bypass["action_label"] = "Review FM-USeP-MID-07 Bypass Request"
+            pending_action_for_me.append(c_bypass)
+        elif can_act and (not is_syl_approved_or_resolved or in_active_revision) and wf_status in ACTIVE_SYL_REVIEW_STATUSES:
             pending_action_for_me.append(c)
         elif doc_raw and wf.get("is_awaiting_coauthors") and is_author:
             user_has_sub = user["username"] in (wf.get("author_submissions") or {})
@@ -2742,6 +2787,291 @@ def api_bypass_workflow_changes(course_id):
 
     except Exception as e:
         return jsonify({"error": f"Failed to bypass syllabus changes: {e}"}), 500
+
+
+@app.route("/api/courses/<course_id>/workflow/ack-bypass/status", methods=["GET"])
+def api_get_workflow_ack_bypass_status(course_id):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if str(user.get("role") or "").strip().lower() == "student":
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: Students cannot access bypass administration data."})), 403
+
+    doc = courses_store.find_course(course_id)
+    if not doc:
+        return _apply_no_store_headers(jsonify({"error": f"Course '{course_id}' not found."})), 404
+
+    is_admin = syllabus_workflow.is_valid_admin_for_ack_bypass(user)
+    is_assigned_ph = syllabus_workflow.is_assigned_program_head_for_course(user, doc)
+    u_lower = str(user.get("username") or "").strip().lower()
+    owner_lower = str(doc.get("owner") or "").strip().lower()
+    authors = courses_store.get_doc_authors(doc)
+    author_unames = {str(a.get("username") or "").strip().lower() for a in authors if isinstance(a, dict)}
+    is_author_or_owner = bool(u_lower) and (u_lower == owner_lower or u_lower in author_unames)
+    is_oversight = is_authorized_oversight_user(user)
+    can_act = syllabus_workflow.user_can_act(user, doc)
+
+    if not (is_admin or is_assigned_ph or is_author_or_owner or is_oversight or can_act):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to view bypass status for this course."})), 403
+
+    wf = doc.get("workflow") if isinstance(doc.get("workflow"), dict) else {}
+    wf_status = str(wf.get("status") or "").strip().lower()
+    ack_bypass = wf.get("ack_bypass") if isinstance(wf.get("ack_bypass"), dict) else None
+    bypass_status = str((ack_bypass or {}).get("bypass_status") or "").strip().lower()
+    approved_under_ack_bypass = bool(doc.get("approved_under_ack_bypass") or wf.get("approved_under_ack_bypass"))
+    ack_rate_at_bypass = wf.get("ack_rate_at_bypass") or doc.get("ack_rate_at_bypass")
+    stats = syllabus_workflow.get_student_acknowledgment_stats(doc)
+    unsigned_students = syllabus_workflow.get_unsigned_students_for_ack(doc)
+    is_requester = bool(
+        u_lower
+        and ack_bypass
+        and str(ack_bypass.get("requested_by") or "").strip().lower() == u_lower
+    )
+
+    can_request_ack_bypass = bool(
+        is_admin
+        and wf_status == "for_student_acknowledgment"
+        and not stats.get("meets_threshold")
+        and bypass_status != "pending_program_head"
+    )
+    can_review_ack_bypass = bool(
+        wf_status == "for_student_acknowledgment"
+        and bypass_status == "pending_program_head"
+        and is_assigned_ph
+        and not is_requester
+    )
+
+    return _apply_no_store_headers(jsonify({
+        "success": True,
+        "ack_bypass": ack_bypass,
+        "approved_under_ack_bypass": approved_under_ack_bypass,
+        "ack_rate_at_bypass": ack_rate_at_bypass,
+        "student_ack_stats": stats,
+        "unsigned_students": unsigned_students,
+        "can_request_ack_bypass": can_request_ack_bypass,
+        "can_review_ack_bypass": can_review_ack_bypass,
+        "bypass_reason_categories": list(syllabus_workflow.ACK_BYPASS_REASON_CATEGORIES),
+    })), 200
+
+
+@app.route("/api/courses/<course_id>/workflow/ack-bypass/request", methods=["POST"])
+def api_request_workflow_ack_bypass(course_id):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    csrf_err = _verify_student_monitoring_csrf()
+    if csrf_err:
+        return csrf_err
+
+    doc = courses_store.find_course(course_id)
+    if not doc:
+        return _apply_no_store_headers(jsonify({"error": f"Course '{course_id}' not found."})), 404
+
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return _apply_no_store_headers(jsonify({"error": "Invalid JSON object payload."})), 400
+
+    reason_category = str(data.get("reason_category") or "").strip()
+    bypass_reason = str(data.get("bypass_reason") or "").strip()
+    memo_ref = str(data.get("memo_ref") or "").strip()
+    confirmed = _parse_loa_bool(data.get("confirmed"))
+
+    try:
+        res = syllabus_workflow.request_student_ack_bypass(
+            doc,
+            user,
+            reason_category=reason_category,
+            bypass_reason=bypass_reason,
+            memo_ref=memo_ref,
+            confirmed=confirmed,
+        )
+        courses_store.save_course_doc(doc)
+        wf_after = doc.get("workflow") if isinstance(doc.get("workflow"), dict) else {}
+        ack_bypass = wf_after.get("ack_bypass") if isinstance(wf_after.get("ack_bypass"), dict) else res
+
+        ccode = str(doc.get("course_code") or (doc.get("blueprint") or {}).get("metadata", {}).get("course_code") or "Course")
+        actor_uname = str(user.get("username") or "").strip()
+        actor_name = str(user.get("full_name") or actor_uname or "Administrator").strip()
+        ph_recipients = user_notifications.resolve_oversight_usernames(doc=doc, roles=("program_head",))
+        user_notifications.notify_users(
+            ph_recipients,
+            event_type="ack_bypass_requested",
+            title=f"FM-USeP-MID-07 Bypass Authorization Needed: {ccode}",
+            message=(
+                f"{actor_name} requested a two-step FM-USeP-MID-07 acknowledgment bypass for {ccode} "
+                f"({(ack_bypass or {}).get('actual_ack_count', 0)}/{(ack_bypass or {}).get('total_enrolled', 0)}, "
+                f"{(ack_bypass or {}).get('actual_ack_pct', 0)}%). Category: {reason_category}."
+            ),
+            target_ribbon="approvals",
+            target_tab="tab-approvals",
+            actor_username=actor_uname,
+            actor_name=actor_name,
+            doc=doc,
+            exclude_actor=True,
+        )
+
+        return _apply_no_store_headers(jsonify({
+            "success": True,
+            "ack_bypass": ack_bypass,
+            "workflow": syllabus_workflow.public_view(doc),
+        })), 201
+    except PermissionError as pe:
+        return _apply_no_store_headers(jsonify({"error": str(pe)})), 403
+    except syllabus_workflow.WorkflowConflictError as ce:
+        return _apply_no_store_headers(jsonify({"error": str(ce)})), 409
+    except syllabus_workflow.WorkflowError as we:
+        return _apply_no_store_headers(jsonify({"error": str(we)})), 400
+    except Exception as exc:
+        app.logger.exception("Failed to request MID-07 ack bypass for %s: %s", course_id, exc)
+        return _apply_no_store_headers(jsonify({"error": f"Failed to request acknowledgment bypass: {exc}"})), 500
+
+
+@app.route("/api/courses/<course_id>/workflow/ack-bypass/decision", methods=["POST"])
+def api_decide_workflow_ack_bypass(course_id):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    csrf_err = _verify_student_monitoring_csrf()
+    if csrf_err:
+        return csrf_err
+
+    doc = courses_store.find_course(course_id)
+    if not doc:
+        return _apply_no_store_headers(jsonify({"error": f"Course '{course_id}' not found."})), 404
+
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return _apply_no_store_headers(jsonify({"error": "Invalid JSON object payload."})), 400
+
+    decision = str(data.get("decision") or "").strip().lower()
+    remarks = str(data.get("remarks") or "").strip()
+    confirmed = _parse_loa_bool(data.get("confirmed"))
+
+    try:
+        res = syllabus_workflow.decide_student_ack_bypass(
+            doc,
+            user,
+            decision=decision,
+            remarks=remarks,
+            confirmed=confirmed,
+        )
+        courses_store.save_course_doc(doc)
+        wf_after = doc.get("workflow") if isinstance(doc.get("workflow"), dict) else {}
+        ack_bypass = wf_after.get("ack_bypass") if isinstance(wf_after.get("ack_bypass"), dict) else res
+
+        ccode = str(doc.get("course_code") or (doc.get("blueprint") or {}).get("metadata", {}).get("course_code") or "Course")
+        actor_uname = str(user.get("username") or "").strip()
+        actor_name = str(user.get("full_name") or actor_uname or "Program Head").strip()
+        requester_uname = str((ack_bypass or {}).get("requested_by") or "").strip()
+        authors = user_notifications.resolve_course_author_usernames(doc)
+        requester_and_authors = ([requester_uname] if requester_uname else []) + list(authors)
+        remark_suffix = f" Remarks: {remarks}" if remarks else ""
+
+        if decision == "authorize":
+            dean_recipients = user_notifications.resolve_dean_usernames()
+            dean_set = {str(u).strip().lower() for u in dean_recipients}
+            user_notifications.notify_users(
+                dean_recipients,
+                event_type="ack_bypass_authorized",
+                title=f"FM-USeP-MID-07 Bypass Authorized (Endorsed to Dean): {ccode}",
+                message=(
+                    f"{actor_name} authorized the FM-USeP-MID-07 bypass for {ccode} "
+                    f"({(ack_bypass or {}).get('actual_ack_count', 0)}/{(ack_bypass or {}).get('total_enrolled', 0)}, "
+                    f"{(ack_bypass or {}).get('actual_ack_pct', 0)}%) and endorsed it for Dean inspection and final approval.{remark_suffix}"
+                ),
+                target_ribbon="approvals",
+                target_tab="tab-approvals",
+                actor_username=actor_uname,
+                actor_name=actor_name,
+                doc=doc,
+                exclude_actor=True,
+            )
+            non_dean_recipients = [u for u in requester_and_authors if str(u).strip().lower() not in dean_set]
+            user_notifications.notify_users(
+                non_dean_recipients,
+                event_type="ack_bypass_authorized",
+                title=f"FM-USeP-MID-07 Bypass Authorized: {ccode}",
+                message=(
+                    f"{actor_name} authorized the FM-USeP-MID-07 bypass for {ccode} and endorsed the syllabus to the Dean.{remark_suffix}"
+                ),
+                target_ribbon="syllabus",
+                target_tab="tab-syllabus",
+                actor_username=actor_uname,
+                actor_name=actor_name,
+                doc=doc,
+                exclude_actor=True,
+            )
+        elif decision == "reject":
+            user_notifications.notify_users(
+                requester_and_authors,
+                event_type="ack_bypass_rejected",
+                title=f"FM-USeP-MID-07 Bypass Rejected: {ccode}",
+                message=(
+                    f"{actor_name} rejected the FM-USeP-MID-07 bypass request for {ccode}. "
+                    f"The syllabus remains at Student Acknowledgment.{remark_suffix}"
+                ),
+                target_ribbon="syllabus",
+                target_tab="tab-syllabus",
+                actor_username=actor_uname,
+                actor_name=actor_name,
+                doc=doc,
+                exclude_actor=True,
+            )
+
+        return _apply_no_store_headers(jsonify({
+            "success": True,
+            "ack_bypass": ack_bypass,
+            "workflow": syllabus_workflow.public_view(doc),
+        })), 200
+    except PermissionError as pe:
+        return _apply_no_store_headers(jsonify({"error": str(pe)})), 403
+    except syllabus_workflow.WorkflowConflictError as ce:
+        return _apply_no_store_headers(jsonify({"error": str(ce)})), 409
+    except syllabus_workflow.WorkflowError as we:
+        return _apply_no_store_headers(jsonify({"error": str(we)})), 400
+    except Exception as exc:
+        app.logger.exception("Failed to process MID-07 ack bypass decision for %s: %s", course_id, exc)
+        return _apply_no_store_headers(jsonify({"error": f"Failed to process acknowledgment bypass decision: {exc}"})), 500
+
+
+@app.route("/api/courses/<course_id>/workflow/ack-bypass/withdraw", methods=["POST"])
+def api_withdraw_workflow_ack_bypass(course_id):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    csrf_err = _verify_student_monitoring_csrf()
+    if csrf_err:
+        return csrf_err
+
+    doc = courses_store.find_course(course_id)
+    if not doc:
+        return _apply_no_store_headers(jsonify({"error": f"Course '{course_id}' not found."})), 404
+
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return _apply_no_store_headers(jsonify({"error": "Invalid JSON object payload."})), 400
+
+    reason = str(data.get("reason") or "").strip()
+
+    try:
+        res = syllabus_workflow.withdraw_student_ack_bypass(doc, user, reason=reason)
+        courses_store.save_course_doc(doc)
+        wf_after = doc.get("workflow") if isinstance(doc.get("workflow"), dict) else {}
+        ack_bypass = wf_after.get("ack_bypass") if isinstance(wf_after.get("ack_bypass"), dict) else res
+        return _apply_no_store_headers(jsonify({
+            "success": True,
+            "ack_bypass": ack_bypass,
+            "workflow": syllabus_workflow.public_view(doc),
+        })), 200
+    except PermissionError as pe:
+        return _apply_no_store_headers(jsonify({"error": str(pe)})), 403
+    except syllabus_workflow.WorkflowConflictError as ce:
+        return _apply_no_store_headers(jsonify({"error": str(ce)})), 409
+    except syllabus_workflow.WorkflowError as we:
+        return _apply_no_store_headers(jsonify({"error": str(we)})), 400
+    except Exception as exc:
+        app.logger.exception("Failed to withdraw MID-07 ack bypass for %s: %s", course_id, exc)
+        return _apply_no_store_headers(jsonify({"error": f"Failed to withdraw acknowledgment bypass request: {exc}"})), 500
 
 
 @app.route("/api/courses/<course_id>/workflow/sign", methods=["POST"])
@@ -5558,6 +5888,7 @@ def api_student_sign_acknowledgment():
     course_id = (data.get("course_id") or "").strip()
     sig_data = (data.get("signature_data") or "").strip()
     comment = (data.get("comment") or "").strip()
+    signed_source = (data.get("signed_source") or "").strip()
 
     if not course_id:
         return jsonify({"error": "Course ID is required."}), 400
@@ -5577,25 +5908,39 @@ def api_student_sign_acknowledgment():
         student_name=s_name,
         ip_address=request.remote_addr or "",
         comment=comment,
+        signed_source=signed_source,
     )
 
     if not ok:
         return jsonify({"error": msg}), 400
 
     post_doc = courses_store.find_course(course_id)
+    grade_gate = None
+    student_ack_stats = None
     if post_doc:
         post_wf = post_doc.get("workflow") if isinstance(post_doc.get("workflow"), dict) else {}
         if (post_wf.get("status") or "").strip().lower() == "for_dean_approval" and (
             pre_status == "for_student_acknowledgment" or post_wf.get("auto_endorsed_to_dean")
         ):
             _notify_student_ack_threshold_if_transitioned(post_doc, actor=user)
+        survey_rec = None
+        try:
+            import db_persistence
+            survey_rec = db_persistence.get_student_survey_response_db(sid, course_id)
+        except Exception:
+            survey_rec = None
+        survey_completed = bool(survey_rec and survey_rec.get("is_completed"))
+        grade_gate = syllabus_workflow.evaluate_student_final_grade_gate(post_doc, sid, survey_completed)
+        student_ack_stats = syllabus_workflow.get_student_acknowledgment_stats(post_doc)
 
     session["has_signature"] = True
 
     resp = jsonify({
         "success": True,
         "message": msg,
-        "acknowledgment": ack_rec
+        "acknowledgment": ack_rec,
+        "grade_gate": grade_gate,
+        "student_ack_stats": student_ack_stats,
     })
     resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
     resp.headers["Pragma"] = "no-cache"
@@ -7634,6 +7979,91 @@ def api_student_monitoring_get_loa_attachment(student_id: str, loa_id: str):
         return _handle_loa_exception(exc, f"load attachment for LOA entry {loa_id}", student_id)
 
 
+@app.route("/api/student-monitoring/students/<path:student_id>/semester-report", methods=["GET"])
+def api_student_monitoring_semester_report(student_id: str):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to access semester performance reports."})), 403
+    term_key = (request.args.get("term_key") or "").strip() or None
+    include_ai_raw = request.args.get("include_ai")
+    include_ai = True if include_ai_raw is None else _parse_loa_bool(include_ai_raw)
+    try:
+        import semester_story_report
+        report = semester_story_report.build_semester_story_report(
+            user,
+            student_id,
+            term_key=term_key,
+            include_ai=include_ai,
+        )
+        return _apply_no_store_headers(jsonify(report)), 200
+    except PermissionError as pe:
+        return _apply_no_store_headers(jsonify({"error": str(pe)})), 403
+    except KeyError as ke:
+        return _apply_no_store_headers(jsonify({"error": str(ke)})), 404
+    except ValueError as ve:
+        return _apply_no_store_headers(jsonify({"error": str(ve)})), 400
+    except Exception as exc:
+        app.logger.exception("Failed to build semester report for %s: %s", student_id, exc)
+        return _apply_no_store_headers(jsonify({"error": f"Failed to build semester report: {exc}"})), 500
+
+
+@app.route("/api/student-monitoring/students/<path:student_id>/semester-report/pdf", methods=["POST"])
+def api_student_monitoring_semester_report_pdf(student_id: str):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to export semester performance reports."})), 403
+    csrf_err = _verify_student_monitoring_csrf()
+    if csrf_err:
+        return csrf_err
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return _apply_no_store_headers(jsonify({"error": "Invalid JSON object payload."})), 400
+    term_key = (data.get("term_key") or "").strip() or None
+    include_ai = True if data.get("include_ai") is None else _parse_loa_bool(data.get("include_ai"))
+    chart_images = data.get("chart_images") if isinstance(data.get("chart_images"), dict) else None
+    try:
+        import semester_story_report
+        report = semester_story_report.build_semester_story_report(
+            user,
+            student_id,
+            term_key=term_key,
+            include_ai=include_ai,
+        )
+        pdf_bytes = semester_story_report.export_semester_story_report_pdf(
+            report,
+            chart_images=chart_images,
+        )
+        safe_sid = re.sub(r"[^A-Za-z0-9_-]+", "_", str(student_id or "student")).strip("_") or "student"
+        sel_tk = str(report.get("selected_term_key") or term_key or "semester")
+        safe_tk = re.sub(r"[^A-Za-z0-9_-]+", "_", sel_tk).strip("_") or "semester"
+        filename = f"Semester_Performance_Report_{safe_sid}_{safe_tk}.pdf"
+        resp = Response(
+            pdf_bytes,
+            status=200,
+            mimetype="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+        return _apply_no_store_headers(resp)
+    except PermissionError as pe:
+        return _apply_no_store_headers(jsonify({"error": str(pe)})), 403
+    except KeyError as ke:
+        return _apply_no_store_headers(jsonify({"error": str(ke)})), 404
+    except ValueError as ve:
+        return _apply_no_store_headers(jsonify({"error": str(ve)})), 400
+    except Exception as exc:
+        app.logger.exception("Failed to export semester report PDF for %s: %s", student_id, exc)
+        return _apply_no_store_headers(jsonify({"error": f"Failed to export semester report PDF: {exc}"})), 500
+
+
 @app.route("/api/student-monitoring/me", methods=["GET"])
 def api_student_monitoring_me():
     user = current_user()
@@ -9031,8 +9461,55 @@ def api_student_course_performance(course_id):
         survey_rec = None
 
     survey_completed = bool(survey_rec and survey_rec.get("is_completed"))
-    final_grade_unlocked = bool(survey_completed)
-    final_grade_lock_reason = None if final_grade_unlocked else "Complete Course Exit Survey to View Final Grade"
+    is_student_caller = (str(user.get("role") or "").strip().lower() == "student")
+    gate = syllabus_workflow.evaluate_student_final_grade_gate(doc, matched_sid, survey_completed)
+    approved_under_ack_bypass = bool(gate.get("approved_under_ack_bypass"))
+    ack_signed = bool(gate.get("ack_signed"))
+    missing_requirements = list(gate.get("missing_requirements") or [])
+
+    if is_student_caller:
+        final_grade_unlocked = bool(gate.get("final_grade_unlocked"))
+        final_grade_locked = bool(gate.get("final_grade_locked"))
+        lock_reason_code = gate.get("lock_reason_code")
+        lock_reason_codes = list(gate.get("lock_reason_codes") or [])
+    else:
+        # Keep Faculty/Admin preview unrestricted
+        final_grade_unlocked = True
+        final_grade_locked = False
+        lock_reason_code = None
+        lock_reason_codes = []
+
+    if final_grade_locked:
+        need_ack = "BYPASS_ACK_SIGNATURE_REQUIRED" in lock_reason_codes
+        need_survey = "COURSE_EXIT_SURVEY_REQUIRED" in lock_reason_codes
+        if need_ack and need_survey:
+            locked_status_label = "LOCKED_SURVEY_AND_ACK_REQUIRED"
+            final_grade_lock_reason = "Complete Course Exit Survey & Sign FM-USeP-MID-07 to View Final Grade"
+            locked_standing_label = "Survey & FM-USeP-MID-07 Required"
+        elif need_ack:
+            locked_status_label = "LOCKED_ACK_SIGNATURE_REQUIRED"
+            final_grade_lock_reason = "Sign Course Syllabus Student Acknowledgment (FM-USeP-MID-07) to View Final Grade"
+            locked_standing_label = "FM-USeP-MID-07 Signature Required"
+        else:
+            locked_status_label = "LOCKED_SURVEY_REQUIRED"
+            final_grade_lock_reason = "Complete Course Exit Survey to View Final Grade"
+            locked_standing_label = "Survey Required"
+        legacy_lock_reason = "survey_required" if (need_survey and not need_ack) else (lock_reason_code or "survey_required")
+    else:
+        locked_status_label = None
+        final_grade_lock_reason = None
+        locked_standing_label = None
+        legacy_lock_reason = None
+
+    unlocked_remarks_label = (
+        "INCOMPLETE"
+        if matched_perf.get("grade_status") == "INC"
+        else (
+            "DROPPED"
+            if matched_perf.get("grade_status") == "DRP"
+            else ("PASSED" if matched_perf["passed"] else "IN PROGRESS / DEFICIENT")
+        )
+    )
 
     grades_payload = {
         "midterm_grade": matched_perf["midterm_grade"],
@@ -9042,25 +9519,25 @@ def api_student_course_performance(course_id):
         "afg_rounded": matched_perf["afg_rounded"] if final_grade_unlocked else None,
         "transmuted_grade": matched_perf["transmuted_grade"] if final_grade_unlocked else None,
         "passed": matched_perf["passed"] if final_grade_unlocked else None,
-        "status_label": (
-            (
-                "INCOMPLETE"
-                if matched_perf.get("grade_status") == "INC"
-                else (
-                    "DROPPED"
-                    if matched_perf.get("grade_status") == "DRP"
-                    else ("PASSED" if matched_perf["passed"] else "IN PROGRESS / DEFICIENT")
-                )
-            )
-            if final_grade_unlocked
-            else "LOCKED_SURVEY_REQUIRED"
-        ),
+        "remarks": unlocked_remarks_label if final_grade_unlocked else locked_standing_label,
+        "status_label": unlocked_remarks_label if final_grade_unlocked else locked_status_label,
+        "final_grade_locked": final_grade_locked,
+        "final_grade_unlocked": final_grade_unlocked,
+        "lock_reason_code": lock_reason_code,
+        "lock_reason_codes": lock_reason_codes,
         "final_grade_lock_reason": final_grade_lock_reason,
         "passing_cutoff": passing_pct,
     }
 
-    return jsonify({
+    return _apply_no_store_headers(jsonify({
         "success": True,
+        "final_grade_locked": final_grade_locked,
+        "final_grade_unlocked": final_grade_unlocked,
+        "lock_reason_code": lock_reason_code,
+        "lock_reason_codes": lock_reason_codes,
+        "missing_requirements": missing_requirements,
+        "approved_under_ack_bypass": approved_under_ack_bypass,
+        "ack_signed": ack_signed,
         "student": {
             "student_id": matched_st.get("student_id"),
             "name": matched_st.get("name") or (f"{matched_st.get('last_name')}, {matched_st.get('first_name')}".strip(", ") if (matched_st.get('last_name') or matched_st.get('first_name')) else (matched_st.get('student_id') or "Student")),
@@ -9084,8 +9561,14 @@ def api_student_course_performance(course_id):
             "total_sa_items": total_sa_items,
             "survey_completed": survey_completed,
             "survey_submitted_at": survey_rec.get("submitted_at") if survey_rec else None,
+            "final_grade_locked": final_grade_locked,
             "final_grade_unlocked": final_grade_unlocked,
-            "lock_reason": None if final_grade_unlocked else "survey_required",
+            "lock_reason": legacy_lock_reason,
+            "lock_reason_code": lock_reason_code,
+            "lock_reason_codes": lock_reason_codes,
+            "missing_requirements": missing_requirements,
+            "approved_under_ack_bypass": approved_under_ack_bypass,
+            "ack_signed": ack_signed,
             "final_grade_lock_reason": final_grade_lock_reason,
         },
         "grades": grades_payload,
@@ -9123,18 +9606,24 @@ def api_student_course_performance(course_id):
         },
         "comparison": {
             "afg_diff": afg_diff if final_grade_unlocked else None,
+            "average_final_grade": None if not final_grade_unlocked else matched_perf["average_final_grade"],
+            "average_final_grade_rounded": None if not final_grade_unlocked else matched_perf["average_final_grade_rounded"],
+            "afg_rounded": None if not final_grade_unlocked else matched_perf["afg_rounded"],
+            "transmuted_grade": None if not final_grade_unlocked else matched_perf["transmuted_grade"],
+            "passed": None if not final_grade_unlocked else matched_perf["passed"],
+            "remarks": None if final_grade_unlocked else locked_standing_label,
             "midterm_diff": mg_diff,
             "finals_diff": fg_diff,
             "rank": student_rank if final_grade_unlocked else None,
             "total_students": n_st,
             "percentile": percentile if final_grade_unlocked else None,
-            "standing_label": standing_label if final_grade_unlocked else "Survey Required",
+            "standing_label": standing_label if final_grade_unlocked else locked_standing_label,
             "is_above_average": (afg_diff >= 0) if final_grade_unlocked else None,
         },
         "clo_attainment": matched_perf["clo_summary"],
         "categories": matched_perf["categories"],
         "passing_recommendation": passing_recommendation,
-    })
+    }))
 
 
 EXIT_SURVEY_GENERAL_QUESTIONS = [
