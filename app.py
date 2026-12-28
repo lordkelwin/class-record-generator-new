@@ -184,27 +184,28 @@ def _block_student_grade_outcomes_dashboard():
     if path in ("/api/student-monitoring/me", "/api/student-monitoring/me/export"):
         return None
     is_restricted_student_monitoring = (
-        path == "/api/student-monitoring/directory"
-        or path == "/api/student-monitoring/curriculum-courses"
-        or path.startswith("/api/student-monitoring/students/")
-        or path == "/api/student-monitoring/policy"
-        or path == "/api/student-monitoring/export-summary"
+        path == "/api/student-monitoring"
+        or path.startswith("/api/student-monitoring/")
     )
+    if is_restricted_student_monitoring:
+        user = current_user()
+        if user and not auth.is_session_idle_expired():
+            if not auth.can_access_student_transcript(user):
+                return _apply_no_store_headers(jsonify({
+                    "error": "Forbidden: Student monitoring records, policy, and summaries are restricted to Administrators, Deans, Associate Deans, Program Heads, and designated Enrollment Advisers."
+                })), 403
+        return None
     if (
         path == "/api/dashboard/grade-outcomes"
         or path.startswith("/api/cqi/archives")
         or path.startswith("/api/reports/semestral-program")
-        or is_restricted_student_monitoring
     ):
         user = current_user()
         if user and str(user.get("role") or "").strip().lower() == "student":
             if not auth.is_session_idle_expired():
-                msg = (
-                    "Forbidden: Student monitoring records, policy, and summaries are for Faculty and Academic Leadership."
-                    if is_restricted_student_monitoring
-                    else "Forbidden: Academic analytics and CQI archives are for Faculty and Academic Leadership."
-                )
-                return jsonify({"error": msg}), 403
+                return jsonify({
+                    "error": "Forbidden: Academic analytics and CQI archives are for Faculty and Academic Leadership."
+                }), 403
     return None
 
 
@@ -6965,92 +6966,100 @@ def _export_student_tor_response(tor: Dict[str, Any], fmt: str):
     )
 
 
+def _verify_student_monitoring_csrf():
+    if app.config.get("WTF_CSRF_ENABLED", True) and not auth._is_csrf_valid():
+        return _apply_no_store_headers(jsonify({
+            "error": "Invalid or missing security token. Please reload the page and try again."
+        })), 403
+    return None
+
+
 @app.route("/api/student-monitoring/directory", methods=["GET"])
 def api_student_monitoring_directory():
     user = current_user()
     if not user:
-        return jsonify({"error": "Authentication required."}), 401
-    if str(user.get("role") or "").strip().lower() == "student":
-        return jsonify({"error": "Forbidden: Students cannot access the Student Monitoring directory."}), 403
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to access the Student Monitoring directory."})), 403
     try:
         payload = student_monitoring_engine.get_student_monitoring_directory(
             user,
             filters=_collect_student_monitoring_filters(),
         )
-        return jsonify(payload), 200
+        return _apply_no_store_headers(jsonify(payload)), 200
     except PermissionError as pe:
-        return jsonify({"error": str(pe)}), 403
+        return _apply_no_store_headers(jsonify({"error": str(pe)})), 403
     except KeyError as ke:
-        return jsonify({"error": str(ke)}), 404
+        return _apply_no_store_headers(jsonify({"error": str(ke)})), 404
     except ValueError as ve:
-        return jsonify({"error": str(ve)}), 400
+        return _apply_no_store_headers(jsonify({"error": str(ve)})), 400
     except Exception as exc:
         app.logger.exception("Failed to load student monitoring directory: %s", exc)
-        return jsonify({"error": f"Failed to load student monitoring directory: {exc}"}), 500
+        return _apply_no_store_headers(jsonify({"error": f"Failed to load student monitoring directory: {exc}"})), 500
 
 
 @app.route("/api/student-monitoring/students/<student_id>/tor", methods=["GET"])
 def api_student_monitoring_tor(student_id: str):
     user = current_user()
     if not user:
-        return jsonify({"error": "Authentication required."}), 401
-    if str(user.get("role") or "").strip().lower() == "student":
-        return jsonify({"error": "Forbidden: Students cannot access other students' records."}), 403
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to access student TOR records."})), 403
     try:
         tor = student_monitoring_engine.get_student_tor_record(user, student_id)
-        return jsonify(tor), 200
+        return _apply_no_store_headers(jsonify(tor)), 200
     except PermissionError as pe:
-        return jsonify({"error": str(pe)}), 403
+        return _apply_no_store_headers(jsonify({"error": str(pe)})), 403
     except KeyError as ke:
-        return jsonify({"error": str(ke)}), 404
+        return _apply_no_store_headers(jsonify({"error": str(ke)})), 404
     except ValueError as ve:
-        return jsonify({"error": str(ve)}), 400
+        return _apply_no_store_headers(jsonify({"error": str(ve)})), 400
     except Exception as exc:
         app.logger.exception("Failed to load unofficial TOR for %s: %s", student_id, exc)
-        return jsonify({"error": f"Failed to load student TOR record: {exc}"}), 500
+        return _apply_no_store_headers(jsonify({"error": f"Failed to load student TOR record: {exc}"})), 500
 
 
 @app.route("/api/student-monitoring/students/<student_id>/export", methods=["GET"])
 def api_student_monitoring_export_tor(student_id: str):
     user = current_user()
     if not user:
-        return jsonify({"error": "Authentication required."}), 401
-    if str(user.get("role") or "").strip().lower() == "student":
-        return jsonify({"error": "Forbidden: Students cannot export other students' records."}), 403
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to export student TOR records."})), 403
     fmt = (request.args.get("format") or "pdf").strip().lower()
     if fmt not in ("pdf", "docx"):
-        return jsonify({"error": f"Unsupported export format '{fmt}'. Expected pdf or docx."}), 400
+        return _apply_no_store_headers(jsonify({"error": f"Unsupported export format '{fmt}'. Expected pdf or docx."})), 400
     try:
         tor = student_monitoring_engine.get_student_tor_record(user, student_id)
-        return _export_student_tor_response(tor, fmt)
+        return _apply_no_store_headers(make_response(_export_student_tor_response(tor, fmt)))
     except PermissionError as pe:
-        return jsonify({"error": str(pe)}), 403
+        return _apply_no_store_headers(jsonify({"error": str(pe)})), 403
     except KeyError as ke:
-        return jsonify({"error": str(ke)}), 404
+        return _apply_no_store_headers(jsonify({"error": str(ke)})), 404
     except ValueError as ve:
-        return jsonify({"error": str(ve)}), 400
+        return _apply_no_store_headers(jsonify({"error": str(ve)})), 400
     except Exception as exc:
         app.logger.exception("Failed to export unofficial TOR for %s (%s): %s", student_id, fmt, exc)
-        return jsonify({"error": f"Failed to export student TOR: {exc}"}), 500
+        return _apply_no_store_headers(jsonify({"error": f"Failed to export student TOR: {exc}"})), 500
 
 
 @app.route("/api/student-monitoring/export-summary", methods=["GET"])
 def api_student_monitoring_export_summary():
     user = current_user()
     if not user:
-        return jsonify({"error": "Authentication required."}), 401
-    if str(user.get("role") or "").strip().lower() == "student":
-        return jsonify({"error": "Forbidden: Students cannot export program monitoring summaries."}), 403
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to export program monitoring summaries."})), 403
     fmt = (request.args.get("format") or "xlsx").strip().lower()
     if fmt not in ("xlsx", "pdf"):
-        return jsonify({"error": f"Unsupported export format '{fmt}'. Expected xlsx or pdf."}), 400
+        return _apply_no_store_headers(jsonify({"error": f"Unsupported export format '{fmt}'. Expected xlsx or pdf."})), 400
     try:
         payload = student_monitoring_engine.get_student_monitoring_directory(
             user,
             filters=_collect_student_monitoring_filters(),
         )
         if not payload.get("can_export_summary"):
-            return jsonify({"error": "Forbidden: Summary workbook export is restricted to Program Heads, QA, Dean, and Administrators."}), 403
+            return _apply_no_store_headers(jsonify({"error": "Forbidden: Summary workbook export is restricted to Program Heads, QA, Dean, and Administrators."})), 403
         safe_scope = re.sub(r"[^A-Za-z0-9_-]+", "_", str(request.args.get("program") or payload.get("scope") or "ALL"))
         if fmt == "pdf":
             blob = student_monitoring_exporter.export_program_monitoring_summary_pdf(payload)
@@ -7060,71 +7069,71 @@ def api_student_monitoring_export_summary():
             blob = student_monitoring_exporter.export_program_monitoring_summary_xlsx(payload)
             mimetype = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             filename = f"USeP_Student_Monitoring_Summary_{safe_scope}.xlsx"
-        return send_file(
+        return _apply_no_store_headers(make_response(send_file(
             io.BytesIO(blob),
             as_attachment=True,
             download_name=filename,
             mimetype=mimetype,
-        )
+        )))
     except PermissionError as pe:
-        return jsonify({"error": str(pe)}), 403
+        return _apply_no_store_headers(jsonify({"error": str(pe)})), 403
     except KeyError as ke:
-        return jsonify({"error": str(ke)}), 404
+        return _apply_no_store_headers(jsonify({"error": str(ke)})), 404
     except ValueError as ve:
-        return jsonify({"error": str(ve)}), 400
+        return _apply_no_store_headers(jsonify({"error": str(ve)})), 400
     except Exception as exc:
         app.logger.exception("Failed to export student monitoring summary: %s", exc)
-        return jsonify({"error": f"Failed to export monitoring summary: {exc}"}), 500
+        return _apply_no_store_headers(jsonify({"error": f"Failed to export monitoring summary: {exc}"})), 500
 
 
 @app.route("/api/student-monitoring/policy", methods=["GET"])
 def api_student_monitoring_get_policy():
     user = current_user()
     if not user:
-        return jsonify({"error": "Authentication required."}), 401
-    if str(user.get("role") or "").strip().lower() == "student":
-        return jsonify({"error": "Forbidden: Students cannot access delinquency policy configuration."}), 403
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to access delinquency policy configuration."})), 403
     try:
-        return jsonify({
+        return _apply_no_store_headers(jsonify({
             "policy": student_monitoring_engine.get_delinquency_policy(),
             "can_edit_policy": bool(student_monitoring_engine.can_edit_delinquency_policy(user)),
-        }), 200
+        })), 200
     except PermissionError as pe:
-        return jsonify({"error": str(pe)}), 403
+        return _apply_no_store_headers(jsonify({"error": str(pe)})), 403
     except KeyError as ke:
-        return jsonify({"error": str(ke)}), 404
+        return _apply_no_store_headers(jsonify({"error": str(ke)})), 404
     except ValueError as ve:
-        return jsonify({"error": str(ve)}), 400
+        return _apply_no_store_headers(jsonify({"error": str(ve)})), 400
     except Exception as exc:
         app.logger.exception("Failed to load delinquency policy: %s", exc)
-        return jsonify({"error": f"Failed to load delinquency policy: {exc}"}), 500
+        return _apply_no_store_headers(jsonify({"error": f"Failed to load delinquency policy: {exc}"})), 500
 
 
 @app.route("/api/student-monitoring/policy", methods=["PUT"])
 def api_student_monitoring_update_policy():
     user = current_user()
     if not user:
-        return jsonify({"error": "Authentication required."}), 401
-    if str(user.get("role") or "").strip().lower() == "student":
-        return jsonify({"error": "Forbidden: Students cannot modify delinquency policy."}), 403
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to modify delinquency policy."})), 403
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
-        return jsonify({"error": "Invalid JSON object payload."}), 400
+        return _apply_no_store_headers(jsonify({"error": "Invalid JSON object payload."})), 400
     try:
         updated = student_monitoring_engine.update_delinquency_policy(user, payload)
-        return jsonify({
+        return _apply_no_store_headers(jsonify({
             "policy": updated,
             "can_edit_policy": True,
-        }), 200
+        })), 200
     except PermissionError as pe:
-        return jsonify({"error": str(pe)}), 403
+        return _apply_no_store_headers(jsonify({"error": str(pe)})), 403
     except KeyError as ke:
-        return jsonify({"error": str(ke)}), 404
+        return _apply_no_store_headers(jsonify({"error": str(ke)})), 404
     except ValueError as ve:
-        return jsonify({"error": str(ve)}), 400
+        return _apply_no_store_headers(jsonify({"error": str(ve)})), 400
     except Exception as exc:
         app.logger.exception("Failed to update delinquency policy: %s", exc)
-        return jsonify({"error": f"Failed to update delinquency policy: {exc}"}), 500
+        return _apply_no_store_headers(jsonify({"error": f"Failed to update delinquency policy: {exc}"})), 500
 
 
 @app.route("/api/student-monitoring/curriculum-courses", methods=["GET"])
@@ -7132,8 +7141,8 @@ def api_student_monitoring_curriculum_courses():
     user = current_user()
     if not user:
         return _apply_no_store_headers(make_response(jsonify({"error": "Authentication required."}), 401))
-    if str(user.get("role") or "").strip().lower() == "student":
-        return _apply_no_store_headers(make_response(jsonify({"error": "Forbidden: Students cannot access the curriculum course catalog."}), 403))
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to access the curriculum course catalog."})), 403
     program = (request.args.get("program") or "").strip()
     try:
         catalog = student_monitoring_engine.get_curriculum_course_catalog(program_code=program)
@@ -7154,8 +7163,8 @@ def api_student_monitoring_add_manual_grade(student_id: str):
     user = current_user()
     if not user:
         return _apply_no_store_headers(make_response(jsonify({"error": "Authentication required."}), 401))
-    if str(user.get("role") or "").strip().lower() == "student":
-        return _apply_no_store_headers(make_response(jsonify({"error": "Forbidden: Students cannot add manual grades."}), 403))
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to add manual grades."})), 403
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return _apply_no_store_headers(make_response(jsonify({"error": "Invalid JSON object payload."}), 400))
@@ -7180,8 +7189,8 @@ def api_student_monitoring_update_manual_grade(student_id: str, entry_id: str):
     user = current_user()
     if not user:
         return _apply_no_store_headers(make_response(jsonify({"error": "Authentication required."}), 401))
-    if str(user.get("role") or "").strip().lower() == "student":
-        return _apply_no_store_headers(make_response(jsonify({"error": "Forbidden: Students cannot modify manual grades."}), 403))
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to modify manual grades."})), 403
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return _apply_no_store_headers(make_response(jsonify({"error": "Invalid JSON object payload."}), 400))
@@ -7206,8 +7215,8 @@ def api_student_monitoring_delete_manual_grade(student_id: str, entry_id: str):
     user = current_user()
     if not user:
         return _apply_no_store_headers(make_response(jsonify({"error": "Authentication required."}), 401))
-    if str(user.get("role") or "").strip().lower() == "student":
-        return _apply_no_store_headers(make_response(jsonify({"error": "Forbidden: Students cannot delete manual grades."}), 403))
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to delete manual grades."})), 403
     try:
         result = student_monitoring_engine.delete_student_manual_grade(user, student_id, entry_id)
         return _apply_no_store_headers(make_response(jsonify(result), 200))
@@ -7222,6 +7231,145 @@ def api_student_monitoring_delete_manual_grade(student_id: str, entry_id: str):
     except Exception as exc:
         app.logger.exception("Failed to delete manual grade %s for %s: %s", entry_id, student_id, exc)
         return _apply_no_store_headers(make_response(jsonify({"error": f"Failed to delete manual grade: {exc}"}), 500))
+
+
+@app.route("/api/student-monitoring/students/<student_id>/transcript-overrides", methods=["POST"])
+def api_student_monitoring_exclude_transcript_course(student_id: str):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to modify student transcript records."})), 403
+    csrf_err = _verify_student_monitoring_csrf()
+    if csrf_err:
+        return csrf_err
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _apply_no_store_headers(jsonify({"error": "Invalid JSON object payload."})), 400
+    try:
+        result = student_monitoring_engine.exclude_student_transcript_course(user, student_id, payload)
+        return _apply_no_store_headers(jsonify(result)), 201
+    except student_monitoring_engine.DuplicateGradeError as de:
+        return _apply_no_store_headers(jsonify({"error": str(de)})), 409
+    except PermissionError as pe:
+        return _apply_no_store_headers(jsonify({"error": str(pe)})), 403
+    except KeyError as ke:
+        return _apply_no_store_headers(jsonify({"error": str(ke)})), 404
+    except ValueError as ve:
+        return _apply_no_store_headers(jsonify({"error": str(ve)})), 400
+    except Exception as exc:
+        app.logger.exception("Failed to exclude transcript course for %s: %s", student_id, exc)
+        return _apply_no_store_headers(jsonify({"error": f"Failed to remove transcript course: {exc}"})), 500
+
+
+@app.route("/api/student-monitoring/students/<student_id>/transcript-overrides/<override_id>", methods=["DELETE"])
+def api_student_monitoring_restore_transcript_course(student_id: str, override_id: str):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to restore student transcript courses."})), 403
+    csrf_err = _verify_student_monitoring_csrf()
+    if csrf_err:
+        return csrf_err
+    try:
+        result = student_monitoring_engine.restore_student_transcript_course(user, student_id, override_id)
+        return _apply_no_store_headers(jsonify(result)), 200
+    except student_monitoring_engine.DuplicateGradeError as de:
+        return _apply_no_store_headers(jsonify({"error": str(de)})), 409
+    except PermissionError as pe:
+        return _apply_no_store_headers(jsonify({"error": str(pe)})), 403
+    except KeyError as ke:
+        return _apply_no_store_headers(jsonify({"error": str(ke)})), 404
+    except ValueError as ve:
+        return _apply_no_store_headers(jsonify({"error": str(ve)})), 400
+    except Exception as exc:
+        app.logger.exception("Failed to restore transcript override %s for %s: %s", override_id, student_id, exc)
+        return _apply_no_store_headers(jsonify({"error": f"Failed to restore transcript course: {exc}"})), 500
+
+
+@app.route("/api/student-monitoring/students/<student_id>/delinquency-notices", methods=["GET"])
+def api_student_monitoring_get_delinquency_notices(student_id: str):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to view delinquency notices."})), 403
+    try:
+        data = student_monitoring_engine.get_student_delinquency_notice_data(user, student_id)
+        return _apply_no_store_headers(jsonify(data)), 200
+    except student_monitoring_engine.DuplicateGradeError as de:
+        return _apply_no_store_headers(jsonify({"error": str(de)})), 409
+    except PermissionError as pe:
+        return _apply_no_store_headers(jsonify({"error": str(pe)})), 403
+    except KeyError as ke:
+        return _apply_no_store_headers(jsonify({"error": str(ke)})), 404
+    except ValueError as ve:
+        return _apply_no_store_headers(jsonify({"error": str(ve)})), 400
+    except Exception as exc:
+        app.logger.exception("Failed to load delinquency notice data for %s: %s", student_id, exc)
+        return _apply_no_store_headers(jsonify({"error": f"Failed to load delinquency notices: {exc}"})), 500
+
+
+@app.route("/api/student-monitoring/students/<student_id>/delinquency-notices/export", methods=["POST"])
+def api_student_monitoring_export_delinquency_notice(student_id: str):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to issue delinquency notices."})), 403
+    csrf_err = _verify_student_monitoring_csrf()
+    if csrf_err:
+        return csrf_err
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _apply_no_store_headers(jsonify({"error": "Invalid JSON object payload."})), 400
+    try:
+        result = student_monitoring_engine.issue_student_delinquency_notice(user, student_id, payload)
+        if isinstance(result, tuple):
+            blob, filename, mimetype, notice_meta = result
+            notice = notice_meta if isinstance(notice_meta, dict) else {}
+        elif isinstance(result, dict):
+            blob = result.get("blob") or result.get("bytes") or result.get("content") or b""
+            notice = result.get("notice") if isinstance(result.get("notice"), dict) else {}
+            fmt = str(payload.get("format") or result.get("format") or "docx").strip().lower()
+            default_ext = "pdf" if fmt == "pdf" else "docx"
+            default_mime = (
+                "application/pdf"
+                if default_ext == "pdf"
+                else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            )
+            mimetype = result.get("mimetype") or result.get("mime") or default_mime
+            safe_id = re.sub(r"[^A-Za-z0-9_-]+", "_", str(student_id or "student"))
+            filename = result.get("filename") or f"Notice_of_Scholastic_Delinquency_{safe_id}.{default_ext}"
+            if not notice:
+                notice = {
+                    "notice_id": result.get("notice_id") or "",
+                    "reference_no": result.get("reference_no") or "",
+                }
+        else:
+            raise ValueError("Unexpected delinquency notice export response format.")
+
+        resp = make_response(send_file(
+            io.BytesIO(blob),
+            as_attachment=True,
+            download_name=filename,
+            mimetype=mimetype,
+        ))
+        resp.headers["X-Notice-Id"] = str(notice.get("notice_id") or (result.get("notice_id") if isinstance(result, dict) else "") or "")
+        resp.headers["X-Reference-No"] = str(notice.get("reference_no") or (result.get("reference_no") if isinstance(result, dict) else "") or "")
+        return _apply_no_store_headers(resp)
+    except student_monitoring_engine.DuplicateGradeError as de:
+        return _apply_no_store_headers(jsonify({"error": str(de)})), 409
+    except PermissionError as pe:
+        return _apply_no_store_headers(jsonify({"error": str(pe)})), 403
+    except KeyError as ke:
+        return _apply_no_store_headers(jsonify({"error": str(ke)})), 404
+    except ValueError as ve:
+        return _apply_no_store_headers(jsonify({"error": str(ve)})), 400
+    except Exception as exc:
+        app.logger.exception("Failed to issue delinquency notice for %s: %s", student_id, exc)
+        return _apply_no_store_headers(jsonify({"error": f"Failed to issue delinquency notice: {exc}"})), 500
 
 
 @app.route("/api/student-monitoring/me", methods=["GET"])
@@ -7887,38 +8035,78 @@ def api_syllabus_section_ocr_extract():
     return jsonify(result), status_code
 
 
+def _is_college_exec_or_admin(user: Dict[str, Any]) -> bool:
+    if not user:
+        return False
+    if str(user.get("role") or "").strip().lower() == "admin":
+        return True
+    wf = {str(r).strip().lower() for r in (user.get("workflow_roles") or [])}
+    return bool({"admin", "dean", "associate_dean"} & wf)
+
+
+def _norm_program_codes(codes: Any) -> Set[str]:
+    if isinstance(codes, str):
+        codes = [codes]
+    return {str(c).strip().upper() for c in (codes or []) if str(c).strip()}
+
+
 @app.route("/api/admin/faculty-list", methods=["GET"])
 def api_admin_faculty_list():
     user = current_user()
-    if not user or user.get("role") != "admin":
-        return jsonify({"error": "Admin access required."}), 403
+    if not user or not auth.can_manage_advisers(user):
+        return _apply_no_store_headers(jsonify({"error": "Admin, Dean, Associate Dean, or Program Head access required."})), 403
     from auth import _load_users
     users = _load_users()
+    is_ph_only = not _is_college_exec_or_admin(user)
+    caller_progs = _norm_program_codes(user.get("program_codes"))
     rows = []
     for uname, u in users.items():
         if uname.startswith("committee_") or uname.startswith("programhead_"):
             continue
+        t_role = str(u.get("role") or "faculty").strip().lower()
+        t_wf_raw = u.get("workflow_roles") or []
+        t_wf = {str(r).strip().lower() for r in t_wf_raw}
+        t_progs = _norm_program_codes(u.get("program_codes") or ["EE"])
+        if is_ph_only:
+            if t_role == "admin" or ({"admin", "dean", "associate_dean", "qa_head", "staff"} & t_wf):
+                continue
+            if "*" not in caller_progs and not (caller_progs & t_progs):
+                continue
+        is_adv = bool(u.get("is_enrollment_adviser")) or ("enrollment_adviser" in t_wf)
         rows.append({
             "username": uname,
             "full_name": u.get("full_name") or uname,
             "role": u.get("role") or "faculty",
             "position_title": u.get("position_title") or "Faculty Member",
-            "workflow_roles": u.get("workflow_roles") or [],
+            "workflow_roles": t_wf_raw,
             "program_codes": u.get("program_codes") or ["EE"],
             "college": u.get("college") or "COLLEGE OF ENGINEERING",
+            "is_enrollment_adviser": is_adv,
         })
     rows.sort(key=lambda x: x["full_name"])
-    return jsonify({"faculty": rows})
+    return _apply_no_store_headers(jsonify({"faculty": rows}))
 
 
 @app.route("/api/admin/users/<username>/update-role", methods=["POST"])
 def api_admin_update_user_role(username):
     user = current_user()
-    if not user or user.get("role") != "admin":
-        return jsonify({"error": "Admin access required."}), 403
+    if not user or not auth.can_manage_advisers(user):
+        return _apply_no_store_headers(jsonify({"error": "Admin, Dean, Associate Dean, or Program Head access required."})), 403
+    if app.config.get("WTF_CSRF_ENABLED", True):
+        json_peek = request.get_json(silent=True)
+        sent_csrf = (
+            request.headers.get("X-CSRF-Token")
+            or request.headers.get("X-CSRFToken")
+            or request.form.get("_csrf")
+            or (json_peek.get("_csrf") if isinstance(json_peek, dict) else None)
+        )
+        if sent_csrf is not None and not auth._is_csrf_valid():
+            return _apply_no_store_headers(jsonify({"error": "Invalid or missing security token. Please reload the page and try again."})), 403
+
     from auth import _load_users, _save_users, _lock
-    import auth
     data = request.get_json(silent=True) or {}
+    is_ph_only = not _is_college_exec_or_admin(user)
+    caller_progs = _norm_program_codes(user.get("program_codes"))
 
     roles = data.get("roles")
     if not roles and data.get("designation"):
@@ -7927,20 +8115,75 @@ def api_admin_update_user_role(username):
     if not prog_codes and data.get("program_code"):
         prog_codes = [data.get("program_code")]
     custom_title = (data.get("position_title") or "").strip()
-    is_admin_flag = bool(data.get("is_admin")) or ("admin" in (roles or []))
+    is_admin_flag = bool(data.get("is_admin")) or ("admin" in [str(r).strip().lower() for r in (roles or [])])
+
+    has_adv_key = "is_enrollment_adviser" in data
+    raw_adv = data.get("is_enrollment_adviser")
+    if isinstance(raw_adv, str):
+        adv_flag = raw_adv.strip().lower() in ("1", "true", "yes", "on")
+    else:
+        adv_flag = bool(raw_adv)
+
+    protected_roles = {"admin", "dean", "associate_dean", "qa_head", "program_head", "staff"}
 
     with _lock:
         all_users = _load_users()
         uname = auth.LEGACY_USERNAME_ALIASES.get(username, username)
         if uname not in all_users:
-            return jsonify({"error": f"Faculty account '{username}' not found."}), 404
+            return _apply_no_store_headers(jsonify({"error": f"Faculty account '{username}' not found."})), 404
         target = all_users[uname]
+        existing_role = str(target.get("role") or "faculty").strip().lower()
+        existing_wf_list = list(target.get("workflow_roles") or [])
+        existing_wf = {str(r).strip().lower() for r in existing_wf_list}
+        existing_progs = _norm_program_codes(target.get("program_codes") or ["EE"])
 
-        auth.apply_roles_to_user_dict(target, roles, prog_codes, custom_title, is_admin_flag)
+        if is_ph_only:
+            if existing_role in ("admin", "staff") or (protected_roles - {"program_head"}) & existing_wf:
+                return _apply_no_store_headers(jsonify({"error": "Forbidden: Program Heads cannot modify privileged or cross-unit accounts."})), 403
+            if "*" not in caller_progs and not (caller_progs & existing_progs):
+                return _apply_no_store_headers(jsonify({"error": "Forbidden: Target faculty member is outside your assigned degree program(s)."})), 403
+            if bool(data.get("is_admin")):
+                return _apply_no_store_headers(jsonify({"error": "Forbidden: Program Heads cannot grant Administrator privileges."})), 403
+            if roles is not None:
+                req_wf = {str(r).strip().lower() for r in roles if str(r).strip()}
+                if (req_wf & protected_roles) != (existing_wf & protected_roles):
+                    return _apply_no_store_headers(jsonify({"error": "Forbidden: Program Heads may only toggle the Enrollment Adviser role."})), 403
+                desired_adv = adv_flag if has_adv_key else ("enrollment_adviser" in req_wf)
+            else:
+                desired_adv = adv_flag if has_adv_key else (bool(target.get("is_enrollment_adviser")) or ("enrollment_adviser" in existing_wf))
+
+            final_roles = [str(r).strip().lower() for r in existing_wf_list if str(r).strip().lower() != "enrollment_adviser"]
+            if desired_adv:
+                final_roles.append("enrollment_adviser")
+
+            if prog_codes is not None:
+                req_progs = _norm_program_codes(prog_codes)
+                if not req_progs:
+                    return _apply_no_store_headers(jsonify({"error": "At least one assigned degree program is required."})), 400
+                if "*" not in caller_progs and ("*" in req_progs or not req_progs.issubset(caller_progs)):
+                    return _apply_no_store_headers(jsonify({"error": "Forbidden: Program Heads may only assign degree programs within their own scope."})), 403
+                final_progs = sorted(req_progs)
+            else:
+                final_progs = list(target.get("program_codes") or sorted(caller_progs) or ["EE"])
+
+            final_title = target.get("position_title") or ""
+            is_admin_flag = False
+        else:
+            final_roles = [str(r).strip().lower() for r in (roles or existing_wf_list) if str(r).strip()]
+            desired_adv = adv_flag if has_adv_key else ("enrollment_adviser" in final_roles)
+            if desired_adv and "enrollment_adviser" not in final_roles:
+                final_roles.append("enrollment_adviser")
+            elif has_adv_key and not adv_flag:
+                final_roles = [r for r in final_roles if r != "enrollment_adviser"]
+            final_progs = prog_codes
+            final_title = custom_title
+
+        auth.apply_roles_to_user_dict(target, final_roles, final_progs, final_title, is_admin_flag)
+        target["is_enrollment_adviser"] = bool(desired_adv)
 
         _save_users(all_users)
 
-    return jsonify({
+    return _apply_no_store_headers(jsonify({
         "success": True,
         "message": f"Successfully updated role for {target.get('full_name') or uname} to {target.get('position_title')}.",
         "user": {
@@ -7950,8 +8193,9 @@ def api_admin_update_user_role(username):
             "position_title": target.get("position_title"),
             "workflow_roles": target.get("workflow_roles"),
             "program_codes": target.get("program_codes"),
+            "is_enrollment_adviser": bool(target.get("is_enrollment_adviser")),
         }
-    })
+    }))
 
 def _calculate_single_student_performance(st, categories, clos, meta, ttable, passing_pct, course_id=None):
     """

@@ -99,7 +99,8 @@ def apply_roles_to_user_dict(
     workflow_roles=None,
     program_codes=None,
     custom_title: str = "",
-    is_admin: bool = False
+    is_admin: bool = False,
+    is_enrollment_adviser: Optional[bool] = None,
 ):
     roles = []
     for r in (workflow_roles or []):
@@ -107,14 +108,31 @@ def apply_roles_to_user_dict(
         if r_clean and r_clean not in roles:
             roles.append(r_clean)
 
-    is_staff = ("staff" in roles)
-    has_faculty_roles = any(r in roles for r in ["review_committee", "faculty", "program_head", "qa_head", "dean", "associate_dean"])
+    if is_enrollment_adviser is True and "enrollment_adviser" not in roles:
+        roles.append("enrollment_adviser")
+    elif is_enrollment_adviser is False:
+        roles = [r for r in roles if r != "enrollment_adviser"]
 
-    if is_staff and not has_faculty_roles and not is_admin and "admin" not in roles:
+    is_staff = ("staff" in roles)
+    has_adviser = ("enrollment_adviser" in roles)
+    is_admin_flag = bool(is_admin or "admin" in roles)
+    has_faculty_roles = any(
+        r in roles
+        for r in ["review_committee", "faculty", "program_head", "qa_head", "dean", "associate_dean"]
+    )
+    is_standalone_adviser = (has_adviser and not has_faculty_roles and not is_staff and not is_admin_flag)
+    is_pure_staff = (is_staff and not has_faculty_roles and not is_admin_flag and not has_adviser)
+
+    if is_pure_staff:
         roles = ["staff"]
+    elif is_standalone_adviser:
+        roles = ["enrollment_adviser"]
+    elif is_staff and not has_faculty_roles and not is_admin_flag:
+        # Staff + enrollment_adviser (do not force-append review_committee)
+        pass
     elif not roles or roles == ["faculty"]:
         roles = ["review_committee"]
-    elif "review_committee" not in roles and not is_staff:
+    elif "review_committee" not in roles and not is_staff and not is_standalone_adviser:
         roles.append("review_committee")
 
     cleaned_progs = []
@@ -127,6 +145,7 @@ def apply_roles_to_user_dict(
 
     target["workflow_roles"] = roles
     target["program_codes"] = cleaned_progs
+    target["is_enrollment_adviser"] = ("enrollment_adviser" in roles)
 
     if not custom_title:
         title_parts = []
@@ -142,6 +161,17 @@ def apply_roles_to_user_dict(
             title_parts.append("College Quality Assurance Head")
         if "staff" in roles:
             title_parts.append("Academic Programs Staff (Oversight)")
+        if "enrollment_adviser" in roles:
+            if is_standalone_adviser:
+                p_names = [PROGRAM_FULL_NAMES.get(p, p) for p in cleaned_progs if p != "*"]
+                p_str = ", ".join(p_names) if p_names else "All Programs"
+                title_parts.append(f"Enrollment Adviser - {p_str}")
+            else:
+                p_list = [p for p in cleaned_progs if p != "*"]
+                p_str = ", ".join(p_list) if p_list else "ALL"
+                if not title_parts:
+                    title_parts.append("Faculty Member")
+                title_parts.append(f"Enrollment Adviser ({p_str})")
         if "admin" in roles and not title_parts:
             title_parts.append("System Administrator")
         if not title_parts:
@@ -151,16 +181,28 @@ def apply_roles_to_user_dict(
 
     target["position_title"] = custom_title
 
-    is_pure_staff = (is_staff and not has_faculty_roles and not is_admin and "admin" not in roles)
-    if is_admin or "admin" in roles:
+    if is_admin_flag:
         target["role"] = "admin"
-    elif is_pure_staff:
+        target["can_access_faculty_tools"] = True
+    elif is_staff and not has_faculty_roles:
         target["role"] = "staff"
+        target["can_access_faculty_tools"] = False
+    elif is_standalone_adviser:
+        target["role"] = "enrollment_adviser"
+        target["can_access_faculty_tools"] = False
     else:
         target["role"] = "faculty"
+        target["can_access_faculty_tools"] = True
 
 
-def apply_role_to_user_dict(target: dict, designation: str, prog_code: str = "EE", custom_title: str = "", is_admin: bool = False):
+def apply_role_to_user_dict(
+    target: dict,
+    designation: str,
+    prog_code: str = "EE",
+    custom_title: str = "",
+    is_admin: bool = False,
+    is_enrollment_adviser: Optional[bool] = None,
+):
     desig = (designation or "faculty").strip().lower()
     prog = (prog_code or "EE").strip().upper()
     if desig == "program_head":
@@ -178,6 +220,11 @@ def apply_role_to_user_dict(target: dict, designation: str, prog_code: str = "EE
     elif desig == "staff":
         roles = ["staff"]
         progs = ["*"]
+    elif desig == "enrollment_adviser":
+        roles = ["enrollment_adviser"]
+        progs = [prog]
+        if is_enrollment_adviser is None:
+            is_enrollment_adviser = True
     elif desig == "admin":
         roles = ["admin", "review_committee", "program_head", "qa_head", "dean"]
         progs = ["*"]
@@ -186,7 +233,74 @@ def apply_role_to_user_dict(target: dict, designation: str, prog_code: str = "EE
         roles = ["review_committee"]
         progs = [prog]
 
-    apply_roles_to_user_dict(target, roles, progs, custom_title, is_admin)
+    apply_roles_to_user_dict(target, roles, progs, custom_title, is_admin, is_enrollment_adviser=is_enrollment_adviser)
+
+
+def _user_role_sets(user: Optional[Dict[str, Any]]) -> Tuple[str, set]:
+    if not isinstance(user, dict):
+        return "", set()
+    role = str(user.get("role") or "").strip().lower()
+    w_roles = {str(r).strip().lower() for r in (user.get("workflow_roles") or []) if str(r).strip()}
+    return role, w_roles
+
+
+def is_user_enrollment_adviser(user: Optional[Dict[str, Any]]) -> bool:
+    """Returns True if user holds the Enrollment Adviser tag or standalone role (never students)."""
+    role, w_roles = _user_role_sets(user)
+    if not isinstance(user, dict) or role == "student":
+        return False
+    return (
+        role == "enrollment_adviser"
+        or bool(user.get("is_enrollment_adviser"))
+        or ("enrollment_adviser" in w_roles)
+    )
+
+
+def can_access_student_transcript(user: Optional[Dict[str, Any]]) -> bool:
+    """
+    Strict RBAC for student transcript / academic standing access.
+    True ONLY for: admin, dean, associate_dean, program_head, staff, and enrollment_adviser.
+    False for untagged faculty, student, qa_head-only, and any other untagged role.
+    """
+    role, w_roles = _user_role_sets(user)
+    if not isinstance(user, dict) or role == "student":
+        return False
+    if role in ("admin", "staff", "enrollment_adviser"):
+        return True
+    if w_roles & {"admin", "dean", "associate_dean", "program_head", "staff", "enrollment_adviser"}:
+        return True
+    return is_user_enrollment_adviser(user)
+
+
+def can_manage_advisers(user: Optional[Dict[str, Any]]) -> bool:
+    """True for admin, dean, associate_dean, and program_head."""
+    role, w_roles = _user_role_sets(user)
+    if not isinstance(user, dict) or role == "student":
+        return False
+    if role == "admin":
+        return True
+    return bool(w_roles & {"admin", "dean", "associate_dean", "program_head"})
+
+
+def can_manage_user_management_page(user: Optional[Dict[str, Any]]) -> bool:
+    """Same policy as can_manage_advisers(user)."""
+    return can_manage_advisers(user)
+
+
+def _is_full_user_manager(user: Optional[Dict[str, Any]]) -> bool:
+    role, w_roles = _user_role_sets(user)
+    if not isinstance(user, dict) or role == "student":
+        return False
+    return role == "admin" or bool(w_roles & {"admin", "dean", "associate_dean"})
+
+
+def _normalize_program_codes(codes) -> list:
+    out = []
+    for p in (codes or []):
+        p_clean = str(p or "").strip().upper()
+        if p_clean and p_clean not in out:
+            out.append(p_clean)
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -336,7 +450,11 @@ def ensure_default_admin() -> None:
             else:
                 users[uname]["full_name"] = fname
                 users[uname]["position_title"] = pos
-                users[uname]["workflow_roles"] = w_roles
+                existing_roles = list(users[uname].get("workflow_roles") or [])
+                merged_roles = list(w_roles)
+                if ("enrollment_adviser" in existing_roles or users[uname].get("is_enrollment_adviser")) and "enrollment_adviser" not in merged_roles:
+                    merged_roles.append("enrollment_adviser")
+                users[uname]["workflow_roles"] = merged_roles
 
         # Seed official faculty roster from catalog_data
         try:
@@ -370,7 +488,11 @@ def ensure_default_admin() -> None:
                         users[u]["full_name"] = fac.get("name", users[u]["full_name"])
                         users[u]["position_title"] = fac.get("title", users[u]["position_title"])
                         if roles:
-                            users[u]["workflow_roles"] = roles
+                            existing_roles = list(users[u].get("workflow_roles") or [])
+                            merged_roles = list(roles)
+                            if ("enrollment_adviser" in existing_roles or users[u].get("is_enrollment_adviser")) and "enrollment_adviser" not in merged_roles:
+                                merged_roles.append("enrollment_adviser")
+                            users[u]["workflow_roles"] = merged_roles
 
             # Attach transparent e-signatures from static/signatures if present
             sig_dir = os.path.join(BASE_DIR, "static", "signatures")
@@ -443,7 +565,10 @@ def current_user():
             "must_change_password": False,
             "is_staff": False,
             "is_pure_staff": False,
+            "is_enrollment_adviser": False,
             "can_access_faculty_tools": False,
+            "can_access_student_transcript": False,
+            "can_manage_advisers": False,
             "is_admin_session": False,
         }
     username = LEGACY_USERNAME_ALIASES.get(username, username)
@@ -457,10 +582,27 @@ def current_user():
     is_staff = (role == "staff" or "staff" in workflow_roles)
     has_faculty_roles = any(r in workflow_roles for r in ["review_committee", "faculty", "program_head", "qa_head", "dean", "associate_dean"])
     is_pure_staff = is_staff and not is_admin and not has_faculty_roles
-    can_access_faculty_tools = not is_pure_staff
+    is_enrollment_adviser = (
+        role == "enrollment_adviser"
+        or bool(user.get("is_enrollment_adviser"))
+        or ("enrollment_adviser" in workflow_roles)
+    )
+    is_standalone_adviser = (
+        role == "enrollment_adviser"
+        or ("enrollment_adviser" in workflow_roles and not has_faculty_roles and not is_admin and not is_staff)
+    )
+    can_access_faculty_tools = not is_pure_staff and not is_standalone_adviser
 
-    default_title = "System Administrator" if is_admin else ("Academic Programs Staff (Oversight)" if is_pure_staff else "Faculty Member")
-    return {
+    if is_admin:
+        default_title = "System Administrator"
+    elif is_pure_staff:
+        default_title = "Academic Programs Staff (Oversight)"
+    elif is_standalone_adviser:
+        p_names = [PROGRAM_FULL_NAMES.get(p, p) for p in (user.get("program_codes") or []) if p and p != "*"]
+        default_title = f"Enrollment Adviser - {', '.join(p_names) if p_names else 'All Programs'}"
+    else:
+        default_title = "Faculty Member"
+    user_payload = {
         "username": username,
         "full_name": user.get("full_name") or username,
         "role": role,
@@ -474,9 +616,13 @@ def current_user():
         "must_change_password": bool(user.get("must_change_password")),
         "is_staff": is_staff,
         "is_pure_staff": is_pure_staff,
+        "is_enrollment_adviser": is_enrollment_adviser,
         "can_access_faculty_tools": can_access_faculty_tools,
         "is_admin_session": bool(session.get("is_admin_session") or is_admin),
     }
+    user_payload["can_access_student_transcript"] = can_access_student_transcript(user_payload)
+    user_payload["can_manage_advisers"] = can_manage_advisers(user_payload)
+    return user_payload
 
 
 def get_csrf_token() -> str:
@@ -507,6 +653,18 @@ def admin_required(view):
         if not user:
             return redirect(url_for("auth.login", next=request.path))
         if user["role"] != "admin":
+            abort(403)
+        return view(*args, **kwargs)
+    return wrapper
+
+
+def adviser_manager_required(view):
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        user = current_user()
+        if not user:
+            return redirect(url_for("auth.login", next=request.path))
+        if not can_manage_advisers(user):
             abort(403)
         return view(*args, **kwargs)
     return wrapper
@@ -1146,31 +1304,53 @@ def change_password():
 
 
 @auth_bp.route("/admin/users", methods=["GET"])
-@admin_required
+@adviser_manager_required
 def manage_users():
+    caller = current_user()
+    can_full_manage_users = _is_full_user_manager(caller)
+    is_program_head_only = not can_full_manage_users
+    caller_program_codes = _normalize_program_codes(caller.get("program_codes") or [])
+    caller_has_all_progs = ("*" in caller_program_codes)
+    caller_prog_set = set(caller_program_codes)
+
     users = _load_users()
     rows = []
     for uname, u in sorted(users.items()):
         w_roles = u.get("workflow_roles") or []
-        prog_codes = u.get("program_codes") or []
+        w_roles_low = {str(r).strip().lower() for r in w_roles if str(r).strip()}
+        prog_codes = _normalize_program_codes(u.get("program_codes") or [])
         primary_prog = prog_codes[0] if prog_codes and prog_codes[0] != "*" else "EE"
+        u_is_adviser = is_user_enrollment_adviser(u)
+
+        if is_program_head_only:
+            # Exclude privileged accounts from Program Head-only view
+            if u.get("role") == "admin" or (w_roles_low & {"admin", "dean", "associate_dean", "qa_head"}):
+                continue
+            target_concrete_progs = {p for p in prog_codes if p != "*"}
+            if not caller_has_all_progs:
+                if not target_concrete_progs or not (target_concrete_progs & caller_prog_set):
+                    continue
 
         badges = []
-        if "dean" in w_roles:
+        if "dean" in w_roles_low:
             badges.append({"label": "College Dean", "class": "b-dean", "icon": "🏛️"})
-        if "associate_dean" in w_roles:
+        if "associate_dean" in w_roles_low:
             badges.append({"label": "Associate Dean", "class": "b-dean", "icon": "🏛️"})
-        if "qa_head" in w_roles:
+        if "qa_head" in w_roles_low:
             badges.append({"label": "College QA Head", "class": "b-qa", "icon": "🛡️"})
-        if "program_head" in w_roles:
+        if "program_head" in w_roles_low:
             p_list = [p for p in prog_codes if p != "*"]
             p_str = ", ".join(p_list) if p_list else primary_prog
             badges.append({"label": f"Program Head ({p_str})", "class": "b-ph", "icon": "👔"})
-        if "staff" in w_roles or u.get("role") == "staff":
+        if u_is_adviser:
+            p_list = [p for p in prog_codes if p != "*"]
+            p_str = ", ".join(p_list) if p_list else ("ALL" if "*" in prog_codes else primary_prog)
+            badges.append({"label": f"Enrollment Adviser ({p_str})", "class": "b-adviser", "icon": "🎓"})
+        if "staff" in w_roles_low or u.get("role") == "staff":
             badges.append({"label": "Staff (Oversight)", "class": "b-staff", "icon": "📋"})
         if u.get("role") == "admin":
             badges.append({"label": "Administrator", "class": "b-admin", "icon": "⚙️"})
-        if not badges or (len(badges) == 0):
+        if not badges:
             badges.append({"label": "Faculty Member", "class": "b-fac", "icon": "👨‍🏫"})
 
         rows.append({
@@ -1180,13 +1360,22 @@ def manage_users():
             "role": u.get("role", "faculty"),
             "workflow_roles": w_roles,
             "program_codes": prog_codes,
+            "is_enrollment_adviser": u_is_adviser,
             "badges": badges,
             "position_title": u.get("position_title") or "Faculty Member",
             "must_change_password": bool(u.get("must_change_password")),
             "created_at": u.get("created_at") or "",
             "last_login": u.get("last_login") or "Never",
         })
-    return render_template("admin_users.html", users=rows, min_len=MIN_PASSWORD_LENGTH, programs=PROGRAM_FULL_NAMES)
+    return render_template(
+        "admin_users.html",
+        users=rows,
+        min_len=MIN_PASSWORD_LENGTH,
+        programs=PROGRAM_FULL_NAMES,
+        can_full_manage_users=can_full_manage_users,
+        is_program_head_only=is_program_head_only,
+        caller_program_codes=caller_program_codes,
+    )
 
 
 @auth_bp.route("/admin/users/create", methods=["POST"])
@@ -1213,6 +1402,11 @@ def create_user():
 
     custom_title = (request.form.get("position_title") or "").strip()
     is_admin = bool(request.form.get("is_admin")) or ("admin" in roles) or (request.form.get("role") == "admin")
+    raw_adv = request.form.get("is_enrollment_adviser")
+    if raw_adv is not None:
+        is_adv_opt = str(raw_adv).strip().lower() in ("1", "true", "on", "yes")
+    else:
+        is_adv_opt = None
     password = request.form.get("password") or ""
 
     if not _valid_username(username):
@@ -1237,7 +1431,7 @@ def create_user():
             "created_at": time_utils.now_iso(),
             "last_login": None,
         }
-        apply_roles_to_user_dict(new_user, roles, prog_codes, custom_title, is_admin)
+        apply_roles_to_user_dict(new_user, roles, prog_codes, custom_title, is_admin, is_enrollment_adviser=is_adv_opt)
         users[username] = new_user
         _save_users(users)
     flash(f"Account '{username}' created with role(s) '{new_user.get('position_title')}'.", "success")
@@ -1245,22 +1439,49 @@ def create_user():
 
 
 @auth_bp.route("/admin/users/<username>/role", methods=["POST"])
-@admin_required
+@adviser_manager_required
 def update_user_role(username):
     _check_csrf()
+    caller = current_user()
+    can_full_manage = _is_full_user_manager(caller)
+    is_program_head_only = not can_full_manage
+    caller_progs = _normalize_program_codes(caller.get("program_codes") or [])
+    caller_has_all = ("*" in caller_progs)
+    caller_prog_set = set(caller_progs)
+
     username = _normalize_username(username)
-    
+
     # Extract roles (supports both multi-checkbox and single designation)
     roles = request.form.getlist("roles")
     if not roles and request.form.get("designation"):
         roles = [request.form.get("designation")]
-        
+    req_roles_set = {str(r).strip().lower() for r in (roles or []) if str(r).strip()}
+
     prog_codes = request.form.getlist("program_codes")
     if not prog_codes and request.form.get("program_code"):
         prog_codes = [request.form.get("program_code")]
-        
+    req_progs = _normalize_program_codes(prog_codes)
+
     custom_title = (request.form.get("position_title") or "").strip()
-    is_admin = bool(request.form.get("is_admin")) or ("admin" in (roles or []))
+    is_admin_flag = bool(request.form.get("is_admin")) or ("admin" in req_roles_set)
+
+    raw_adv_flag = request.form.get("is_enrollment_adviser")
+    if raw_adv_flag is not None:
+        explicit_adviser: Optional[bool] = str(raw_adv_flag).strip().lower() in ("1", "true", "on", "yes")
+    else:
+        explicit_adviser = None
+
+    # Non-admin full managers (dean/associate_dean) cannot grant admin
+    if caller.get("role") != "admin" and is_admin_flag:
+        abort(403)
+
+    if is_program_head_only:
+        forbidden_grant_roles = {"admin", "dean", "associate_dean", "qa_head", "program_head", "staff"}
+        if is_admin_flag or (req_roles_set & forbidden_grant_roles):
+            abort(403)
+        if req_progs and not caller_has_all:
+            if "*" in req_progs or not set(req_progs).issubset(caller_prog_set):
+                abort(403)
 
     with _lock:
         users = _load_users()
@@ -1274,10 +1495,51 @@ def update_user_role(username):
             flash(f"User '{username}' was not found.", "error")
             return redirect(url_for("auth.manage_users"))
         target = users[target_key]
-        email_val = (request.form.get("email") or "").strip().lower()
-        if email_val:
-            target["email"] = email_val
-        apply_roles_to_user_dict(target, roles, prog_codes, custom_title, is_admin)
+
+        target_role = str(target.get("role") or "").strip().lower()
+        target_w_roles = {str(r).strip().lower() for r in (target.get("workflow_roles") or []) if str(r).strip()}
+        target_progs = _normalize_program_codes(target.get("program_codes") or [])
+
+        if caller.get("role") != "admin" and (target_role == "admin" or "admin" in target_w_roles):
+            abort(403)
+
+        if is_program_head_only:
+            if target_role == "admin" or (target_w_roles & {"admin", "dean", "associate_dean", "qa_head"}):
+                abort(403)
+            target_concrete = {p for p in target_progs if p != "*"}
+            if not caller_has_all and (not target_concrete or not (target_concrete & caller_prog_set)):
+                abort(403)
+
+            had_adviser = is_user_enrollment_adviser(target)
+            want_adviser = explicit_adviser if explicit_adviser is not None else ("enrollment_adviser" in req_roles_set)
+            # Preserve existing non-adviser roles while toggling only enrollment_adviser
+            preserved_roles = [r for r in (target.get("workflow_roles") or []) if str(r).strip().lower() != "enrollment_adviser"]
+            if not preserved_roles and target_role == "enrollment_adviser" and want_adviser:
+                preserved_roles = ["enrollment_adviser"]
+            elif not preserved_roles and target_role == "enrollment_adviser" and not want_adviser:
+                preserved_roles = ["review_committee"]
+            effective_progs = req_progs if req_progs else target_progs
+            effective_title = "" if (want_adviser != had_adviser or (req_progs and req_progs != target_progs)) else (target.get("position_title") or "")
+            apply_roles_to_user_dict(
+                target,
+                preserved_roles,
+                effective_progs,
+                effective_title,
+                is_admin=False,
+                is_enrollment_adviser=want_adviser,
+            )
+        else:
+            email_val = (request.form.get("email") or "").strip().lower()
+            if email_val:
+                target["email"] = email_val
+            apply_roles_to_user_dict(
+                target,
+                roles,
+                prog_codes,
+                custom_title,
+                is_admin_flag,
+                is_enrollment_adviser=explicit_adviser,
+            )
         _save_users(users)
 
     flash(f"Updated role(s) for '{username}' to '{target.get('position_title')}'.", "success")

@@ -112,8 +112,10 @@
   .b-qa { background: var(--usep-teal-bg, #ccfbf1); color: var(--usep-teal, #0f766e); border: 1px solid var(--usep-teal-border, #99f6e4); }
   .b-dean { background: #fae8ff; color: #86198f; border: 1px solid #f5d0fe; }
   .b-staff { background: #ede9fe; color: #5b21b6; border: 1px solid #ddd6fe; }
+  .b-adviser { background: #e0e7ff; color: #3730a3; border: 1px solid #c7d2fe; }
   html[data-theme="dark"] .b-dean { background: rgba(192, 38, 211, 0.22); color: #f5d0fe; border-color: rgba(232, 121, 249, 0.38); }
   html[data-theme="dark"] .b-staff { background: rgba(124, 58, 237, 0.22); color: #ddd6fe; border-color: rgba(167, 139, 250, 0.38); }
+  html[data-theme="dark"] .b-adviser { background: rgba(79, 70, 229, 0.24); color: #c7d2fe; border-color: rgba(129, 140, 248, 0.42); }
   .b-warn { background: var(--usep-danger-bg, #fee2e2); color: var(--usep-danger-dark, #991b1b); border: 1px solid var(--usep-danger-border, #fecaca); }
 
   .create-box {
@@ -258,7 +260,11 @@
         <span>Manage Faculty Accounts &amp; Institutional Roles</span>
       </h1>
       <div class="hint" style="margin-top:3px; color:var(--usep-muted, #64748b); font-size:0.82rem;">
-        Assign single or <strong>multiple institutional roles</strong> (e.g. <strong>Program Head + Associate Dean</strong>, <strong>QA Head</strong>, <strong>College Dean</strong>, <strong>Faculty</strong>) to any faculty account. No separate accounts needed.
+        {% if is_program_head_only %}
+          Assign or revoke the <strong>Enrollment Adviser</strong> designation and confirm degree program scope for faculty in your assigned program(s).
+        {% else %}
+          Assign single or <strong>multiple institutional roles</strong> (e.g. <strong>Program Head + Associate Dean</strong>, <strong>Enrollment Adviser</strong>, <strong>QA Head</strong>, <strong>College Dean</strong>, <strong>Faculty</strong>) to any faculty account. No separate accounts needed.
+        {% endif %}
       </div>
     </div>
     <div style="display:flex; gap:8px;">
@@ -278,10 +284,12 @@
     </div>
   </div>
 
+  {% if not is_program_head_only %}
   <h2>➕ Create a New Faculty Account</h2>
   <div class="create-box">
     <form method="post" action="{{ url_for('auth.create_user') }}">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}" />
+      <input type="hidden" name="is_enrollment_adviser" id="createIsAdviserHidden" value="0" />
       <div class="create-grid">
         <div>
           <label>Username <span style="color:var(--usep-danger-bright, #dc2626);">*</span></label>
@@ -311,8 +319,12 @@
             <span>👨‍🏫 Faculty Member</span>
           </label>
           <label class="role-label">
-            <input type="checkbox" name="roles" value="program_head" id="createCheckPh" onchange="toggleCreatePhProgs(this.checked)" />
+            <input type="checkbox" name="roles" value="program_head" id="createCheckPh" onchange="toggleCreatePhProgs()" />
             <span>👔 Program Head</span>
+          </label>
+          <label class="role-label">
+            <input type="checkbox" name="roles" value="enrollment_adviser" id="createCheckAdviser" onchange="toggleCreatePhProgs()" />
+            <span>🎓 Enrollment Adviser</span>
           </label>
           <label class="role-label">
             <input type="checkbox" name="roles" value="qa_head" id="createCheckQa" onchange="updateCreateTitle()" />
@@ -337,7 +349,7 @@
         </div>
 
         <div id="createPhProgsBox" style="display:none; margin-top:8px; padding:8px 12px; background:var(--usep-info-bg, #eff6ff); border:1px solid var(--usep-info-border, #bfdbfe); border-radius:6px;">
-          <div style="font-size:0.75rem; font-weight:700; color:var(--usep-info-dark, #1e3a8a); margin-bottom:4px;">Program(s) Headed:</div>
+          <div style="font-size:0.75rem; font-weight:700; color:var(--usep-info-dark, #1e3a8a); margin-bottom:4px;">Assigned Degree Program(s):</div>
           <div style="display:flex; flex-wrap:wrap; gap:8px 14px;">
             {% for code, name in programs.items() %}
               <label style="font-size:0.8rem; font-weight:600; cursor:pointer;">
@@ -360,6 +372,7 @@
       </div>
     </form>
   </div>
+  {% endif %}
 
   <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:10px;">
     <h2 style="margin:0;">Existing Accounts ({{ users|length }})</h2>
@@ -378,8 +391,10 @@
         <th style="width:120px; text-align:center;">Change Roles</th>
         <th style="width:105px;">Status</th>
         <th style="width:115px;">Last Sign-In</th>
+        {% if not is_program_head_only %}
         <th style="width:190px;">Reset Password</th>
         <th style="width:115px; text-align:center;">Delete Account</th>
+        {% endif %}
       </tr>
     </thead>
     <tbody>
@@ -394,6 +409,7 @@
           <div style="color:var(--usep-info, #1d4ed8); font-size:0.8rem; font-family:monospace; word-break:break-all; font-weight:600;">
             {{ u.email or 'No email set' }}
           </div>
+          {% if not is_program_head_only %}
           <button type="button" class="btn btn-light btn-sm btn-edit-email" style="font-size:0.72rem; padding:2px 7px; margin-top:4px; font-weight:600; color:var(--usep-info, #2563eb); border:1px solid var(--usep-info-border, #bfdbfe); background:var(--usep-info-bg, #eff6ff);"
             data-username="{{ u.username|e }}"
             data-fullname="{{ u.full_name|e }}"
@@ -401,6 +417,7 @@
             onclick="handleEditEmailClick(this)">
             ✉️ Edit Email
           </button>
+          {% endif %}
         </td>
         <td>
           <div style="display:flex; flex-wrap:wrap; gap:3px;">
@@ -418,6 +435,7 @@
             data-program-codes="{{ u.program_codes|tojson|forceescape }}"
             data-title="{{ (u.position_title or '')|e }}"
             data-is-admin="{{ 'true' if u.role == 'admin' else 'false' }}"
+            data-is-enrollment-adviser="{{ 'true' if u.is_enrollment_adviser or ('enrollment_adviser' in u.workflow_roles) else 'false' }}"
             data-email="{{ (u.email or '')|e }}"
             onclick="handleAssignRolesClick(this)">
             ✏️ Assign Roles
@@ -431,6 +449,7 @@
           {% endif %}
         </td>
         <td style="font-size:0.78rem; color:var(--usep-muted, #64748b);">{{ u.last_login }}</td>
+        {% if not is_program_head_only %}
         <td>
           <form class="inline" method="post" action="{{ url_for('auth.reset_user_password', username=u.username) }}">
             <input type="hidden" name="_csrf" value="{{ csrf_token() }}" />
@@ -453,6 +472,7 @@
           <span style="font-size:0.74rem; color:var(--usep-muted, #94a3b8); font-style:italic;">(Signed In)</span>
           {% endif %}
         </td>
+        {% endif %}
       </tr>
       {% endfor %}
     </tbody>
@@ -468,52 +488,64 @@
       </div>
       <form id="roleModalForm" method="post" action="">
         <input type="hidden" name="_csrf" value="{{ csrf_token() }}" />
+        <input type="hidden" name="is_enrollment_adviser" id="modalIsAdviserHidden" value="0" />
         <div class="modal-body">
           <div style="background:var(--usep-info-bg, #f0f9ff); border:1px solid var(--usep-info-border, #bae6fd); border-radius:8px; padding:10px 14px; margin-bottom:14px; font-size:0.82rem; color:var(--usep-info-dark, #0369a1);">
             Assigning roles for: <strong id="modalUserName" style="color:var(--usep-text, #0c4a6e);"></strong> (<code id="modalUserUname"></code>)
-            <div style="font-size:0.75rem; color:var(--usep-info, #0284c7); margin-top:3px;">A faculty member can hold multiple roles simultaneously (e.g. Program Head &amp; Associate Dean).</div>
+            <div style="font-size:0.75rem; color:var(--usep-info, #0284c7); margin-top:3px;">
+              {% if is_program_head_only %}
+                As Program Head, you may only toggle <strong>Enrollment Adviser</strong> and confirm assigned degree programs within your scope.
+              {% else %}
+                A faculty member can hold multiple roles simultaneously (e.g. Program Head, Enrollment Adviser &amp; Associate Dean).
+              {% endif %}
+            </div>
           </div>
 
           <div class="form-group">
             <label>Institutional Role(s) (Select all that apply) <span style="color:var(--usep-danger-bright, #dc2626);">*</span></label>
             <div class="roles-check-grid" style="grid-template-columns:1fr 1fr; background:var(--usep-surface-subtle, #f8fafc);">
               <label class="role-label">
-                <input type="checkbox" name="roles" value="review_committee" id="modalRoleFaculty" checked onchange="updateModalTitle()" />
+                <input type="checkbox" name="roles" value="review_committee" id="modalRoleFaculty" checked onchange="updateModalTitle()" {% if is_program_head_only %}disabled{% endif %} />
                 <span>👨‍🏫 Faculty Member</span>
               </label>
               <label class="role-label">
-                <input type="checkbox" name="roles" value="program_head" id="modalRolePh" onchange="toggleModalPhProgs(this.checked)" />
+                <input type="checkbox" name="roles" value="program_head" id="modalRolePh" onchange="toggleModalPhProgs()" {% if is_program_head_only %}disabled{% endif %} />
                 <span>👔 Program Head</span>
               </label>
               <label class="role-label">
-                <input type="checkbox" name="roles" value="qa_head" id="modalRoleQa" onchange="updateModalTitle()" />
+                <input type="checkbox" name="roles" value="enrollment_adviser" id="modalRoleAdviser" onchange="toggleModalPhProgs()" />
+                <span>🎓 Enrollment Adviser</span>
+              </label>
+              <label class="role-label">
+                <input type="checkbox" name="roles" value="qa_head" id="modalRoleQa" onchange="updateModalTitle()" {% if is_program_head_only %}disabled{% endif %} />
                 <span>🛡️ College QA Head</span>
               </label>
               <label class="role-label">
-                <input type="checkbox" name="roles" value="associate_dean" id="modalRoleAssocDean" onchange="updateModalTitle()" />
+                <input type="checkbox" name="roles" value="associate_dean" id="modalRoleAssocDean" onchange="updateModalTitle()" {% if is_program_head_only %}disabled{% endif %} />
                 <span>🏛️ Associate Dean</span>
               </label>
               <label class="role-label">
-                <input type="checkbox" name="roles" value="dean" id="modalRoleDean" onchange="updateModalTitle()" />
+                <input type="checkbox" name="roles" value="dean" id="modalRoleDean" onchange="updateModalTitle()" {% if is_program_head_only %}disabled{% endif %} />
                 <span>🏛️ College Dean</span>
               </label>
               <label class="role-label">
-                <input type="checkbox" name="roles" value="staff" id="modalRoleStaff" onchange="updateModalTitle()" />
+                <input type="checkbox" name="roles" value="staff" id="modalRoleStaff" onchange="updateModalTitle()" {% if is_program_head_only %}disabled{% endif %} />
                 <span>📋 Academic Staff (Oversight)</span>
               </label>
               <label class="role-label">
-                <input type="checkbox" name="roles" value="admin" id="modalRoleAdmin" onchange="updateModalTitle()" />
+                <input type="checkbox" name="roles" value="admin" id="modalRoleAdmin" onchange="updateModalTitle()" {% if is_program_head_only %}disabled{% endif %} />
                 <span>⚙️ Administrator</span>
               </label>
             </div>
           </div>
 
+          {% set _ph_scope_progs = current_user.program_codes if current_user and current_user.program_codes else [] %}
           <div class="form-group" id="modalPhProgsBox" style="display:none; background:var(--usep-info-bg, #eff6ff); border:1px solid var(--usep-info-border, #bfdbfe); border-radius:6px; padding:10px 12px;">
-            <label style="color:var(--usep-info-dark, #1e3a8a); margin-bottom:4px;">Program(s) Headed:</label>
+            <label style="color:var(--usep-info-dark, #1e3a8a); margin-bottom:4px;">Assigned Degree Program(s):</label>
             <div style="display:flex; flex-wrap:wrap; gap:8px 14px;">
               {% for code, name in programs.items() %}
                 <label style="font-size:0.8rem; font-weight:600; cursor:pointer;">
-                  <input type="checkbox" name="program_codes" value="{{ code }}" class="modal-prog-check" onchange="updateModalTitle()" />
+                  <input type="checkbox" name="program_codes" value="{{ code }}" class="modal-prog-check" onchange="updateModalTitle()" {% if is_program_head_only and '*' not in _ph_scope_progs and code not in _ph_scope_progs %}disabled{% endif %} />
                   {{ code }} ({{ name }})
                 </label>
               {% endfor %}
@@ -522,14 +554,14 @@
 
           <div class="form-group">
             <label>Official Notification Email <span style="color:var(--usep-danger-bright, #dc2626);">*</span></label>
-            <input type="email" name="email" id="modalEmailInput" placeholder="e.g. user@usep.edu.ph" required />
+            <input type="email" name="email" id="modalEmailInput" placeholder="e.g. user@usep.edu.ph" required {% if is_program_head_only %}readonly{% endif %} />
             <div class="hint" style="font-size:0.72rem; color:var(--usep-muted, #64748b); margin-top:3px;">
               Syllabus review requests, committee endorsements, and 3-day queue reminders will be delivered to this email address.
             </div>
           </div>
           <div class="form-group">
             <label>Official Printed Position / Title</label>
-            <input type="text" name="position_title" id="modalTitleInput" placeholder="e.g. Program Head - Electrical Engineering & Associate Dean" />
+            <input type="text" name="position_title" id="modalTitleInput" placeholder="e.g. Program Head - Electrical Engineering & Associate Dean" {% if is_program_head_only %}readonly{% endif %} />
             <div class="hint" style="font-size:0.72rem; color:var(--usep-muted, #64748b); margin-top:3px;">
               This combined title appears on official syllabus signatory blocks, endorsements, and PDF evaluation forms.
             </div>
@@ -692,9 +724,10 @@
       }
       const title = btn.getAttribute("data-title") || "";
       const isAdmin = btn.getAttribute("data-is-admin") === "true";
+      const isAdviser = btn.getAttribute("data-is-enrollment-adviser") === "true";
       const email = btn.getAttribute("data-email") || "";
 
-      openMultiRoleModal(uname, fullName, wf, progs, title, isAdmin, email);
+      openMultiRoleModal(uname, fullName, wf, progs, title, isAdmin, email, isAdviser);
     }
 
     function handleEditEmailClick(btn) {
@@ -730,12 +763,19 @@
       {% endfor %}
     };
 
+    const IS_PROGRAM_HEAD_ONLY = {{ 'true' if is_program_head_only else 'false' }};
+
     function buildCombinedTitle(roles, progs) {
       const parts = [];
       if (roles.includes("program_head")) {
         const names = progs.map(p => PROGRAM_MAP[p] || p);
         const pStr = names.length ? names.join(", ") : "Electrical Engineering";
         parts.push(`Program Head - ${pStr}`);
+      }
+      if (roles.includes("enrollment_adviser")) {
+        const names = progs.map(p => PROGRAM_MAP[p] || p);
+        const pStr = names.length ? names.join(", ") : "Electrical Engineering";
+        parts.push(`Enrollment Adviser - ${pStr}`);
       }
       if (roles.includes("dean")) {
         parts.push("Dean, College of Engineering");
@@ -758,21 +798,30 @@
     }
 
     // Create Account Form Helpers
-    function toggleCreatePhProgs(checked) {
-      document.getElementById("createPhProgsBox").style.display = checked ? "block" : "none";
+    function toggleCreatePhProgs() {
+      const phEl = document.getElementById("createCheckPh");
+      const advEl = document.getElementById("createCheckAdviser");
+      const box = document.getElementById("createPhProgsBox");
+      const show = Boolean((phEl && phEl.checked) || (advEl && advEl.checked));
+      if (box) box.style.display = show ? "block" : "none";
+      const hiddenAdv = document.getElementById("createIsAdviserHidden");
+      if (hiddenAdv) hiddenAdv.value = (advEl && advEl.checked) ? "1" : "0";
       updateCreateTitle();
     }
 
     function updateCreateTitle() {
       const roles = [];
-      document.querySelectorAll('input[name="roles"]:checked').forEach(c => roles.push(c.value));
+      document.querySelectorAll('.create-box input[name="roles"]:checked').forEach(c => roles.push(c.value));
+      const hiddenAdv = document.getElementById("createIsAdviserHidden");
+      if (hiddenAdv) hiddenAdv.value = roles.includes("enrollment_adviser") ? "1" : "0";
       const progs = [];
       document.querySelectorAll('.create-prog-check:checked').forEach(c => progs.push(c.value));
-      document.getElementById("createPositionTitle").value = buildCombinedTitle(roles, progs);
+      const titleInput = document.getElementById("createPositionTitle");
+      if (titleInput) titleInput.value = buildCombinedTitle(roles, progs);
     }
 
     // Modal Helpers
-    function openMultiRoleModal(uname, fullName, workflowRoles, programCodes, title, isAdmin, email) {
+    function openMultiRoleModal(uname, fullName, workflowRoles, programCodes, title, isAdmin, email, isAdviser) {
       const uNameEl = document.getElementById("modalUserName");
       if (uNameEl) uNameEl.textContent = fullName || uname;
       const uCodeEl = document.getElementById("modalUserUname");
@@ -786,8 +835,13 @@
       const fFaculty = document.getElementById("modalRoleFaculty");
       if (fFaculty) fFaculty.checked = wf.includes("review_committee") || (!wf.includes("dean") && !wf.includes("qa_head") && !wf.includes("program_head"));
       const isPh = wf.includes("program_head");
+      const hasAdviser = Boolean(isAdviser) || wf.includes("enrollment_adviser");
       const fPh = document.getElementById("modalRolePh");
       if (fPh) fPh.checked = isPh;
+      const fAdv = document.getElementById("modalRoleAdviser");
+      if (fAdv) fAdv.checked = hasAdviser;
+      const hiddenAdv = document.getElementById("modalIsAdviserHidden");
+      if (hiddenAdv) hiddenAdv.value = hasAdviser ? "1" : "0";
       const fQa = document.getElementById("modalRoleQa");
       if (fQa) fQa.checked = wf.includes("qa_head");
       const fAssoc = document.getElementById("modalRoleAssocDean");
@@ -800,13 +854,14 @@
       if (fAdmin) fAdmin.checked = Boolean(isAdmin) || wf.includes("admin");
 
       const phBox = document.getElementById("modalPhProgsBox");
-      if (phBox) phBox.style.display = isPh ? "block" : "none";
+      const showProgs = isPh || hasAdviser;
+      if (phBox) phBox.style.display = showProgs ? "block" : "none";
       document.querySelectorAll('.modal-prog-check').forEach(chk => {
-        chk.checked = progs.includes(chk.value) || (isPh && progs.length === 0 && chk.value === "EE");
+        chk.checked = progs.includes(chk.value) || (showProgs && progs.length === 0 && chk.value === "EE");
       });
 
       const tInput = document.getElementById("modalTitleInput");
-      if (tInput) tInput.value = title || buildCombinedTitle(wf, progs);
+      if (tInput) tInput.value = title || buildCombinedTitle(hasAdviser && !wf.includes("enrollment_adviser") ? [...wf, "enrollment_adviser"] : wf, progs);
       const elEmail = document.getElementById("modalEmailInput");
       if (elEmail) elEmail.value = email || "";
       const modal = document.getElementById("roleModal");
@@ -818,13 +873,19 @@
       if (modal) modal.style.display = "none";
     }
 
-    function toggleModalPhProgs(checked) {
-      document.getElementById("modalPhProgsBox").style.display = checked ? "block" : "none";
-      if (checked) {
+    function toggleModalPhProgs() {
+      const phChecked = Boolean(document.getElementById("modalRolePh")?.checked);
+      const advChecked = Boolean(document.getElementById("modalRoleAdviser")?.checked);
+      const show = phChecked || advChecked;
+      const box = document.getElementById("modalPhProgsBox");
+      if (box) box.style.display = show ? "block" : "none";
+      const hiddenAdv = document.getElementById("modalIsAdviserHidden");
+      if (hiddenAdv) hiddenAdv.value = advChecked ? "1" : "0";
+      if (show) {
         const anyChecked = Array.from(document.querySelectorAll('.modal-prog-check')).some(c => c.checked);
         if (!anyChecked) {
-          const ee = document.querySelector('.modal-prog-check[value="EE"]');
-          if (ee) ee.checked = true;
+          const firstEnabled = document.querySelector('.modal-prog-check:not(:disabled)');
+          if (firstEnabled) firstEnabled.checked = true;
         }
       }
       updateModalTitle();
@@ -832,16 +893,22 @@
 
     function updateModalTitle() {
       const roles = [];
-      if (document.getElementById("modalRolePh").checked) roles.push("program_head");
-      if (document.getElementById("modalRoleQa").checked) roles.push("qa_head");
-      if (document.getElementById("modalRoleDean").checked) roles.push("dean");
-      else if (document.getElementById("modalRoleAssocDean").checked) roles.push("associate_dean");
-      if (document.getElementById("modalRoleAdmin").checked) roles.push("admin");
-      if (document.getElementById("modalRoleFaculty").checked) roles.push("review_committee");
+      if (document.getElementById("modalRolePh")?.checked) roles.push("program_head");
+      const advChecked = Boolean(document.getElementById("modalRoleAdviser")?.checked);
+      if (advChecked) roles.push("enrollment_adviser");
+      const hiddenAdv = document.getElementById("modalIsAdviserHidden");
+      if (hiddenAdv) hiddenAdv.value = advChecked ? "1" : "0";
+      if (document.getElementById("modalRoleQa")?.checked) roles.push("qa_head");
+      if (document.getElementById("modalRoleDean")?.checked) roles.push("dean");
+      else if (document.getElementById("modalRoleAssocDean")?.checked) roles.push("associate_dean");
+      if (document.getElementById("modalRoleStaff")?.checked) roles.push("staff");
+      if (document.getElementById("modalRoleAdmin")?.checked) roles.push("admin");
+      if (document.getElementById("modalRoleFaculty")?.checked) roles.push("review_committee");
 
       const progs = [];
       document.querySelectorAll('.modal-prog-check:checked').forEach(c => progs.push(c.value));
-      document.getElementById("modalTitleInput").value = buildCombinedTitle(roles, progs);
+      const titleInput = document.getElementById("modalTitleInput");
+      if (titleInput && !IS_PROGRAM_HEAD_ONLY) titleInput.value = buildCombinedTitle(roles, progs);
     }
 
     function filterUserTable(q) {

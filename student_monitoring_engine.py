@@ -2,13 +2,15 @@
 Student Academic Standing, Unofficial Transcript (TOR) & Delinquency Monitoring Engine.
 
 Strictly READ-ONLY against courses, students, and grades (never mutates course/student/grade
-records during reads). Only `update_delinquency_policy` writes to `academic_policies`.
+records during reads). Only `update_delinquency_policy` writes to `academic_policies`,
+manual grade CRUD writes to `student_manual_grades`, transcript exclusion writes to
+`student_transcript_overrides`, and notice issuance writes to `delinquency_notices`.
 
-Enforces strict 3-tier RBAC scoping:
-  - student / unauthenticated -> PermissionError on directory / other-student endpoints
-  - faculty                   -> scope="faculty" (owned/co-authored courses ONLY; zero cross-section exposure)
-  - program_head              -> scope="program_head" (assigned program_codes ONLY)
-  - college oversight         -> scope="college" (qa_head, associate_dean, dean, admin, staff)
+Enforces strict role & program RBAC scoping:
+  - student / unauthenticated / untagged faculty / qa_head-only -> PermissionError
+  - enrollment_adviser -> scope="enrollment_adviser" (assigned program_codes ONLY; no summary export/policy edit)
+  - program_head       -> scope="program_head" (assigned program_codes ONLY)
+  - college oversight  -> scope="college" (associate_dean, dean, admin, staff)
 """
 
 from __future__ import annotations
@@ -43,12 +45,14 @@ POLICY_KEY = "delinquency_policy"
 
 DEFAULT_DELINQUENCY_POLICY: Dict[str, Any] = {
     "policy_name": "USeP CoE Default Academic Standing & Delinquency Policy",
-    "policy_reference": "Editable defaults — align with current USeP Student Handbook & Board Resolution",
+    "policy_reference": "USeP Office of the University Registrar — Notice of Scholastic Delinquency Policy (Editable defaults)",
     "warning_min_failed_pct": 25.0,
     "warning_min_failed_units": 3.0,
     "probation_min_failed_pct": 50.0,
     "probation_consecutive_warnings": 2,
     "dismissal_min_failed_pct": 75.0,
+    "dismissal_failed_subjects_per_term": 3,
+    "dismissal_consecutive_failed_subj_terms": 2,
     "dismissal_max_subject_repeats": 3,
     "dismissal_consecutive_probations": 2,
     "max_residency_years": 6.0,
@@ -57,9 +61,9 @@ DEFAULT_DELINQUENCY_POLICY: Dict[str, Any] = {
     "updated_by": "system_default",
 }
 
-POLICY_EDIT_ROLES: Set[str] = {"program_head", "qa_head", "associate_dean", "dean", "admin"}
-COLLEGE_OVERSIGHT_ROLES: Set[str] = {"qa_head", "associate_dean", "dean", "admin", "staff"}
-MANUAL_GRADE_MANAGE_ROLES: Set[str] = {"faculty", "program_head", "qa_head", "associate_dean", "dean", "admin"}
+POLICY_EDIT_ROLES: Set[str] = {"program_head", "associate_dean", "dean", "admin"}
+COLLEGE_OVERSIGHT_ROLES: Set[str] = {"associate_dean", "dean", "admin", "staff"}
+MANUAL_GRADE_MANAGE_ROLES: Set[str] = {"enrollment_adviser", "program_head", "associate_dean", "dean", "admin"}
 
 ALLOWED_MANUAL_GRADES: Tuple[str, ...] = (
     "1.00", "1.25", "1.50", "1.75", "2.00", "2.25", "2.50", "2.75", "3.00", "5.00", "INC", "DRP"
@@ -132,14 +136,22 @@ DELINQUENCY_TIERS: List[str] = [
     "Good Standing",
     "Warning",
     "Probation",
-    "Dismissal / Under Advisement",
+    "Dismissed from the Academic Unit",
 ]
 
 DELINQUENCY_SEVERITY: Dict[str, int] = {
     "Good Standing": 0,
     "Warning": 1,
     "Probation": 2,
+    "Dismissed from the Academic Unit": 3,
     "Dismissal / Under Advisement": 3,
+}
+
+_DISMISSED_TIER_ALIASES: Set[str] = {
+    "dismissal",
+    "dismissed",
+    "dismissal / under advisement",
+    "dismissed from the academic unit",
 }
 
 STANDING_OPTIONS: List[str] = ["Regular", "Irregular"]
@@ -273,6 +285,8 @@ def _user_merged_roles(user: Optional[Dict[str, Any]]) -> Set[str]:
         merged.add(base_role)
     if user.get("is_staff") or user.get("is_pure_staff"):
         merged.add("staff")
+    if user.get("is_enrollment_adviser"):
+        merged.add("enrollment_adviser")
     return merged
 
 
@@ -282,7 +296,7 @@ def _is_pure_staff(user: Optional[Dict[str, Any]]) -> bool:
     if user.get("is_pure_staff"):
         return True
     merged = _user_merged_roles(user)
-    return ("staff" in merged) and not bool(merged.intersection(POLICY_EDIT_ROLES))
+    return ("staff" in merged) and not bool(merged.intersection(POLICY_EDIT_ROLES | {"enrollment_adviser"}))
 
 
 def _coerce_float(val: Any, field_name: str) -> float:
@@ -338,8 +352,9 @@ def get_delinquency_policy() -> Dict[str, Any]:
 def can_edit_delinquency_policy(user: Optional[Dict[str, Any]]) -> bool:
     """
     Returns True only for authorized academic leadership roles:
-      program_head, qa_head, associate_dean, dean, admin.
-    Returns False for faculty, pure staff, students, or unauthenticated users.
+      program_head, associate_dean, dean, admin.
+    Returns False for untagged faculty, enrollment_adviser, qa_head-only, pure staff,
+    students, or unauthenticated users.
     """
     if not isinstance(user, dict) or not user.get("username"):
         return False
@@ -362,7 +377,7 @@ def update_delinquency_policy(
     """
     if not can_edit_delinquency_policy(user):
         raise PermissionError(
-            "Forbidden: Only Program Heads, QA Head, Associate Dean, Dean, or Admin can edit delinquency policy thresholds."
+            "Forbidden: Only Program Heads, Associate Dean, Dean, or Admin can edit delinquency policy thresholds."
         )
     if not isinstance(updates, dict):
         raise ValueError("Policy updates must be provided as a dictionary.")
@@ -390,6 +405,8 @@ def update_delinquency_policy(
 
     int_keys = (
         "probation_consecutive_warnings",
+        "dismissal_failed_subjects_per_term",
+        "dismissal_consecutive_failed_subj_terms",
         "dismissal_max_subject_repeats",
         "dismissal_consecutive_probations",
     )
@@ -413,6 +430,12 @@ def update_delinquency_policy(
 
     if candidate["probation_consecutive_warnings"] < 1:
         raise ValueError("probation_consecutive_warnings must be >= 1.")
+
+    if candidate["dismissal_failed_subjects_per_term"] < 1:
+        raise ValueError("dismissal_failed_subjects_per_term must be >= 1.")
+
+    if candidate["dismissal_consecutive_failed_subj_terms"] < 1:
+        raise ValueError("dismissal_consecutive_failed_subj_terms must be >= 1.")
 
     if candidate["dismissal_max_subject_repeats"] < 2:
         raise ValueError("dismissal_max_subject_repeats must be >= 2.")
@@ -438,9 +461,9 @@ def update_delinquency_policy(
 
 def can_manage_manual_grades(user: Optional[Dict[str, Any]]) -> bool:
     """
-    Returns True for authorized faculty and academic leadership roles:
-      faculty, program_head, qa_head, associate_dean, dean, admin.
-    Returns False for students, pure staff, or unauthenticated users.
+    Returns True ONLY for authorized transcript management roles:
+      admin, dean, associate_dean, program_head, enrollment_adviser.
+    Returns False for untagged faculty, students, qa_head-only, pure staff, or unauthenticated users.
     """
     if not isinstance(user, dict) or not str(user.get("username") or "").strip():
         return False
@@ -451,47 +474,52 @@ def can_manage_manual_grades(user: Optional[Dict[str, Any]]) -> bool:
     return bool(merged.intersection(MANUAL_GRADE_MANAGE_ROLES))
 
 
+def _all_course_program_codes(courses_list: List[Dict[str, Any]]) -> List[str]:
+    prog_set: Set[str] = set()
+    for doc in courses_list:
+        for pc in semestral_program_report._extract_course_programs(doc):
+            if pc and pc != "ALL":
+                prog_set.add(pc)
+    return sorted(prog_set)
+
+
 def resolve_monitoring_scope(
     user: Optional[Dict[str, Any]],
     all_courses: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
     """
-    Resolves RBAC visibility scope for student monitoring endpoints:
-      - unauthenticated / student -> PermissionError
-      - college oversight (qa_head, associate_dean, dean, admin, staff) -> scope="college"
-      - program_head -> scope="program_head" (strictly assigned program_codes)
-      - faculty -> scope="faculty" (owned/co-authored courses ONLY)
+    Resolves strict RBAC visibility scope for student monitoring endpoints:
+      - unauthenticated / student / untagged faculty / qa_head-only / unknown role -> PermissionError
+      - college oversight (associate_dean, dean, admin, staff) -> scope="college"
+      - program_head -> scope="program_head" (strictly assigned concrete program_codes)
+      - enrollment_adviser -> scope="enrollment_adviser" (strictly assigned program_codes; "*" allows all)
     """
     if not isinstance(user, dict) or not str(user.get("username") or "").strip():
         raise PermissionError("Authentication required to access student academic monitoring.")
 
     merged_roles = _user_merged_roles(user)
     base_role = str(user.get("role") or "").strip().lower()
-    if base_role == "student" or (
-        "student" in merged_roles
-        and not merged_roles.intersection(COLLEGE_OVERSIGHT_ROLES | {"program_head", "faculty"})
-    ):
-        raise PermissionError("Forbidden: Students cannot access other students' academic monitoring records.")
+    allowed_any = COLLEGE_OVERSIGHT_ROLES | {"program_head", "enrollment_adviser"}
+    if base_role == "student" or not merged_roles.intersection(allowed_any):
+        raise PermissionError(
+            "Forbidden: Only Enrollment Advisers, Program Heads, Associate Dean, Dean, Admin, "
+            "or College Staff can access student academic monitoring transcripts."
+        )
 
     courses_list = [d for d in (all_courses or []) if isinstance(d, dict)]
-    can_manage = can_manage_manual_grades(user)
 
     # College-wide oversight
     if merged_roles.intersection(COLLEGE_OVERSIGHT_ROLES):
-        prog_set: Set[str] = set()
-        for doc in courses_list:
-            for pc in semestral_program_report._extract_course_programs(doc):
-                if pc and pc != "ALL":
-                    prog_set.add(pc)
         pure_staff = _is_pure_staff(user)
         return {
             "scope": "college",
             "scope_label": "College-Wide Oversight (All CoE Programs)",
-            "allowed_programs": sorted(prog_set),
+            "allowed_programs": _all_course_program_codes(courses_list),
             "accessible_courses": list(courses_list),
             "can_export_summary": True,
             "can_edit_policy": (not pure_staff) and can_edit_delinquency_policy(user),
-            "can_manage_manual_grades": can_manage,
+            "can_manage_manual_grades": not pure_staff,
+            "can_issue_delinquency_notice": True,
         }
 
     # Program Head
@@ -517,28 +545,38 @@ def resolve_monitoring_scope(
             "accessible_courses": accessible,
             "can_export_summary": True,
             "can_edit_policy": True,
-            "can_manage_manual_grades": can_manage,
+            "can_manage_manual_grades": True,
+            "can_issue_delinquency_notice": True,
         }
 
-    # Faculty (strict course/section isolation)
-    accessible = [
-        doc for doc in courses_list
-        if semestral_program_report._faculty_owns_or_authors(user, doc)
-    ]
-    prog_set = set()
-    for doc in accessible:
-        for pc in semestral_program_report._extract_course_programs(doc):
-            if pc and pc != "ALL":
-                prog_set.add(pc)
-    uname = user.get("full_name") or user.get("username")
+    # Enrollment Adviser (faculty tagged as enrollment_adviser OR standalone role)
+    raw_list = [str(p).strip() for p in (user.get("program_codes") or []) if str(p).strip()]
+    has_wildcard = any(p == "*" for p in raw_list)
+    if has_wildcard:
+        allowed_progs = _all_course_program_codes(courses_list)
+        accessible = list(courses_list)
+        label_progs = "All Programs"
+    else:
+        allowed_progs = []
+        for p in raw_list:
+            cp = cdio_iga_engine.normalize_program_bs(p)
+            if cp and cp != "ALL" and cp not in allowed_progs:
+                allowed_progs.append(cp)
+        accessible = [
+            doc for doc in courses_list
+            if any(pc in allowed_progs for pc in semestral_program_report._extract_course_programs(doc))
+        ]
+        label_progs = ", ".join(allowed_progs) if allowed_progs else "No Assigned Program"
+
     return {
-        "scope": "faculty",
-        "scope_label": f"Faculty Scope ({uname} — Owned/Co-Authored Sections Only)",
-        "allowed_programs": sorted(prog_set),
+        "scope": "enrollment_adviser",
+        "scope_label": f"Enrollment Adviser Scope ({label_progs})",
+        "allowed_programs": allowed_progs,
         "accessible_courses": accessible,
         "can_export_summary": False,
         "can_edit_policy": False,
-        "can_manage_manual_grades": can_manage,
+        "can_manage_manual_grades": True,
+        "can_issue_delinquency_notice": True,
     }
 
 
@@ -634,6 +672,200 @@ def _load_manual_grades_readonly(
         if sid and sid.lower() == target_low:
             out.append(entry)
     return out
+
+
+def _load_transcript_overrides_readonly(
+    target_student_id: Optional[str] = None,
+    overrides_override: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Loads active `action == "exclude"` transcript course overrides strictly READ-ONLY.
+    Gracefully returns `[]` if the DB helper is absent or raises an error.
+    """
+    norm_target = student_store.normalize_student_id(str(target_student_id or "")) if target_student_id else None
+
+    if overrides_override is not None:
+        raw_list = [e for e in (overrides_override or []) if isinstance(e, dict)]
+    else:
+        list_fn = getattr(db_persistence, "list_student_transcript_overrides_db", None)
+        if not callable(list_fn):
+            return []
+        try:
+            loaded = list_fn(student_id=norm_target) if norm_target else list_fn()
+            raw_list = [e for e in (loaded or []) if isinstance(e, dict)]
+        except Exception as exc:
+            logger.debug("Read-only transcript overrides load failed: %s", exc)
+            return []
+
+    target_low = norm_target.lower() if norm_target else None
+    out: List[Dict[str, Any]] = []
+    for ov in raw_list:
+        action = str(ov.get("action") or "exclude").strip().lower()
+        if action != "exclude":
+            continue
+        sid = student_store.normalize_student_id(str(ov.get("student_id") or ""))
+        if target_low and (not sid or sid.lower() != target_low):
+            continue
+        out.append(ov)
+    return out
+
+
+def _load_delinquency_notices_readonly(
+    target_student_id: Optional[str] = None,
+    notices_override: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Loads persisted delinquency notice logs strictly READ-ONLY.
+    Gracefully returns `[]` if the DB helper is absent or raises an error.
+    """
+    norm_target = student_store.normalize_student_id(str(target_student_id or "")) if target_student_id else None
+
+    if notices_override is not None:
+        raw_list = [e for e in (notices_override or []) if isinstance(e, dict)]
+    else:
+        list_fn = getattr(db_persistence, "list_delinquency_notices_db", None)
+        if not callable(list_fn):
+            return []
+        try:
+            loaded = list_fn(student_id=norm_target) if norm_target else list_fn()
+            raw_list = [e for e in (loaded or []) if isinstance(e, dict)]
+        except Exception as exc:
+            logger.debug("Read-only delinquency notices load failed: %s", exc)
+            return []
+
+    target_low = norm_target.lower() if norm_target else None
+    out: List[Dict[str, Any]] = []
+    for n in raw_list:
+        sid = student_store.normalize_student_id(str(n.get("student_id") or ""))
+        if target_low and (not sid or sid.lower() != target_low):
+            continue
+        item = dict(n)
+        if "delinquency_sub_bases" not in item:
+            raw_sb = item.get("delinquency_sub_bases_json")
+            if isinstance(raw_sb, list):
+                item["delinquency_sub_bases"] = raw_sb
+            elif isinstance(raw_sb, str) and raw_sb.strip():
+                try:
+                    parsed = json.loads(raw_sb)
+                    item["delinquency_sub_bases"] = parsed if isinstance(parsed, list) else []
+                except Exception:
+                    item["delinquency_sub_bases"] = []
+            else:
+                item["delinquency_sub_bases"] = []
+        out.append(item)
+    return out
+
+
+def _override_matches_enrollment(
+    ov: Dict[str, Any],
+    enr: Dict[str, Any],
+    graph: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Matches an `exclude` override against a Class Record enrollment row."""
+    if enr.get("is_manual"):
+        return False
+    ov_cid = str(ov.get("course_id") or "").strip()
+    enr_cid = str(enr.get("course_id") or "").strip()
+    if ov_cid:
+        return bool(enr_cid and ov_cid == enr_cid)
+    ov_ay = semestral_program_report._normalize_academic_year(str(ov.get("academic_year") or ""))
+    enr_ay = semestral_program_report._normalize_academic_year(str(enr.get("academic_year") or ""))
+    ov_sem = semestral_program_report._normalize_semester(str(ov.get("semester") or ""))
+    enr_sem = semestral_program_report._normalize_semester(str(enr.get("semester") or ""))
+    ov_key = _compact_course_key(str(ov.get("course_code") or ""), graph)
+    enr_key = _compact_course_key(str(enr.get("course_code") or ""), graph)
+    return bool(ov_key and ov_key == enr_key and ov_ay == enr_ay and ov_sem == enr_sem)
+
+
+def _format_removed_course_entry(
+    ov: Dict[str, Any],
+    matched_enr: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Formats a removed Class Record course entry for the TOR `removed_courses` list."""
+    src = matched_enr or {}
+    rem_user = str(ov.get("removed_by_username") or "").strip()
+    rem_name = str(ov.get("removed_by_name") or rem_user or "").strip()
+    rem_role = str(ov.get("removed_by_role") or "").strip()
+    raw_units = src.get("units") if src.get("units") is not None else ov.get("units")
+    try:
+        units_val = round(float(raw_units or 0.0), 1)
+    except (TypeError, ValueError):
+        units_val = 0.0
+    return {
+        "override_id": str(ov.get("override_id") or "").strip(),
+        "course_id": str(ov.get("course_id") or src.get("course_id") or "").strip(),
+        "course_code": str(ov.get("course_code") or src.get("course_code") or "").strip(),
+        "course_title": str(ov.get("course_title") or src.get("course_title") or "").strip(),
+        "units": units_val,
+        "academic_year": str(ov.get("academic_year") or src.get("academic_year") or "").strip(),
+        "semester": str(ov.get("semester") or src.get("semester") or "").strip(),
+        "transmuted_grade": str(ov.get("transmuted_grade") or src.get("transmuted_grade") or "").strip(),
+        "reason": str(ov.get("reason") or "").strip(),
+        "removed_by": {
+            "username": rem_user,
+            "full_name": rem_name,
+            "role": rem_role,
+        },
+        "removed_by_username": rem_user,
+        "removed_by_name": rem_name,
+        "removed_by_role": rem_role,
+        "removed_at_pst": str(ov.get("removed_at_pst") or "").strip(),
+    }
+
+
+def _filter_excluded_enrollments(
+    enrollments: List[Dict[str, Any]],
+    overrides: List[Dict[str, Any]],
+    graph_cache: Dict[str, Optional[Dict[str, Any]]],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Filters excluded Class Record rows out of `enrollments` BEFORE `_evaluate_student_tor()`.
+    Returns `(active_enrollments, removed_courses)`.
+    """
+    if not overrides:
+        return list(enrollments), []
+
+    active: List[Dict[str, Any]] = []
+    removed: List[Dict[str, Any]] = []
+    matched_ov_ids: Set[str] = set()
+
+    for enr in enrollments:
+        if enr.get("is_manual"):
+            active.append(enr)
+            continue
+        p_code = str(enr.get("program_code") or "BSEE")
+        graph = _load_curriculum_graph_safe(p_code, graph_cache)
+        hit_ov: Optional[Dict[str, Any]] = None
+        for ov in overrides:
+            if _override_matches_enrollment(ov, enr, graph=graph):
+                hit_ov = ov
+                break
+        if hit_ov is not None:
+            oid = str(hit_ov.get("override_id") or "").strip()
+            if oid:
+                matched_ov_ids.add(oid)
+            removed.append(_format_removed_course_entry(hit_ov, matched_enr=enr))
+        else:
+            active.append(enr)
+
+    # Keep unmatched override records visible so they can still be inspected and restored
+    for ov in overrides:
+        oid = str(ov.get("override_id") or "").strip()
+        if oid and oid not in matched_ov_ids:
+            removed.append(_format_removed_course_entry(ov, matched_enr=None))
+
+    return active, removed
+
+
+def _group_by_student_id(rows: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    grouped: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for row in (rows or []):
+        if not isinstance(row, dict):
+            continue
+        sid = student_store.normalize_student_id(str(row.get("student_id") or ""))
+        if sid:
+            grouped[sid.lower()].append(row)
+    return grouped
 
 
 def _load_all_students_readonly(
@@ -1310,7 +1542,7 @@ def _build_manual_enrollment_dict(
 
     return {
         "source": "manual_external",
-        "source_label": "Manual / External Entry",
+        "source_label": "Manual Entry",
         "is_manual": True,
         "editable": bool(can_edit),
         "entry_id": entry_id,
@@ -1470,6 +1702,8 @@ def _evaluate_student_tor(
 
     consecutive_warnings = 0
     consecutive_probations = 0
+    consec_3_failed_terms = 0
+    prev_tier = "Good Standing"
 
     entry_ay_start = ordered_keys[0][0] if ordered_keys else 2026
     entry_sem_ord = ordered_keys[0][1] if ordered_keys else 0
@@ -1493,6 +1727,7 @@ def _evaluate_student_tor(
         units_dropped = 0.0
         units_inc = 0.0
         units_survey_gated = 0.0
+        failed_subjects_count = 0
         pending_inc_courses: List[str] = []
         term_gwa_num = 0.0
         term_gwa_den = 0.0
@@ -1538,6 +1773,7 @@ def _evaluate_student_tor(
                 # failed
                 units_failed += u
                 cum_units_failed += u
+                failed_subjects_count += 1
                 code_lbl = canon or enr.get("course_code") or ""
                 if code_lbl:
                     active_failed_codes[code_lbl] = term_label
@@ -1552,6 +1788,7 @@ def _evaluate_student_tor(
 
         term_gwa = round(term_gwa_num / term_gwa_den, 2) if term_gwa_den > 0 else None
         non_drp_units = max(0.0, units_enrolled - units_dropped - units_survey_gated)
+        passed_pct = round((units_earned / non_drp_units) * 100.0, 2) if non_drp_units > 0 else 100.0
         failed_pct = round((units_failed / non_drp_units) * 100.0, 2) if non_drp_units > 0 else 0.0
 
         # Standing determination (Regular vs Irregular)
@@ -1599,14 +1836,21 @@ def _evaluate_student_tor(
 
         standing = "Irregular" if standing_reasons else "Regular"
 
-        # Delinquency policy evaluation
+        # Official Notice of Scholastic Delinquency Policy evaluation
         w_pct = float(policy["warning_min_failed_pct"])
         w_units = float(policy["warning_min_failed_units"])
         p_pct = float(policy["probation_min_failed_pct"])
         p_consec_w = int(policy["probation_consecutive_warnings"])
         d_pct = float(policy["dismissal_min_failed_pct"])
+        d_failed_subj = int(policy.get("dismissal_failed_subjects_per_term") or 3)
+        d_consec_subj_terms = int(policy.get("dismissal_consecutive_failed_subj_terms") or 2)
         d_max_rep = int(policy["dismissal_max_subject_repeats"])
         d_consec_p = int(policy["dismissal_consecutive_probations"])
+
+        if failed_subjects_count >= d_failed_subj:
+            consec_3_failed_terms += 1
+        else:
+            consec_3_failed_terms = 0
 
         max_repeats_hit = [
             f"{code} ({cnt} failed attempts)"
@@ -1614,47 +1858,100 @@ def _evaluate_student_tor(
             if cnt >= d_max_rep
         ]
 
-        # Determine base rule triggered by current term metrics
         del_reasons: List[str] = []
-        raw_tier = "Good Standing"
-        if failed_pct >= d_pct:
-            raw_tier = "Dismissal / Under Advisement"
-            del_reasons.append(f"failed {failed_pct:.1f}% >= {d_pct:.1f}% dismissal threshold")
-        elif failed_pct >= p_pct:
-            raw_tier = "Probation"
-            del_reasons.append(f"failed {failed_pct:.1f}% >= {p_pct:.1f}% probation threshold")
-        elif failed_pct >= w_pct or (units_failed >= w_units and units_failed > 0):
-            raw_tier = "Warning"
-            if failed_pct >= w_pct:
-                del_reasons.append(f"failed {failed_pct:.1f}% >= {w_pct:.1f}% warning threshold")
-            else:
-                del_reasons.append(f"failed {units_failed:.1f} units >= {w_units:.1f} warning unit threshold")
+        delinquency_sub_bases: List[str] = []
+        dismissed_sub_bases: List[str] = []
 
-        # Update consecutive streaks & check escalation rules
-        if raw_tier == "Warning":
-            consecutive_warnings += 1
-            consecutive_probations = 0
-        elif raw_tier == "Probation":
-            consecutive_warnings = 0
-            consecutive_probations += 1
-        elif raw_tier == "Dismissal / Under Advisement":
+        # 1. Dismissed from the Academic Unit triggers
+        if non_drp_units > 0 and failed_pct >= 100.0:
+            dismissed_sub_bases.append("dismissed_100_pct")
+            del_reasons.append("Failure in 100% of academic units enrolled in the last semester")
+        elif non_drp_units > 0 and ((failed_pct > d_pct) if d_pct == 75.0 else (failed_pct >= d_pct)) and failed_pct < 100.0:
+            dismissed_sub_bases.append("dismissed_gt_75_pct")
+            del_reasons.append("Failure in more than 75% of the total number of academic units enrolled in the last semester")
+
+        if consec_3_failed_terms >= d_consec_subj_terms:
+            dismissed_sub_bases.append("dismissed_3_subjects_2_consec")
+            del_reasons.append(f"Failure in {d_failed_subj} subjects for {d_consec_subj_terms} consecutive semesters")
+
+        if prev_tier == "Probation" and non_drp_units > 0 and failed_pct > p_pct:
+            dismissed_sub_bases.append("dismissed_after_probation")
+            del_reasons.append(
+                f"Failure in more than {p_pct:.0f}% of the total number of academic units enrolled in the last semester, after being on Probation."
+            )
+
+        if dismissed_sub_bases:
+            delinquency_tier = "Dismissed from the Academic Unit"
+            delinquency_sub_bases = list(dismissed_sub_bases)
             consecutive_warnings = 0
             consecutive_probations += 1
         else:
-            consecutive_warnings = 0
-            consecutive_probations = 0
+            # 2. Probation triggers
+            prob_sub_bases: List[str] = []
+            in_warn_band = (w_pct <= failed_pct <= p_pct)
+            in_warn_units = (units_failed >= w_units and w_units > 0 and units_failed > 0)
+            projected_consec_w = (consecutive_warnings + 1) if (in_warn_band or in_warn_units) else consecutive_warnings
 
-        delinquency_tier = raw_tier
+            if (prev_tier == "Warning" and in_warn_band) or (consecutive_warnings >= p_consec_w) or (
+                (in_warn_band or in_warn_units) and projected_consec_w >= p_consec_w and prev_tier == "Warning"
+            ):
+                prob_sub_bases.append("probation_after_warning")
+                del_reasons.append(
+                    f"Failure in {w_pct:.0f}%-{p_pct:.0f}% of the total number of academic units enrolled in the last semester after a Warning status."
+                )
+
+            if non_drp_units > 0 and (passed_pct < 50.0 or failed_pct > p_pct):
+                prob_sub_bases.append("probation_passing_lt_50")
+                del_reasons.append(
+                    "Obtaining passing grades in less than 50% of the total number of academic units enrolled in the last semester."
+                )
+
+            if prob_sub_bases:
+                delinquency_tier = "Probation"
+                delinquency_sub_bases = list(prob_sub_bases)
+                consecutive_warnings = 0
+                consecutive_probations += 1
+            elif in_warn_band or in_warn_units:
+                # 3. Warning trigger
+                delinquency_tier = "Warning"
+                delinquency_sub_bases = ["warning_25_50"]
+                del_reasons.append(
+                    f"WARNING, due to failure in {w_pct:.0f}%-{p_pct:.0f}% of the total number of academic units enrolled in the last semester"
+                )
+                consecutive_warnings += 1
+                consecutive_probations = 0
+            else:
+                # 4. Good Standing
+                delinquency_tier = "Good Standing"
+                delinquency_sub_bases = []
+                consecutive_warnings = 0
+                consecutive_probations = 0
+
+        # Preserve Handbook repeat-limit & consecutive-probation escalation rules
         if max_repeats_hit:
-            delinquency_tier = "Dismissal / Under Advisement"
+            delinquency_tier = "Dismissed from the Academic Unit"
             del_reasons.append(f"repeat limit reached: {', '.join(max_repeats_hit)}")
+            if not any(sb.startswith("dismissed_") for sb in delinquency_sub_bases):
+                delinquency_sub_bases = ["dismissed_after_probation"]
         if consecutive_probations >= d_consec_p:
-            delinquency_tier = "Dismissal / Under Advisement"
+            delinquency_tier = "Dismissed from the Academic Unit"
             del_reasons.append(f"{consecutive_probations} consecutive probations >= {d_consec_p}")
-        elif delinquency_tier != "Dismissal / Under Advisement" and consecutive_warnings >= p_consec_w:
-            delinquency_tier = "Probation"
-            consecutive_probations = max(consecutive_probations, 1)
-            del_reasons.append(f"{consecutive_warnings} consecutive warnings >= {p_consec_w}")
+            if not any(sb.startswith("dismissed_") for sb in delinquency_sub_bases):
+                delinquency_sub_bases = ["dismissed_after_probation"]
+
+        # Map advisory action code & official notice label
+        if delinquency_tier == "Warning":
+            advisory_code: Optional[str] = "normal_load"
+            advisory_label = "Carry a normal academic load for the current semester."
+        elif delinquency_tier == "Probation":
+            advisory_code = "limited_75_load"
+            advisory_label = "Carry only a limited load of not more than 75% of the regular load for the current semester."
+        elif delinquency_tier == "Dismissed from the Academic Unit":
+            advisory_code = "report_ugto"
+            advisory_label = "Report to the University Guidance and Testing Office (UGTO) for evaluation to qualify for another field of study."
+        else:
+            advisory_code = None
+            advisory_label = ""
 
         if del_reasons:
             basis_detail = "; ".join(del_reasons)
@@ -1683,10 +1980,16 @@ def _evaluate_student_tor(
             "graded_units": round(term_gwa_den, 1),
             "term_gwa": term_gwa,
             "failed_pct": failed_pct,
+            "passed_pct": passed_pct,
+            "failed_subjects_count": failed_subjects_count,
             "standing": standing,
             "standing_reasons": standing_reasons,
             "delinquency_tier": delinquency_tier,
             "delinquency_status": delinquency_tier,
+            "delinquency_sub_bases": list(delinquency_sub_bases),
+            "advisory_code": advisory_code,
+            "advisory_label": advisory_label,
+            "is_delinquent": (delinquency_tier != "Good Standing"),
             "delinquency_basis": delinquency_basis,
             "previous_term_comparison": (
                 _build_prior_term_comparison(prev_term_obj, {
@@ -1700,6 +2003,7 @@ def _evaluate_student_tor(
         }
         terms_out.append(term_obj)
         prev_term_obj = term_obj
+        prev_tier = delinquency_tier
 
     # Cumulative summary
     if ever_passed_units_by_code:
@@ -1724,6 +2028,11 @@ def _evaluate_student_tor(
     current_standing = latest_term["standing"] if latest_term else "Regular"
     current_standing_reasons = list(latest_term["standing_reasons"]) if latest_term else []
     current_delinquency = latest_term["delinquency_tier"] if latest_term else "Good Standing"
+    current_sub_bases = list(latest_term["delinquency_sub_bases"]) if latest_term else []
+    current_advisory_code = latest_term["advisory_code"] if latest_term else None
+    current_advisory_label = latest_term["advisory_label"] if latest_term else ""
+    current_failed_subjects_count = int(latest_term["failed_subjects_count"]) if latest_term else 0
+    current_passed_pct = float(latest_term["passed_pct"]) if latest_term else 100.0
     current_delinquency_basis = (
         latest_term["delinquency_basis"]
         if latest_term
@@ -1763,6 +2072,12 @@ def _evaluate_student_tor(
         "delinquency_status": current_delinquency,
         "current_delinquency": current_delinquency,
         "current_delinquency_status": current_delinquency,
+        "delinquency_sub_bases": current_sub_bases,
+        "advisory_code": current_advisory_code,
+        "advisory_label": current_advisory_label,
+        "is_delinquent": (current_delinquency != "Good Standing"),
+        "failed_subjects_count": current_failed_subjects_count,
+        "passed_pct": current_passed_pct,
         "delinquency_basis": current_delinquency_basis,
         "cgwa": cgwa,
         "total_units_earned": total_units_earned,
@@ -1852,10 +2167,7 @@ def _merge_manual_grades_into_map(
         if target_key is None:
             if allow_new_students_for_scope is None:
                 continue
-            if allow_new_students_for_scope == "faculty":
-                # Strict course/section isolation: faculty never see manual-only students outside their roster.
-                continue
-            if allow_new_students_for_scope == "program_head":
+            if allow_new_students_for_scope in ("program_head", "enrollment_adviser"):
                 e_prog = cdio_iga_engine.normalize_program_bs(str(entry.get("program_code") or "")) if entry.get("program_code") else ""
                 if not e_prog or e_prog not in allowed_prog_set:
                     continue
@@ -1991,7 +2303,7 @@ def _check_manual_grade_duplicate(
         if e_key and e_key == target_key and e_ay == norm_ay and e_sem == norm_sem:
             raise DuplicateGradeError(
                 f"Duplicate grade entry: {course_code} is already recorded for {student_id} "
-                f"in {norm_sem}, A.Y. {norm_ay} (source: Manual / External Entry)."
+                f"in {norm_sem}, A.Y. {norm_ay} (source: Manual Entry)."
             )
 
 
@@ -2089,24 +2401,42 @@ def _validate_manual_grade_payload(
     }
 
 
+def _profile_has_program_match(
+    profile: Optional[Dict[str, Any]],
+    allowed_programs: List[str],
+) -> bool:
+    if not isinstance(profile, dict):
+        return False
+    py = str(profile.get("program_year") or profile.get("program_code") or "").strip()
+    if not py:
+        return False
+    m = re.match(r"^\s*(BS[A-Za-z]+|EE|CE|ECE|ME|SE|ABE|GEOL|GEO|GE|MINE)\b", py, re.I)
+    if not m:
+        return False
+    norm = cdio_iga_engine.normalize_program_bs(m.group(1))
+    allowed_set = {cdio_iga_engine.normalize_program_bs(p) for p in (allowed_programs or []) if p}
+    return bool(norm and norm in allowed_set)
+
+
 def _assert_student_accessible_for_manual_grades(
     user: Dict[str, Any],
     student_id: str,
     courses_override: Optional[List[Dict[str, Any]]] = None,
     students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+    require_manage: bool = True,
 ) -> Tuple[Dict[str, Any], str, List[Dict[str, Any]], Dict[str, Dict[str, Any]], Dict[str, Any]]:
     all_courses = _load_all_courses_readonly(courses_override)
     scope_info = resolve_monitoring_scope(user, all_courses)
-    if not can_manage_manual_grades(user):
+    if require_manage and not can_manage_manual_grades(user):
         raise PermissionError(
-            "Forbidden: Only faculty and academic leadership can manage manual/external transcript grades."
+            "Forbidden: Only Enrollment Advisers, Program Heads, Associate Dean, Dean, or Admin can manage transcript records."
         )
 
     norm_sid = student_store.normalize_student_id(str(student_id or ""))
     if not norm_sid:
         raise KeyError("Student ID is required.")
 
-    scoped_enrs, scoped_rosters = _collect_student_enrollments_from_courses(
+    scoped_enrs, _scoped_rosters = _collect_student_enrollments_from_courses(
         scope_info["accessible_courses"],
         apply_survey_gate=False,
         target_student_id=norm_sid,
@@ -2130,10 +2460,18 @@ def _assert_student_accessible_for_manual_grades(
     if not matched_sid:
         if any(k.lower() == norm_sid.lower() for k in all_enrs_map):
             raise PermissionError(
-                f"Forbidden: Student '{norm_sid}' is outside your RBAC monitoring scope."
+                f"Forbidden: Student '{norm_sid}' is outside your assigned degree program scope."
             )
-        if profile_key and scope_info["scope"] in ("college", "program_head"):
+        if profile_key and scope_info["scope"] == "college":
             matched_sid = profile_key
+        elif profile_key and scope_info["scope"] in ("program_head", "enrollment_adviser"):
+            prof_cand = profiles.get(profile_key) or {}
+            if _profile_has_program_match(prof_cand, scope_info.get("allowed_programs") or []):
+                matched_sid = profile_key
+            else:
+                raise PermissionError(
+                    f"Forbidden: Student '{norm_sid}' is outside your assigned degree program scope."
+                )
         else:
             raise KeyError(f"Student '{norm_sid}' was not found.")
 
@@ -2178,23 +2516,25 @@ def add_student_manual_grade(
     default_prog = _infer_student_program(profile, cr_enrs)
     validated = _validate_manual_grade_payload(payload, default_program=default_prog)
 
-    if scope_info["scope"] == "program_head" and not cr_enrs:
+    if scope_info["scope"] in ("program_head", "enrollment_adviser") and not cr_enrs:
         allowed_set = {cdio_iga_engine.normalize_program_bs(p) for p in scope_info.get("allowed_programs") or []}
         if validated["program_code"] not in allowed_set:
             raise PermissionError(
-                f"Forbidden: Program '{validated['program_code']}' is outside your Program Head scope."
+                f"Forbidden: Program '{validated['program_code']}' is outside your assigned degree program scope."
             )
 
     graph_cache: Dict[str, Optional[Dict[str, Any]]] = {}
     graph = _load_curriculum_graph_safe(validated["program_code"], graph_cache)
     existing_entries = _load_manual_grades_readonly(target_student_id=matched_sid)
+    active_overrides = _load_transcript_overrides_readonly(target_student_id=matched_sid)
+    active_cr_enrs, _removed = _filter_excluded_enrollments(cr_enrs, active_overrides, graph_cache)
 
     _check_manual_grade_duplicate(
         student_id=matched_sid,
         course_code=validated["course_code"],
         academic_year=validated["academic_year"],
         semester=validated["semester"],
-        class_record_enrollments=cr_enrs,
+        class_record_enrollments=active_cr_enrs,
         existing_manual_entries=existing_entries,
         graph=graph,
     )
@@ -2260,23 +2600,25 @@ def update_student_manual_grade(
     default_prog = str(existing.get("program_code") or _infer_student_program(profile, cr_enrs))
     validated = _validate_manual_grade_payload(payload, default_program=default_prog, existing_entry=existing)
 
-    if scope_info["scope"] == "program_head" and not cr_enrs:
+    if scope_info["scope"] in ("program_head", "enrollment_adviser") and not cr_enrs:
         allowed_set = {cdio_iga_engine.normalize_program_bs(p) for p in scope_info.get("allowed_programs") or []}
         if validated["program_code"] not in allowed_set:
             raise PermissionError(
-                f"Forbidden: Program '{validated['program_code']}' is outside your Program Head scope."
+                f"Forbidden: Program '{validated['program_code']}' is outside your assigned degree program scope."
             )
 
     graph_cache: Dict[str, Optional[Dict[str, Any]]] = {}
     graph = _load_curriculum_graph_safe(validated["program_code"], graph_cache)
     existing_entries = _load_manual_grades_readonly(target_student_id=matched_sid)
+    active_overrides = _load_transcript_overrides_readonly(target_student_id=matched_sid)
+    active_cr_enrs, _removed = _filter_excluded_enrollments(cr_enrs, active_overrides, graph_cache)
 
     _check_manual_grade_duplicate(
         student_id=matched_sid,
         course_code=validated["course_code"],
         academic_year=validated["academic_year"],
         semester=validated["semester"],
-        class_record_enrollments=cr_enrs,
+        class_record_enrollments=active_cr_enrs,
         existing_manual_entries=existing_entries,
         graph=graph,
         exclude_entry_id=clean_eid,
@@ -2348,6 +2690,345 @@ def delete_student_manual_grade(
 
 
 # ---------------------------------------------------------------------------
+# Non-Destructive Class Record Course Exclusion & Restore API
+# ---------------------------------------------------------------------------
+
+def exclude_student_transcript_course(
+    user: Dict[str, Any],
+    student_id: str,
+    payload: Dict[str, Any],
+    courses_override: Optional[List[Dict[str, Any]]] = None,
+    students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Excludes a live Class Record course row from a student's unofficial TOR non-destructively
+    by recording an `action="exclude"` row in `student_transcript_overrides`.
+    Never alters live Class Records. Returns `{"override": saved, "tor": refreshed_tor}`.
+    """
+    save_fn = getattr(db_persistence, "save_student_transcript_override_db", None)
+    if not callable(save_fn):
+        raise RuntimeError(
+            "Transcript overrides persistence is not available (save_student_transcript_override_db missing)."
+        )
+
+    _scope_info, matched_sid, cr_enrs, _profiles, _profile = _assert_student_accessible_for_manual_grades(
+        user, student_id, courses_override=courses_override, students_override=students_override
+    )
+    if not isinstance(payload, dict):
+        raise ValueError("Exclude course payload must be a JSON object.")
+
+    req_cid = str(payload.get("course_id") or "").strip()
+    req_code = str(payload.get("course_code") or "").strip()
+    req_ay = semestral_program_report._normalize_academic_year(str(payload.get("academic_year") or "")) if payload.get("academic_year") else ""
+    req_sem = semestral_program_report._normalize_semester(str(payload.get("semester") or "")) if payload.get("semester") else ""
+
+    if not req_cid and not (req_code and req_ay and req_sem):
+        raise ValueError(
+            "Provide either 'course_id' or ('course_code', 'academic_year', 'semester') to remove a course."
+        )
+
+    graph_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+    target_enr: Optional[Dict[str, Any]] = None
+    for enr in cr_enrs:
+        if enr.get("is_manual"):
+            continue
+        enr_cid = str(enr.get("course_id") or "").strip()
+        if req_cid and enr_cid == req_cid:
+            target_enr = enr
+            break
+        if not req_cid and req_code:
+            graph = _load_curriculum_graph_safe(str(enr.get("program_code") or "BSEE"), graph_cache)
+            e_key = _compact_course_key(str(enr.get("course_code") or ""), graph)
+            t_key = _compact_course_key(req_code, graph)
+            e_ay = semestral_program_report._normalize_academic_year(str(enr.get("academic_year") or ""))
+            e_sem = semestral_program_report._normalize_semester(str(enr.get("semester") or ""))
+            if e_key and e_key == t_key and e_ay == req_ay and e_sem == req_sem:
+                target_enr = enr
+                break
+
+    if target_enr is None:
+        raise KeyError("Target Class Record course was not found in this student's enrollments.")
+
+    existing_overrides = _load_transcript_overrides_readonly(target_student_id=matched_sid)
+    target_graph = _load_curriculum_graph_safe(str(target_enr.get("program_code") or "BSEE"), graph_cache)
+    for ov in existing_overrides:
+        if _override_matches_enrollment(ov, target_enr, graph=target_graph):
+            raise ValueError(
+                f"Course '{target_enr.get('course_code')}' in {target_enr.get('semester')}, "
+                f"A.Y. {target_enr.get('academic_year')} is already excluded from the transcript."
+            )
+
+    actor_user, actor_name, actor_role = _actor_audit_fields(user)
+    override_doc: Dict[str, Any] = {
+        "override_id": f"ov_{uuid.uuid4().hex[:16]}",
+        "student_id": matched_sid,
+        "action": "exclude",
+        "course_id": str(target_enr.get("course_id") or "").strip(),
+        "course_code": str(target_enr.get("course_code") or "").strip(),
+        "course_title": str(target_enr.get("course_title") or "").strip(),
+        "units": round(float(target_enr.get("units") or 0.0), 1),
+        "academic_year": str(target_enr.get("academic_year") or "").strip(),
+        "semester": str(target_enr.get("semester") or "").strip(),
+        "section": str(target_enr.get("section") or "").strip(),
+        "transmuted_grade": str(target_enr.get("transmuted_grade") or "").strip(),
+        "reason": str(payload.get("reason") or "").strip(),
+        "removed_by_username": actor_user,
+        "removed_by_name": actor_name,
+        "removed_by_role": actor_role,
+        "removed_at_pst": _pst_now_with_seconds(),
+    }
+    saved = save_fn(override_doc) or override_doc
+    refreshed_tor = get_student_tor_record(
+        user,
+        matched_sid,
+        courses_override=courses_override,
+        students_override=students_override,
+    )
+    return {"override": saved, "tor": refreshed_tor}
+
+
+def restore_student_transcript_course(
+    user: Dict[str, Any],
+    student_id: str,
+    override_id: str,
+    courses_override: Optional[List[Dict[str, Any]]] = None,
+    students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Restores a previously excluded Class Record course back into a student's unofficial TOR
+    by deleting its `student_transcript_overrides` record.
+    Returns `{"restored": True, "override_id": override_id, "tor": refreshed_tor}`.
+    """
+    get_fn = getattr(db_persistence, "get_student_transcript_override_db", None)
+    del_fn = getattr(db_persistence, "delete_student_transcript_override_db", None)
+    if not callable(get_fn) or not callable(del_fn):
+        raise RuntimeError("Transcript overrides persistence is not available.")
+
+    _scope_info, matched_sid, _cr_enrs, _profiles, _profile = _assert_student_accessible_for_manual_grades(
+        user, student_id, courses_override=courses_override, students_override=students_override
+    )
+    clean_oid = str(override_id or "").strip()
+    if not clean_oid:
+        raise KeyError("Override ID is required.")
+
+    existing = get_fn(clean_oid)
+    if not isinstance(existing, dict):
+        raise KeyError(f"Transcript override '{clean_oid}' was not found.")
+    existing_sid = student_store.normalize_student_id(str(existing.get("student_id") or ""))
+    if existing_sid.lower() != matched_sid.lower():
+        raise KeyError(f"Transcript override '{clean_oid}' does not belong to student '{matched_sid}'.")
+
+    del_fn(clean_oid)
+    refreshed_tor = get_student_tor_record(
+        user,
+        matched_sid,
+        courses_override=courses_override,
+        students_override=students_override,
+    )
+    return {"restored": True, "override_id": clean_oid, "tor": refreshed_tor}
+
+
+# ---------------------------------------------------------------------------
+# Notice of Scholastic Delinquency Service Helpers
+# ---------------------------------------------------------------------------
+
+def get_student_delinquency_notice_data(
+    user: Dict[str, Any],
+    student_id: str,
+    courses_override: Optional[List[Dict[str, Any]]] = None,
+    students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Enforces RBAC & student program scope, computes live TOR delinquency status, and returns
+    `{"tor_summary", "is_delinquent", "preview_fields", "notices"}` for the Notice preview UI.
+    """
+    tor = get_student_tor_record(
+        user,
+        student_id,
+        courses_override=courses_override,
+        students_override=students_override,
+    )
+    notices = _load_delinquency_notices_readonly(target_student_id=tor["student_id"])
+
+    import delinquency_notice_exporter
+    all_users: Dict[str, Any] = {}
+    try:
+        import auth
+        load_users_fn = getattr(auth, "_load_users", None)
+        if callable(load_users_fn):
+            loaded = load_users_fn()
+            if isinstance(loaded, dict):
+                all_users = loaded
+    except Exception as exc:
+        logger.debug("Could not load users for delinquency notice preview: %s", exc)
+
+    preview_fields = delinquency_notice_exporter.build_notice_preview_fields(
+        tor=tor,
+        issuer=user,
+        all_users=all_users,
+        existing_notices=notices,
+    )
+
+    tor_summary = {
+        "student_id": tor["student_id"],
+        "student_name": tor["student_name"],
+        "program_code": tor["program_code"],
+        "year_level": tor["year_level"],
+        "standing": tor["standing"],
+        "academic_year": tor.get("latest_academic_year") or "",
+        "semester": tor.get("latest_semester") or "",
+        "delinquency_tier": tor["delinquency_tier"],
+        "delinquency_status": tor["delinquency_status"],
+        "delinquency_sub_bases": list(tor.get("delinquency_sub_bases") or []),
+        "advisory_code": tor.get("advisory_code"),
+        "advisory_label": tor.get("advisory_label") or "",
+        "is_delinquent": bool(tor.get("is_delinquent")),
+        "delinquency_basis": tor.get("delinquency_basis") or "",
+        "cgwa": tor.get("cgwa"),
+        "total_units_earned": tor.get("total_units_earned"),
+        "total_units_failed": tor.get("total_units_failed"),
+        "passed_pct": tor.get("passed_pct"),
+        "failed_subjects_count": tor.get("failed_subjects_count", 0),
+    }
+    return {
+        "tor_summary": tor_summary,
+        "is_delinquent": bool(tor.get("is_delinquent")),
+        "preview_fields": preview_fields,
+        "notices": notices,
+    }
+
+
+def issue_student_delinquency_notice(
+    user: Dict[str, Any],
+    student_id: str,
+    payload: Dict[str, Any],
+    courses_override: Optional[List[Dict[str, Any]]] = None,
+    students_override: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Enforces RBAC & student program scope, rejects Good Standing students (`ValueError`),
+    generates a `.docx` or `.pdf` Notice of Scholastic Delinquency via
+    `delinquency_notice_exporter`, persists an immutable log via
+    `db_persistence.save_delinquency_notice_db`, and returns:
+      `{"notice", "blob", "filename", "mimetype"}`.
+    """
+    tor = get_student_tor_record(
+        user,
+        student_id,
+        courses_override=courses_override,
+        students_override=students_override,
+    )
+    if not tor.get("is_delinquent"):
+        raise ValueError(
+            "Cannot issue a Notice of Scholastic Delinquency for a student currently in Good Standing."
+        )
+
+    req_payload = payload if isinstance(payload, dict) else {}
+    export_format = str(req_payload.get("format") or req_payload.get("export_format") or "docx").strip().lower()
+    if export_format not in ("docx", "pdf"):
+        raise ValueError("Invalid notice export format. Allowed values: 'docx', 'pdf'.")
+
+    notices = _load_delinquency_notices_readonly(target_student_id=tor["student_id"])
+
+    import delinquency_notice_exporter
+    all_users: Dict[str, Any] = {}
+    try:
+        import auth
+        load_users_fn = getattr(auth, "_load_users", None)
+        if callable(load_users_fn):
+            loaded = load_users_fn()
+            if isinstance(loaded, dict):
+                all_users = loaded
+    except Exception as exc:
+        logger.debug("Could not load users for delinquency notice issuance: %s", exc)
+
+    fields = delinquency_notice_exporter.build_notice_preview_fields(
+        tor=tor,
+        issuer=user,
+        all_users=all_users,
+        existing_notices=notices,
+    )
+    editable_keys = (
+        "guardian_name",
+        "guardian_address",
+        "consultation_schedule",
+        "advising_remarks",
+        "reference_no",
+        "dean_name",
+        "college_name",
+        "released_by",
+        "released_date_pst",
+        "issue_date_pst",
+        "academic_year",
+        "semester",
+        "year_level",
+        "program_full_name",
+    )
+    for k in editable_keys:
+        if k in req_payload and req_payload[k] is not None:
+            fields[k] = str(req_payload[k]).strip()
+
+    docx_bytes = delinquency_notice_exporter.generate_delinquency_notice_docx(tor, fields)
+    if export_format == "pdf":
+        blob = delinquency_notice_exporter.generate_delinquency_notice_pdf(
+            tor, fields, docx_bytes=docx_bytes
+        )
+        mimetype = "application/pdf"
+        ext = "pdf"
+    else:
+        blob = docx_bytes
+        mimetype = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        ext = "docx"
+
+    safe_sid = re.sub(r"[^A-Za-z0-9_-]+", "_", str(tor["student_id"])).strip("_") or "student"
+    safe_ay = re.sub(r"[^A-Za-z0-9_-]+", "_", str(fields.get("academic_year") or tor.get("latest_academic_year") or "term")).strip("_") or "term"
+    filename = f"Notice_of_Scholastic_Delinquency_{safe_sid}_{safe_ay}.{ext}"
+
+    save_fn = getattr(db_persistence, "save_delinquency_notice_db", None)
+    if not callable(save_fn):
+        raise RuntimeError("Delinquency notice persistence is not available (save_delinquency_notice_db missing).")
+
+    actor_user, actor_name, actor_role = _actor_audit_fields(user)
+    sub_bases = list(fields.get("delinquency_sub_bases") or tor.get("delinquency_sub_bases") or [])
+    notice_doc: Dict[str, Any] = {
+        "notice_id": f"dn_{uuid.uuid4().hex[:16]}",
+        "student_id": tor["student_id"],
+        "student_name": str(fields.get("student_name") or tor["student_name"]),
+        "program_code": str(fields.get("program_code") or tor["program_code"]),
+        "academic_year": str(fields.get("academic_year") or tor.get("latest_academic_year") or ""),
+        "semester": str(fields.get("semester") or tor.get("latest_semester") or ""),
+        "delinquency_status": str(fields.get("delinquency_status") or tor["delinquency_tier"]),
+        "delinquency_sub_bases_json": json.dumps(sub_bases),
+        "delinquency_sub_bases": sub_bases,
+        "advisory_action": str(fields.get("advisory_label") or tor.get("advisory_label") or ""),
+        "reference_no": str(fields.get("reference_no") or ""),
+        "guardian_name": str(fields.get("guardian_name") or ""),
+        "guardian_address": str(fields.get("guardian_address") or ""),
+        "advising_remarks": str(fields.get("advising_remarks") or ""),
+        "consultation_schedule": str(fields.get("consultation_schedule") or ""),
+        "dean_name": str(fields.get("dean_name") or ""),
+        "college_name": str(fields.get("college_name") or ""),
+        "released_by": str(fields.get("released_by") or actor_name),
+        "export_format": export_format,
+        "issued_by_username": actor_user,
+        "issued_by_name": actor_name,
+        "issued_by_role": actor_role,
+        "issued_at_pst": _pst_now_with_seconds(),
+    }
+    saved = save_fn(notice_doc) or notice_doc
+    if isinstance(saved, dict) and "delinquency_sub_bases" not in saved:
+        saved = dict(saved)
+        saved["delinquency_sub_bases"] = sub_bases
+
+    return {
+        "notice": saved,
+        "blob": blob,
+        "filename": filename,
+        "mimetype": mimetype,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Task 2.6: Public API Functions
 # ---------------------------------------------------------------------------
 
@@ -2357,6 +3038,8 @@ def get_student_monitoring_directory(
     courses_override: Optional[List[Dict[str, Any]]] = None,
     students_override: Optional[Dict[str, Dict[str, Any]]] = None,
     manual_grades_override: Optional[List[Dict[str, Any]]] = None,
+    overrides_override: Optional[List[Dict[str, Any]]] = None,
+    notices_override: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Returns RBAC-scoped student academic monitoring directory with KPIs, filter options,
@@ -2364,6 +3047,22 @@ def get_student_monitoring_directory(
     """
     all_courses = _load_all_courses_readonly(courses_override)
     scope_info = resolve_monitoring_scope(user, all_courses)
+
+    # Anti-tampering program filter guard for program-scoped roles
+    flt = filters if isinstance(filters, dict) else {}
+    q_prog_raw = str(flt.get("program") or "").strip()
+    q_prog_norm_guard = cdio_iga_engine.normalize_program_bs(q_prog_raw) if (q_prog_raw and q_prog_raw.upper() != "ALL") else ""
+    if q_prog_norm_guard and scope_info["scope"] in ("program_head", "enrollment_adviser"):
+        allowed_guard_set = {
+            cdio_iga_engine.normalize_program_bs(p)
+            for p in (scope_info.get("allowed_programs") or [])
+            if p and str(p).upper() != "ALL"
+        }
+        if q_prog_norm_guard not in allowed_guard_set:
+            raise PermissionError(
+                "Forbidden: Requested program is outside your assigned degree program scope."
+            )
+
     accessible_courses = scope_info["accessible_courses"]
     policy = get_delinquency_policy()
     profiles = _load_all_students_readonly(students_override)
@@ -2393,6 +3092,11 @@ def get_student_monitoring_directory(
         allowed_programs=scope_info.get("allowed_programs"),
     )
 
+    all_overrides = _load_transcript_overrides_readonly(overrides_override=overrides_override)
+    overrides_by_sid = _group_by_student_id(all_overrides)
+    all_notices = _load_delinquency_notices_readonly(notices_override=notices_override)
+    notices_by_sid = _group_by_student_id(all_notices)
+
     all_records: List[Dict[str, Any]] = []
     prog_opts: Set[str] = set()
     yr_opts: Set[str] = set()
@@ -2402,11 +3106,15 @@ def get_student_monitoring_directory(
 
     for sid, enrs in enr_by_sid.items():
         prof = profiles.get(sid)
+        active_enrs, removed_courses = _filter_excluded_enrollments(
+            enrs, overrides_by_sid.get(sid.lower(), []), graph_cache
+        )
+        sid_notices = notices_by_sid.get(sid.lower(), [])
         tor = _evaluate_student_tor(
             student_id=sid,
             profile=prof,
             roster_entry=roster_by_sid.get(sid) or {},
-            enrollments=enrs,
+            enrollments=active_enrs,
             policy=policy,
             graph_cache=graph_cache,
             apply_survey_gate=False,
@@ -2458,6 +3166,12 @@ def get_student_monitoring_directory(
             "delinquency_status": tor["delinquency_tier"],
             "current_delinquency": tor["delinquency_tier"],
             "current_delinquency_status": tor["delinquency_tier"],
+            "delinquency_sub_bases": list(tor.get("delinquency_sub_bases") or []),
+            "advisory_code": tor.get("advisory_code"),
+            "advisory_label": tor.get("advisory_label") or "",
+            "is_delinquent": bool(tor.get("is_delinquent")),
+            "failed_subjects_count": int(tor.get("failed_subjects_count") or 0),
+            "passed_pct": float(tor.get("passed_pct") if tor.get("passed_pct") is not None else 100.0),
             "delinquency_basis": tor["delinquency_basis"],
             "cgwa": tor["cgwa"],
             "total_units_earned": tor["total_units_earned"],
@@ -2471,6 +3185,8 @@ def get_student_monitoring_directory(
             "residency_alert": tor["residency_alert"],
             "terms_count": len(tor["terms"]),
             "manual_grades_count": tor["manual_grades_count"],
+            "removed_courses_count": len(removed_courses),
+            "delinquency_notices_count": len(sid_notices),
             "latest_academic_year": tor["latest_academic_year"],
             "latest_semester": tor["latest_semester"],
             "previous_term_comparison": tor["latest_previous_term_comparison"],
@@ -2519,9 +3235,12 @@ def get_student_monitoring_directory(
     if q_sort_by not in _VALID_SORT_BY:
         q_sort_by = "id_asc"
 
-    q_prog_norm = cdio_iga_engine.normalize_program_bs(q_prog) if (q_prog and q_prog.upper() != "ALL") else ""
+    q_prog_norm = q_prog_norm_guard
     q_ay_norm = semestral_program_report._normalize_academic_year(q_ay) if (q_ay and q_ay.upper() != "ALL") else ""
     q_sem_norm = semestral_program_report._normalize_semester(q_sem) if (q_sem and q_sem.upper() != "ALL") else ""
+    q_del_low = q_del.lower()
+    if q_del_low in _DISMISSED_TIER_ALIASES:
+        q_del_low = "dismissed from the academic unit"
 
     filtered: List[Dict[str, Any]] = []
     for rec in all_records:
@@ -2541,8 +3260,12 @@ def get_student_monitoring_directory(
             continue
         if q_standing and q_standing.upper() != "ALL" and rec["standing"].lower() != q_standing.lower():
             continue
-        if q_del and q_del.upper() != "ALL" and rec["delinquency_tier"].lower() != q_del.lower():
-            continue
+        if q_del_low and q_del_low != "all":
+            rec_del_low = rec["delinquency_tier"].lower()
+            if rec_del_low in _DISMISSED_TIER_ALIASES:
+                rec_del_low = "dismissed from the academic unit"
+            if rec_del_low != q_del_low:
+                continue
         filtered.append(rec)
 
     # Group filtered students by admission cohort, omitting empty groups
@@ -2581,7 +3304,10 @@ def get_student_monitoring_directory(
             "good_standing_count": sum(1 for r in grp_students if r["delinquency_tier"] == "Good Standing"),
             "warning_count": sum(1 for r in grp_students if r["delinquency_tier"] == "Warning"),
             "probation_count": sum(1 for r in grp_students if r["delinquency_tier"] == "Probation"),
-            "dismissal_count": sum(1 for r in grp_students if r["delinquency_tier"] == "Dismissal / Under Advisement"),
+            "dismissal_count": sum(
+                1 for r in grp_students
+                if r["delinquency_tier"] in ("Dismissed from the Academic Unit", "Dismissal / Under Advisement")
+            ),
             "residency_alert_count": sum(1 for r in grp_students if r["residency_alert"]),
             "summary_text": f"{total} student{'s' if total != 1 else ''} \u2022 {reg} Regular \u2022 {irreg} Irregular",
             "students": grp_students,
@@ -2595,7 +3321,10 @@ def get_student_monitoring_directory(
         "good_standing": sum(1 for r in flattened_students if r["delinquency_tier"] == "Good Standing"),
         "warning": sum(1 for r in flattened_students if r["delinquency_tier"] == "Warning"),
         "probation": sum(1 for r in flattened_students if r["delinquency_tier"] == "Probation"),
-        "dismissal": sum(1 for r in flattened_students if r["delinquency_tier"] == "Dismissal / Under Advisement"),
+        "dismissal": sum(
+            1 for r in flattened_students
+            if r["delinquency_tier"] in ("Dismissed from the Academic Unit", "Dismissal / Under Advisement")
+        ),
         "residency_alert": sum(1 for r in flattened_students if r["residency_alert"]),
     }
 
@@ -2605,6 +3334,7 @@ def get_student_monitoring_directory(
         "can_export_summary": scope_info["can_export_summary"],
         "can_edit_policy": scope_info["can_edit_policy"],
         "can_manage_manual_grades": bool(scope_info.get("can_manage_manual_grades")),
+        "can_issue_delinquency_notice": bool(scope_info.get("can_issue_delinquency_notice")),
         "policy": policy,
         "filters_options": {
             "batches": batches_opts,
@@ -2628,6 +3358,8 @@ def get_student_tor_record(
     courses_override: Optional[List[Dict[str, Any]]] = None,
     students_override: Optional[Dict[str, Dict[str, Any]]] = None,
     manual_grades_override: Optional[List[Dict[str, Any]]] = None,
+    overrides_override: Optional[List[Dict[str, Any]]] = None,
+    notices_override: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Returns full chronological unofficial Transcript of Records (TOR) for `student_id`.
@@ -2672,19 +3404,19 @@ def get_student_tor_record(
         )
         if any(k.lower() == norm_sid.lower() for k in all_enrs):
             raise PermissionError(
-                f"Forbidden: Student '{norm_sid}' is outside your RBAC monitoring scope."
+                f"Forbidden: Student '{norm_sid}' is outside your assigned degree program scope."
             )
-        # Allow college oversight / program head to view known students with manual-only entries
-        if manual_entries and profile_key and scope_info["scope"] in ("college", "program_head"):
-            if scope_info["scope"] == "program_head":
+        # Allow college oversight / program head / enrollment adviser to view known students with manual-only entries
+        if manual_entries and profile_key and scope_info["scope"] in ("college", "program_head", "enrollment_adviser"):
+            if scope_info["scope"] in ("program_head", "enrollment_adviser"):
                 allowed_set = {cdio_iga_engine.normalize_program_bs(p) for p in scope_info.get("allowed_programs") or []}
                 has_in_prog = any(
                     cdio_iga_engine.normalize_program_bs(str(e.get("program_code") or "")) in allowed_set
                     for e in manual_entries
                 )
-                if not has_in_prog:
+                if not has_in_prog and not _profile_has_program_match(profiles.get(profile_key), scope_info.get("allowed_programs") or []):
                     raise PermissionError(
-                        f"Forbidden: Student '{norm_sid}' is outside your RBAC monitoring scope."
+                        f"Forbidden: Student '{norm_sid}' is outside your assigned degree program scope."
                     )
             matched_sid = profile_key
             scoped_enrs[matched_sid] = []
@@ -2717,19 +3449,37 @@ def get_student_tor_record(
             _cc = _resolve_canonical_code(_code, _g)
             if _cc:
                 offered_canon_codes.add(_cc)
+
+    student_overrides = _load_transcript_overrides_readonly(
+        target_student_id=matched_sid,
+        overrides_override=overrides_override,
+    )
+    active_enrs, removed_courses = _filter_excluded_enrollments(
+        scoped_enrs[matched_sid], student_overrides, graph_cache
+    )
+    notices = _load_delinquency_notices_readonly(
+        target_student_id=matched_sid,
+        notices_override=notices_override,
+    )
+
     tor = _evaluate_student_tor(
         student_id=matched_sid,
         profile=profile,
         roster_entry=scoped_rosters.get(matched_sid) or {},
-        enrollments=scoped_enrs[matched_sid],
+        enrollments=active_enrs,
         policy=policy,
         graph_cache=graph_cache,
         apply_survey_gate=False,
         offered_canon_codes=offered_canon_codes,
     )
+    tor["removed_courses"] = removed_courses
+    tor["removed_courses_count"] = len(removed_courses)
+    tor["delinquency_notices"] = notices
+    tor["delinquency_notices_count"] = len(notices)
     tor["scope"] = scope_info["scope"]
     tor["scope_label"] = scope_info["scope_label"]
     tor["can_manage_manual_grades"] = can_manage
+    tor["can_issue_delinquency_notice"] = bool(scope_info.get("can_issue_delinquency_notice"))
     return tor
 
 
@@ -2738,6 +3488,8 @@ def get_student_self_tor_record(
     courses_override: Optional[List[Dict[str, Any]]] = None,
     students_override: Optional[Dict[str, Dict[str, Any]]] = None,
     manual_grades_override: Optional[List[Dict[str, Any]]] = None,
+    overrides_override: Optional[List[Dict[str, Any]]] = None,
+    notices_override: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Strictly self-scoped unofficial TOR for the authenticated student.
@@ -2812,17 +3564,35 @@ def get_student_self_tor_record(
             _cc = _resolve_canonical_code(_code, _g)
             if _cc:
                 offered_canon_codes.add(_cc)
+
+    student_overrides = _load_transcript_overrides_readonly(
+        target_student_id=matched_sid,
+        overrides_override=overrides_override,
+    )
+    active_enrs, removed_courses = _filter_excluded_enrollments(
+        enrs_map[matched_sid], student_overrides, graph_cache
+    )
+    notices = _load_delinquency_notices_readonly(
+        target_student_id=matched_sid,
+        notices_override=notices_override,
+    )
+
     tor = _evaluate_student_tor(
         student_id=matched_sid,
         profile=profile,
         roster_entry=rosters_map.get(matched_sid) or {},
-        enrollments=enrs_map[matched_sid],
+        enrollments=active_enrs,
         policy=policy,
         graph_cache=graph_cache,
         apply_survey_gate=True,
         offered_canon_codes=offered_canon_codes,
     )
+    tor["removed_courses"] = removed_courses
+    tor["removed_courses_count"] = len(removed_courses)
+    tor["delinquency_notices"] = notices
+    tor["delinquency_notices_count"] = len(notices)
     tor["scope"] = "student_self"
     tor["scope_label"] = f"Student Self-View ({matched_sid})"
     tor["can_manage_manual_grades"] = False
+    tor["can_issue_delinquency_notice"] = False
     return tor

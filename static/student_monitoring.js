@@ -8,15 +8,19 @@
      GET /api/student-monitoring/students/<id>/tor
      GET /api/student-monitoring/students/<id>/export?format=pdf|docx
      GET /api/student-monitoring/export-summary?format=xlsx|pdf&...
+     POST /api/student-monitoring/students/<id>/transcript-overrides
+     DELETE /api/student-monitoring/students/<id>/transcript-overrides/<override_id>
+     GET /api/student-monitoring/students/<id>/delinquency-notices
+     POST /api/student-monitoring/students/<id>/delinquency-notices/export
      GET /api/student-monitoring/policy
      PUT /api/student-monitoring/policy
    Exposes:
      window.StudentMonitoring = {
        init, refresh, openTorModal, closeTorModal,
-       openPolicyModal, closePolicyModal, handoffToPlanOfStudy,
-       exportTor, exportSummaryXlsx, exportSummaryPdf,
+       openPolicyModal, closePolicyModal, openNoticeModal, closeNoticeModal,
+       handoffToPlanOfStudy, exportTor, exportSummaryXlsx, exportSummaryPdf,
        expandAllCohorts, collapseAllCohorts, parseStudentIdCohort,
-       formatYearLevel, showBasisPopover, hideBasisPopover
+       formatYearLevel, isStudentDelinquent, showBasisPopover, hideBasisPopover
      }
    ========================================================================== */
 (function (globalScope) {
@@ -25,10 +29,37 @@
   const ROOT_ID = "studentMonitoringRoot";
   const TOR_BACKDROP_ID = "smTorModalBackdrop";
   const POLICY_BACKDROP_ID = "smPolicyModalBackdrop";
+  const NOTICE_BACKDROP_ID = "smNoticeModalBackdrop";
   const BASIS_POPOVER_ID = "smBasisPopover";
   const BODY_LOCK_CLASS = "sm-body-scroll-lock";
   const UNOFFICIAL_BANNER_TEXT =
     "UNOFFICIAL TRANSCRIPT — FOR INTERNAL ACADEMIC MONITORING ONLY (NOT FOR OFFICIAL REGISTRAR ISSUANCE)";
+  const OFFICIAL_DISMISSED_TIER = "Dismissed from the Academic Unit";
+
+  const DELINQUENCY_SUB_BASIS_LABELS = {
+    warning_25_50:
+      "WARNING, due to failure in 25%-50% of the total number of academic units enrolled in the last semester",
+    probation_after_warning:
+      "Failure in 25%-50% of the total number of academic units enrolled in the last semester after a Warning status.",
+    probation_passing_lt_50:
+      "Obtaining passing grades in less than 50% of the total number of academic units enrolled in the last semester.",
+    dismissed_after_probation:
+      "Failure in more than 50% of the total number of academic units enrolled in the last semester, after being on Probation.",
+    dismissed_3_subjects_2_consec:
+      "Failure in 3 subjects for 2 consecutive semesters",
+    dismissed_gt_75_pct:
+      "Failure in more than 75% of the total number of academic units enrolled in the last semester",
+    dismissed_100_pct:
+      "Failure in 100% of academic units enrolled in the last semester",
+  };
+
+  const DELINQUENCY_ADVISORY_LABELS = {
+    normal_load: "Carry a normal academic load for the current semester.",
+    limited_75_load:
+      "Carry only a limited load of not more than 75% of the regular load for the current semester.",
+    report_ugto:
+      "Report to the University Guidance and Testing Office (UGTO) for evaluation to qualify for another field of study.",
+  };
 
   const DEFAULT_FILTERS = {
     search: "",
@@ -71,6 +102,7 @@
     torLoading: false,
     torError: "",
     torExpandedClos: {}, // { [rowKey]: boolean }
+    torRemovedCoursesExpanded: false,
 
     // Manual / External Grade form state inside Unofficial TOR modal
     manualFormOpen: false,
@@ -89,6 +121,16 @@
     policyError: "",
     policyCanEdit: false,
     policyForm: null,
+
+    // Pre-export Notice of Scholastic Delinquency modal tracking
+    noticeModalEl: null,
+    noticeStudentId: "",
+    noticeLoading: false,
+    noticeExporting: false,
+    noticeExportFmt: "",
+    noticeError: "",
+    noticeData: null,
+    noticeDraft: null,
 
     // Basis popover tracking
     basisPopoverEl: null,
@@ -200,11 +242,42 @@
 
   function delinquencyPillClass(tier) {
     const s = String(tier || "").trim().toLowerCase();
-    if (s.includes("dismissal") || s.includes("advisement")) return "sm-pill is-dismissal";
+    if (s.includes("dismiss") || s.includes("advisement")) return "sm-pill is-dismissal";
     if (s.includes("probation")) return "sm-pill is-probation";
     if (s.includes("warning")) return "sm-pill is-warning";
     if (s.includes("good")) return "sm-pill is-good";
     return "sm-pill is-neutral";
+  }
+
+  function isStudentDelinquent(rec) {
+    if (!rec || typeof rec !== "object") return false;
+    if (rec.is_delinquent === true) return true;
+    const tier = String(
+      rec.delinquency_tier ||
+        rec.current_delinquency_status ||
+        rec.delinquency_status ||
+        "Good Standing"
+    ).trim();
+    return Boolean(tier && tier !== "Good Standing");
+  }
+
+  function formatSubBasisLabel(entry) {
+    if (entry && typeof entry === "object") {
+      const label = entry.label || entry.description || entry.text || "";
+      if (label) return String(label);
+      const code = String(entry.code || entry.key || "").trim();
+      return DELINQUENCY_SUB_BASIS_LABELS[code] || code || "";
+    }
+    const key = String(entry == null ? "" : entry).trim();
+    if (!key) return "";
+    return DELINQUENCY_SUB_BASIS_LABELS[key] || key;
+  }
+
+  function formatActorLabel(actor, fallback) {
+    if (actor && typeof actor === "object") {
+      return String(actor.full_name || actor.name || actor.username || fallback || "").trim();
+    }
+    return String(actor || fallback || "").trim();
   }
 
   function cloStatusPillClass(status) {
@@ -249,7 +322,7 @@
 
   function delinquencyRank(tier) {
     const s = String(tier || "").trim().toLowerCase();
-    if (s.includes("dismissal") || s.includes("advisement")) return 4;
+    if (s.includes("dismiss") || s.includes("advisement")) return 4;
     if (s.includes("probation")) return 3;
     if (s.includes("warning")) return 2;
     if (s.includes("good")) return 1;
@@ -277,7 +350,7 @@
      Body Scroll Lock & Global Dismissal Listeners
      ========================================================================== */
   function hasOpenModal() {
-    return Boolean(state.torModalEl || state.policyModalEl);
+    return Boolean(state.torModalEl || state.policyModalEl || state.noticeModalEl);
   }
 
   function lockBodyScroll() {
@@ -305,7 +378,10 @@
 
   function handleGlobalKeydown(e) {
     if (!e || e.key !== "Escape") return;
-    if (state.policyModalEl) {
+    if (state.noticeModalEl) {
+      e.preventDefault();
+      closeNoticeModal();
+    } else if (state.policyModalEl) {
       e.preventDefault();
       closePolicyModal();
     } else if (state.torModalEl) {
@@ -315,6 +391,7 @@
   }
 
   function handleGlobalNavigation() {
+    if (state.noticeModalEl) closeNoticeModal();
     if (state.policyModalEl) closePolicyModal();
     if (state.torModalEl) closeTorModal();
   }
@@ -1035,8 +1112,8 @@
       return;
     }
     if (kpiKey === "dismissal") {
-      const target = "Dismissal / Under Advisement";
-      state.filters.delinquency = state.filters.delinquency === target ? "" : target;
+      const currLow = String(state.filters.delinquency || "").trim().toLowerCase();
+      state.filters.delinquency = currLow.includes("dismiss") ? "" : OFFICIAL_DISMISSED_TIER;
       state.filters.residency_alert = false;
       refresh();
       return;
@@ -1079,7 +1156,7 @@
       { key: "good_standing", label: "Good Standing", value: k.good_standing || 0, active: f.delinquency === "Good Standing", tone: "is-good" },
       { key: "warning", label: "Warning", value: k.warning || 0, active: f.delinquency === "Warning", tone: "is-warning" },
       { key: "probation", label: "Probation", value: k.probation || 0, active: f.delinquency === "Probation", tone: "is-probation" },
-      { key: "dismissal", label: "Dismissal / Under Advisement", value: k.dismissal || 0, active: f.delinquency === "Dismissal / Under Advisement", tone: "is-dismissal" },
+      { key: "dismissal", label: OFFICIAL_DISMISSED_TIER, value: k.dismissal || 0, active: String(f.delinquency || "").toLowerCase().includes("dismiss"), tone: "is-dismissal" },
       { key: "residency_alert", label: "Residency Alert", value: k.residency_alert || 0, active: Boolean(f.residency_alert), tone: "is-residency" },
     ];
     return `<div class="sm-kpi-strip" role="group" aria-label="Student monitoring summary KPIs">
@@ -1114,7 +1191,7 @@
       "Good Standing",
       "Warning",
       "Probation",
-      "Dismissal / Under Advisement",
+      OFFICIAL_DISMISSED_TIER,
     ];
     const batchOptions = getBatchOptions().map((b) => ({
       value: b.value,
@@ -1282,6 +1359,11 @@
     const unitsText = required ? `${fmtUnits(earned)} / ${fmtUnits(required)}` : fmtUnits(earned);
     const cgwaText = st.cgwa != null ? fmtNum(st.cgwa, 2) : "—";
     const showPos = isIrregularOrDelinquent(st);
+    const showNoticeBtn = isStudentDelinquent(st);
+    const noticeCount = Number(st.delinquency_notices_count || 0);
+    const noticeCountPill = noticeCount > 0
+      ? `<span class="sm-notice-count-pill">Issued (${esc(noticeCount)})</span>`
+      : "";
 
     const remarkItems = collectStudentRemarks(st, standing, delinq, basis, resAlert, residencyLabel);
     let remarksHtml = "";
@@ -1338,6 +1420,8 @@
         <div class="sm-row-actions">
           <button type="button" class="sm-btn sm-btn-primary sm-btn-sm" data-sm-action="view-tor" data-sm-student-id="${esc(sid)}">View TOR</button>
           ${showPos ? `<button type="button" class="sm-btn sm-btn-pos sm-btn-sm" data-sm-action="handoff-pos" data-sm-student-id="${esc(sid)}">Plan of Study</button>` : ""}
+          ${showNoticeBtn ? `<button type="button" class="sm-btn sm-btn-notice sm-btn-sm" data-sm-action="open-delinq-notice" data-sm-student-id="${esc(sid)}">Issue Notice of Scholastic Delinquency</button>` : ""}
+          ${noticeCountPill}
         </div>
       </td>
     </tr>`;
@@ -1517,6 +1601,8 @@
       toggleKpiFilter(target.getAttribute("data-sm-kpi") || "");
     } else if (action === "view-tor") {
       openTorModal(target.getAttribute("data-sm-student-id") || "");
+    } else if (action === "open-delinq-notice") {
+      openNoticeModal(target.getAttribute("data-sm-student-id") || "");
     } else if (action === "handoff-pos") {
       const sid = target.getAttribute("data-sm-student-id") || "";
       const row = state.students.find((s) => String(s.student_id || "") === sid);
@@ -1807,7 +1893,7 @@
     }
   }
 
-  function openAddGradeForm() {
+  function openAddGradeForm(prefill) {
     const tor = state.torData;
     if (!tor || !tor.can_manage_manual_grades) return;
     state.manualFormOpen = true;
@@ -1816,7 +1902,16 @@
     state.manualFormSaving = false;
     state.manualFormError = "";
     state.curriculumSearchQuery = "";
-    state.manualFormDraft = createDefaultManualDraft(tor);
+    const draft = createDefaultManualDraft(tor);
+    if (prefill && typeof prefill === "object") {
+      if (prefill.academic_year != null && String(prefill.academic_year).trim() !== "") {
+        draft.academic_year = String(prefill.academic_year).trim();
+      }
+      if (prefill.semester != null && String(prefill.semester).trim() !== "") {
+        draft.semester = String(prefill.semester).trim();
+      }
+    }
+    state.manualFormDraft = draft;
     renderTorModal();
     loadCurriculumCatalog(getActiveTorProgram());
     scrollToManualForm();
@@ -2126,7 +2221,7 @@
       ? `${entry.course_code || "this entry"} (${entry.academic_year || ""} ${entry.semester || ""})`
       : "this manual grade entry";
     const ok = typeof globalScope.confirm === "function"
-      ? globalScope.confirm(`Delete manual / external grade ${label}? This will recompute the student's standing and GWA.`)
+      ? globalScope.confirm(`Remove manual entry ${label}? This will recompute the student's standing and GWA.`)
       : true;
     if (!ok) return;
 
@@ -2147,7 +2242,7 @@
       );
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) {
-        throw new Error((data && (data.error || data.message)) || `Failed to delete grade (HTTP ${res.status})`);
+        throw new Error((data && (data.error || data.message)) || `Failed to remove grade (HTTP ${res.status})`);
       }
 
       if (state.manualEditEntryId && String(state.manualEditEntryId) === eid) {
@@ -2157,10 +2252,118 @@
         state.torData = data.tor;
       }
       renderTorModal();
-      toast("Manual grade deleted.", "success");
+      toast("Manual entry removed.", "success");
       refresh();
     } catch (err) {
-      toast(err && err.message ? err.message : "Unable to delete manual grade entry.", "error");
+      toast(err && err.message ? err.message : "Unable to remove manual entry.", "error");
+    }
+  }
+
+  async function excludeClassRecordCourse(btnEl) {
+    const tor = state.torData;
+    const sid = tor && tor.student_id ? String(tor.student_id).trim() : "";
+    if (!tor || !tor.can_manage_manual_grades || !sid || !btnEl) return;
+
+    const courseId = String(btnEl.getAttribute("data-sm-course-id") || "").trim();
+    const courseCode = String(btnEl.getAttribute("data-sm-course-code") || "").trim();
+    const courseTitle = String(btnEl.getAttribute("data-sm-course-title") || "").trim();
+    const rawUnits = String(btnEl.getAttribute("data-sm-units") || "").trim();
+    const academicYear = String(btnEl.getAttribute("data-sm-ay") || "").trim();
+    const semester = String(btnEl.getAttribute("data-sm-sem") || "").trim();
+    const section = String(btnEl.getAttribute("data-sm-section") || "").trim();
+    const grade = String(btnEl.getAttribute("data-sm-grade") || "").trim();
+
+    const promptLabel = `${courseCode || "this course"}${semester || academicYear ? ` (${[semester, academicYear].filter(Boolean).join(" ")})` : ""}`;
+    let reason = "";
+    if (typeof globalScope.prompt === "function") {
+      const entered = globalScope.prompt(
+        `Remove ${promptLabel} from this student's Unofficial TOR view?\n(Non-destructive: the live Class Record is preserved and this course can be restored anytime.)\n\nOptional removal reason:`,
+        ""
+      );
+      if (entered === null) return;
+      reason = String(entered).trim();
+    }
+
+    const parsedUnits = rawUnits !== "" && Number.isFinite(Number(rawUnits)) ? Number(rawUnits) : null;
+    const payload = {
+      course_id: courseId,
+      course_code: courseCode,
+      course_title: courseTitle,
+      units: parsedUnits,
+      academic_year: academicYear,
+      semester,
+      section,
+      transmuted_grade: grade,
+      reason,
+    };
+
+    const csrf = getCsrfToken();
+    try {
+      const res = await fetch(
+        `/api/student-monitoring/students/${encodeURIComponent(sid)}/transcript-overrides`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "X-CSRF-Token": csrf || "",
+            "X-CSRFToken": csrf || "",
+          },
+          body: JSON.stringify(payload),
+        }
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        throw new Error((data && (data.error || data.message)) || `Failed to remove course (HTTP ${res.status})`);
+      }
+
+      if (data.tor && typeof data.tor === "object") {
+        state.torData = data.tor;
+      }
+      renderTorModal();
+      toast(`${courseCode || "Course"} removed from Unofficial TOR (can be restored).`, "success");
+      refresh();
+    } catch (err) {
+      toast(err && err.message ? err.message : "Unable to remove course from TOR.", "error");
+    }
+  }
+
+  async function restoreClassRecordCourse(overrideId) {
+    const tor = state.torData;
+    const sid = tor && tor.student_id ? String(tor.student_id).trim() : "";
+    const oid = String(overrideId || "").trim();
+    if (!tor || !tor.can_manage_manual_grades || !sid || !oid) return;
+
+    const csrf = getCsrfToken();
+    try {
+      const res = await fetch(
+        `/api/student-monitoring/students/${encodeURIComponent(sid)}/transcript-overrides/${encodeURIComponent(oid)}`,
+        {
+          method: "DELETE",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: {
+            Accept: "application/json",
+            "X-CSRF-Token": csrf || "",
+            "X-CSRFToken": csrf || "",
+          },
+        }
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        throw new Error((data && (data.error || data.message)) || `Failed to restore course (HTTP ${res.status})`);
+      }
+
+      if (data.tor && typeof data.tor === "object") {
+        state.torData = data.tor;
+      }
+      renderTorModal();
+      toast("Course restored to Unofficial TOR.", "success");
+      refresh();
+    } catch (err) {
+      toast(err && err.message ? err.message : "Unable to restore course.", "error");
     }
   }
 
@@ -2211,6 +2414,21 @@
         }
       } else if (action === "open-add-grade") {
         openAddGradeForm();
+      } else if (action === "open-add-grade-term") {
+        openAddGradeForm({
+          academic_year: btn.getAttribute("data-sm-ay") || "",
+          semester: btn.getAttribute("data-sm-sem") || "",
+        });
+      } else if (action === "open-delinq-notice") {
+        const sid = (state.torData && state.torData.student_id) || btn.getAttribute("data-sm-student-id") || "";
+        if (sid) openNoticeModal(sid);
+      } else if (action === "exclude-class-course") {
+        excludeClassRecordCourse(btn);
+      } else if (action === "restore-class-course") {
+        restoreClassRecordCourse(btn.getAttribute("data-sm-override-id") || "");
+      } else if (action === "toggle-removed-courses") {
+        state.torRemovedCoursesExpanded = !state.torRemovedCoursesExpanded;
+        renderTorModal();
       } else if (action === "manual-mode-curriculum") {
         if (state.manualFormMode !== "curriculum") {
           syncManualDraftFromDom();
@@ -2427,20 +2645,26 @@
             canManageManual && enr.entry_id
               ? `<div class="sm-row-actions">
                   <button type="button" class="sm-btn sm-btn-edit sm-btn-xs" data-sm-tor-action="edit-manual-grade" data-sm-entry-id="${esc(enr.entry_id)}">Edit</button>
-                  <button type="button" class="sm-btn sm-btn-delete sm-btn-xs" data-sm-tor-action="delete-manual-grade" data-sm-entry-id="${esc(enr.entry_id)}">Delete</button>
+                  <button type="button" class="sm-btn sm-btn-delete sm-btn-xs" data-sm-tor-action="delete-manual-grade" data-sm-entry-id="${esc(enr.entry_id)}">Remove</button>
                 </div>`
               : "";
           sourceStatusHtml = `<div class="sm-source-cell">
-            <span class="sm-src-badge is-manual-external">Manual / External Entry</span>
+            <span class="sm-src-badge is-manual-external">Manual Entry</span>
             <span class="${verCls}">${esc(verStatus)}</span>
             ${noteLine}
             ${auditLine}
             ${rowActions}
           </div>`;
         } else {
+          const classRowActions = canManageManual
+            ? `<div class="sm-row-actions">
+                <button type="button" class="sm-btn sm-btn-remove-course sm-btn-xs" data-sm-tor-action="exclude-class-course" data-sm-course-id="${esc(enr.course_id || "")}" data-sm-course-code="${esc(enr.course_code || "")}" data-sm-course-title="${esc(enr.course_title || "")}" data-sm-units="${esc(enr.units != null ? enr.units : "")}" data-sm-ay="${esc(enr.academic_year || term.academic_year || "")}" data-sm-sem="${esc(enr.semester || term.semester || "")}" data-sm-section="${esc(enr.section || "")}" data-sm-grade="${esc(enr.transmuted_grade != null ? String(enr.transmuted_grade) : "")}">Remove</button>
+              </div>`
+            : "";
           sourceStatusHtml = `<div class="sm-source-cell">
             <span class="sm-src-badge is-class-record">Class Record</span>
             <span class="sm-cell-sub">${esc(enr.record_status || "Class Record")}</span>
+            ${classRowActions}
           </div>`;
         }
 
@@ -2476,14 +2700,21 @@
       ? `<span class="${delinquencyPillClass(term.delinquency_status)}">${esc(term.delinquency_status)}</span>`
       : "";
 
+    const addCourseTermBtn = canManageManual
+      ? `<button type="button" class="sm-btn sm-btn-add-course sm-btn-xs" data-sm-tor-action="open-add-grade-term" data-sm-ay="${esc(term.academic_year || "")}" data-sm-sem="${esc(term.semester || "")}">+ Add Course</button>`
+      : "";
+
     return `<section class="sm-term-card">
       <div class="sm-term-head">
         <div>
           <h4 class="sm-term-title">${esc(label)}</h4>
         </div>
-        <div class="sm-term-badges">
-          ${standingBadge}
-          ${delinqBadge}
+        <div class="sm-term-head-actions">
+          <div class="sm-term-badges">
+            ${standingBadge}
+            ${delinqBadge}
+          </div>
+          ${addCourseTermBtn}
         </div>
       </div>
 
@@ -2527,6 +2758,92 @@
     </section>`;
   }
 
+  function renderRemovedCoursesPanel(tor, canManageManual) {
+    const list = tor && Array.isArray(tor.removed_courses) ? tor.removed_courses : [];
+    if (!list.length) return "";
+    const expanded = Boolean(state.torRemovedCoursesExpanded);
+
+    const rowsHtml = list
+      .map((rc) => {
+        const termText = [rc.semester, rc.academic_year].filter(Boolean).join(" ") || "—";
+        const removedBy = formatActorLabel(rc.removed_by, rc.removed_by_name || rc.removed_by_username || "—");
+        const removedAt = String(rc.removed_at_pst || "").trim();
+        const auditText = [removedBy, removedAt].filter(Boolean).join(" • ") || "—";
+        const restoreBtn =
+          canManageManual && rc.override_id
+            ? `<button type="button" class="sm-btn sm-btn-restore sm-btn-xs" data-sm-tor-action="restore-class-course" data-sm-override-id="${esc(rc.override_id)}">Restore</button>`
+            : `<span class="sm-cell-sub">—</span>`;
+
+        return `<tr>
+          <td class="sm-cell-nowrap"><strong>${esc(rc.course_code || "—")}</strong></td>
+          <td>${esc(rc.course_title || "—")}</td>
+          <td class="sm-cell-nowrap">${esc(termText)}</td>
+          <td class="sm-cell-nowrap">${esc(fmtGrade(rc.transmuted_grade))}</td>
+          <td>${esc(rc.reason || "—")}</td>
+          <td>${esc(auditText)}</td>
+          <td class="sm-cell-nowrap">${restoreBtn}</td>
+        </tr>`;
+      })
+      .join("");
+
+    return `<section class="sm-removed-courses-card" aria-label="Removed courses audit log">
+      <button type="button" class="sm-removed-toggle" data-sm-tor-action="toggle-removed-courses" aria-expanded="${expanded ? "true" : "false"}">
+        <span>${expanded ? "▾" : "▸"} Removed Courses (${esc(list.length)})</span>
+        <span class="sm-cell-sub">Non-destructive exclusions — live Class Records preserved</span>
+      </button>
+      <div class="sm-removed-body"${expanded ? "" : " hidden"}>
+        <div class="sm-table-wrap">
+          <table class="sm-table">
+            <thead>
+              <tr>
+                <th>Code</th>
+                <th>Title</th>
+                <th>Term</th>
+                <th>Grade</th>
+                <th>Reason</th>
+                <th>Removed By / PST</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      </div>
+    </section>`;
+  }
+
+  function renderTorNoticeHistorySection(tor) {
+    const notices = tor && Array.isArray(tor.delinquency_notices) ? tor.delinquency_notices : [];
+    if (!notices.length) return "";
+
+    const itemsHtml = notices
+      .map((n) => {
+        const refNo = String(n.reference_no || n.notice_id || "—");
+        const status = String(n.delinquency_status || "—");
+        const termText = [n.semester, n.academic_year].filter(Boolean).join(" ") || "—";
+        const fmt = String(n.export_format || "").trim().toUpperCase();
+        const issuer = formatActorLabel(n.issued_by, n.issued_by_name || n.issued_by_username || "—");
+        const issuedAt = String(n.issued_at_pst || "").trim();
+        const metaParts = [termText];
+        if (fmt) metaParts.push(fmt);
+        if (issuer) metaParts.push(`Issued by ${issuer}`);
+        if (issuedAt) metaParts.push(issuedAt);
+        return `<div class="sm-notice-history-item">
+          <div class="sm-notice-history-main">
+            <strong>${esc(refNo)}</strong>
+            <span class="${delinquencyPillClass(status)}">${esc(status)}</span>
+          </div>
+          <div class="sm-cell-sub">${esc(metaParts.join(" • "))}</div>
+        </div>`;
+      })
+      .join("");
+
+    return `<section class="sm-notice-history-card" aria-label="Previously issued delinquency notices">
+      <h4 class="sm-notice-history-title">Previously Issued Delinquency Notices (${esc(notices.length)})</h4>
+      <div class="sm-notice-history-list">${itemsHtml}</div>
+    </section>`;
+  }
+
   function renderTorModal() {
     const backdrop = state.torModalEl;
     if (!backdrop) return;
@@ -2536,6 +2853,9 @@
     const fullName = (tor && (tor.full_name || tor.student_name)) || "Unofficial TOR";
     const canHandoff = Boolean(tor && isIrregularOrDelinquent(tor));
     const canManageManual = Boolean(tor && tor.can_manage_manual_grades);
+    const canIssueNotice = Boolean(tor && isStudentDelinquent(tor));
+    const torNotices = tor && Array.isArray(tor.delinquency_notices) ? tor.delinquency_notices : [];
+    const torNoticeCount = Number((tor && tor.delinquency_notices_count != null) ? tor.delinquency_notices_count : torNotices.length);
 
     let bodyHtml = "";
     if (state.torLoading) {
@@ -2620,6 +2940,9 @@
         <div class="sm-terms-list">
           ${terms.length ? terms.map((t, i) => renderTorTermCard(t, i, canManageManual)).join("") : `<div class="sm-state-box">No chronological term enrollments found for this student.</div>`}
         </div>
+
+        ${renderRemovedCoursesPanel(tor, canManageManual)}
+        ${renderTorNoticeHistorySection(tor)}
       `;
     }
 
@@ -2628,9 +2951,11 @@
         <div class="sm-modal-title-wrap">
           <h3 id="smTorModalTitle" class="sm-modal-title">Unofficial Transcript of Records — ${esc(fullName)}</h3>
           ${sid ? `<span class="sm-meta-badge">${esc(sid)}</span>` : ""}
+          ${torNoticeCount > 0 ? `<span class="sm-notice-count-pill">Issued (${esc(torNoticeCount)})</span>` : ""}
         </div>
         <div class="sm-modal-actions">
-          ${canManageManual ? `<button type="button" class="sm-btn sm-btn-primary sm-btn-sm" data-sm-tor-action="open-add-grade">+ Add Grade</button>` : ""}
+          ${canManageManual ? `<button type="button" class="sm-btn sm-btn-primary sm-btn-sm" data-sm-tor-action="open-add-grade">+ Add Semester / Term</button>` : ""}
+          ${canIssueNotice ? `<button type="button" class="sm-btn sm-btn-notice sm-btn-sm" data-sm-tor-action="open-delinq-notice" data-sm-student-id="${esc(sid)}">Issue Notice of Scholastic Delinquency</button>` : ""}
           ${canHandoff ? `<button type="button" class="sm-btn sm-btn-pos sm-btn-sm" data-sm-tor-action="handoff-pos">Generate Plan of Study</button>` : ""}
           ${sid ? `<button type="button" class="sm-btn sm-btn-pdf sm-btn-sm" data-sm-tor-action="export-pdf" data-sm-student-id="${esc(sid)}">Export PDF (.pdf)</button>` : ""}
           ${sid ? `<button type="button" class="sm-btn sm-btn-docx sm-btn-sm" data-sm-tor-action="export-docx" data-sm-student-id="${esc(sid)}">Export Word (.docx)</button>` : ""}
@@ -2664,6 +2989,7 @@
     state.torError = "";
     state.torData = null;
     state.torExpandedClos = {};
+    state.torRemovedCoursesExpanded = false;
     resetManualFormState();
     ensureTorBackdrop();
     renderTorModal();
@@ -2698,7 +3024,457 @@
     state.torLoading = false;
     state.torError = "";
     state.torExpandedClos = {};
+    state.torRemovedCoursesExpanded = false;
     resetManualFormState();
+    unlockBodyScrollIfNoneOpen();
+    unbindGlobalListenersIfNoneOpen();
+  }
+
+  /* ==========================================================================
+     Pre-Export Notice of Scholastic Delinquency Review Modal
+     ========================================================================== */
+  const NOTICE_EDITABLE_FIELDS = [
+    { key: "reference_no", label: "Reference No.", type: "text", placeholder: "e.g. NSD-2025-2026-2024-0001-01" },
+    { key: "dean_name", label: "Dean Name", type: "text", placeholder: "Name of Dean" },
+    { key: "college_name", label: "College Name", type: "text", placeholder: "College of Engineering" },
+    { key: "released_by", label: "Released By", type: "text", placeholder: "Adviser / Program Head Name" },
+    { key: "guardian_name", label: "Parent / Guardian Name", type: "text", placeholder: "Optional" },
+    { key: "guardian_address", label: "Parent / Guardian Address", type: "text", placeholder: "Optional" },
+    { key: "consultation_schedule", label: "Consultation Schedule", type: "text", placeholder: "e.g. Tue/Thu 2:00-4:00 PM" },
+    { key: "advising_remarks", label: "Advising Remarks / Notes", type: "textarea", placeholder: "Optional advising instructions or enrollment reminders...", fullWidth: true },
+  ];
+
+  function createNoticeDraftFromPreview(preview) {
+    const p = preview && typeof preview === "object" ? preview : {};
+    return {
+      reference_no: String(p.reference_no || ""),
+      dean_name: String(p.dean_name || ""),
+      college_name: String(p.college_name || "College of Engineering"),
+      released_by: String(p.released_by || ""),
+      guardian_name: String(p.guardian_name || ""),
+      guardian_address: String(p.guardian_address || ""),
+      consultation_schedule: String(p.consultation_schedule || ""),
+      advising_remarks: String(p.advising_remarks || ""),
+    };
+  }
+
+  function syncNoticeDraftFromDom() {
+    const doc = getDoc();
+    if (!doc) return;
+    if (!state.noticeDraft) state.noticeDraft = createNoticeDraftFromPreview({});
+    NOTICE_EDITABLE_FIELDS.forEach((f) => {
+      const el = doc.getElementById(`smNoticeField_${f.key}`);
+      if (el) state.noticeDraft[f.key] = el.value != null ? String(el.value) : "";
+    });
+  }
+
+  function parseContentDispositionFilename(headerVal, fallbackName) {
+    const raw = String(headerVal || "");
+    if (!raw) return fallbackName;
+    const utf8Match = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(raw);
+    if (utf8Match && utf8Match[1]) {
+      try {
+        return decodeURIComponent(utf8Match[1].trim().replace(/^["']|["']$/g, ""));
+      } catch (_) {}
+    }
+    const stdMatch = /filename\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;\s]+))/i.exec(raw);
+    const hit = stdMatch && (stdMatch[1] || stdMatch[2] || stdMatch[3]);
+    return hit ? String(hit).trim() : fallbackName;
+  }
+
+  function triggerBlobDownload(blob, filename) {
+    const doc = getDoc();
+    if (!doc || !doc.body || !blob) return;
+    const urlApi = globalScope.URL || (typeof URL !== "undefined" ? URL : null);
+    if (!urlApi || typeof urlApi.createObjectURL !== "function") return;
+    const objectUrl = urlApi.createObjectURL(blob);
+    const a = doc.createElement("a");
+    a.href = objectUrl;
+    a.download = filename || "Notice_of_Scholastic_Delinquency.docx";
+    a.rel = "noopener";
+    doc.body.appendChild(a);
+    a.click();
+    if (a.parentNode) a.parentNode.removeChild(a);
+    if (typeof urlApi.revokeObjectURL === "function") {
+      setTimeout(() => {
+        try {
+          urlApi.revokeObjectURL(objectUrl);
+        } catch (_) {}
+      }, 1500);
+    }
+  }
+
+  function ensureNoticeBackdrop() {
+    const doc = getDoc();
+    if (!doc || !doc.body) return null;
+    if (state.noticeModalEl && state.noticeModalEl.parentNode) return state.noticeModalEl;
+
+    const existing = doc.getElementById(NOTICE_BACKDROP_ID);
+    if (existing && existing.parentNode) {
+      existing.parentNode.removeChild(existing);
+    }
+
+    const backdrop = doc.createElement("div");
+    backdrop.id = NOTICE_BACKDROP_ID;
+    backdrop.className = "sm-modal-backdrop";
+    backdrop.setAttribute("role", "dialog");
+    backdrop.setAttribute("aria-modal", "true");
+    backdrop.setAttribute("aria-labelledby", "smNoticeModalTitle");
+
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) {
+        closeNoticeModal();
+        return;
+      }
+      const closeBtn = findClosest(e && e.target, "[data-sm-notice-action]");
+      if (closeBtn && closeBtn.getAttribute("data-sm-notice-action") === "close") {
+        closeNoticeModal();
+        return;
+      }
+      const exportBtn = findClosest(e && e.target, "[data-sm-notice-export]");
+      if (exportBtn) {
+        const fmt = exportBtn.getAttribute("data-sm-notice-export") || "docx";
+        exportDelinquencyNotice(fmt);
+      }
+    });
+
+    backdrop.addEventListener("input", (e) => {
+      const el = e && e.target;
+      if (el && el.id && el.id.startsWith("smNoticeField_")) {
+        syncNoticeDraftFromDom();
+      }
+    });
+
+    backdrop.addEventListener("change", (e) => {
+      const el = e && e.target;
+      if (el && el.id && el.id.startsWith("smNoticeField_")) {
+        syncNoticeDraftFromDom();
+      }
+    });
+
+    doc.body.appendChild(backdrop);
+    state.noticeModalEl = backdrop;
+    lockBodyScroll();
+    bindGlobalListeners();
+    return backdrop;
+  }
+
+  function renderNoticeModal() {
+    const backdrop = state.noticeModalEl;
+    if (!backdrop) return;
+
+    const data = state.noticeData || {};
+    const summary = data.tor_summary && typeof data.tor_summary === "object" ? data.tor_summary : {};
+    const preview = data.preview_fields && typeof data.preview_fields === "object" ? data.preview_fields : {};
+    const draft = state.noticeDraft || createNoticeDraftFromPreview(preview);
+    const notices = Array.isArray(data.notices) ? data.notices : [];
+    const sid = String(state.noticeStudentId || preview.student_id || summary.student_id || "");
+    const studentName = String(preview.student_name || summary.full_name || summary.student_name || sid || "Student");
+    const status = String(preview.delinquency_status || summary.current_delinquency_status || summary.delinquency_status || "Good Standing");
+    const isDelinq = data.is_delinquent === true || isStudentDelinquent({ delinquency_status: status, is_delinquent: data.is_delinquent });
+    const busy = Boolean(state.noticeLoading || state.noticeExporting);
+    const exportDisabled = busy || !isDelinq || !data.preview_fields;
+
+    let bodyHtml = "";
+    if (state.noticeLoading && !state.noticeData) {
+      bodyHtml = `<div class="sm-state-box">Loading Notice of Scholastic Delinquency preview...</div>`;
+    } else if (state.noticeError && !state.noticeData) {
+      bodyHtml = `<div class="sm-state-box is-error">
+        <strong>Unable to load delinquency notice data.</strong>
+        <p>${esc(state.noticeError)}</p>
+      </div>`;
+    } else {
+      const progText = String(preview.program_full_name || preview.program_code || summary.program_name || summary.program_code || "—");
+      const yearLbl = formatYearLevel(preview.year_level || summary.current_year_level_label || summary.current_year_level);
+      const termText = [preview.semester || summary.semester, preview.academic_year || summary.academic_year].filter(Boolean).join(", ") || "—";
+      const subBasesRaw = Array.isArray(preview.delinquency_sub_bases)
+        ? preview.delinquency_sub_bases
+        : (Array.isArray(summary.delinquency_sub_bases) ? summary.delinquency_sub_bases : []);
+      const subBasesLabels = subBasesRaw.map(formatSubBasisLabel).filter(Boolean);
+      const advCode = String(preview.advisory_code || summary.advisory_code || "").trim();
+      const advLabel = String(preview.advisory_label || summary.advisory_label || DELINQUENCY_ADVISORY_LABELS[advCode] || "").trim();
+
+      const uEnrolled = preview.units_enrolled != null ? preview.units_enrolled : summary.units_enrolled;
+      const uEarned = preview.units_earned != null ? preview.units_earned : summary.units_earned;
+      const uFailed = preview.units_failed != null ? preview.units_failed : summary.units_failed;
+      const uInc = preview.units_inc != null ? preview.units_inc : summary.units_inc;
+      const uDropped = preview.units_dropped != null ? preview.units_dropped : summary.units_dropped;
+      const failedPctVal = preview.failed_pct != null ? preview.failed_pct : summary.failed_pct;
+      const termGwaVal = preview.term_gwa != null ? preview.term_gwa : summary.term_gwa;
+      const cgwaVal = preview.cgwa != null ? preview.cgwa : summary.cgwa;
+      const failedSummary = String(preview.failed_courses_summary || summary.failed_courses_summary || "").trim() || "None listed";
+
+      const basisListHtml = subBasesLabels.length
+        ? `<ul class="sm-notice-basis-list">${subBasesLabels.map((lbl) => `<li>&#9745; ${esc(lbl)}</li>`).join("")}</ul>`
+        : `<div class="sm-cell-sub">No specific sub-basis clauses flagged.</div>`;
+
+      const fieldsHtml = NOTICE_EDITABLE_FIELDS.map((f) => {
+        const val = draft[f.key] != null ? draft[f.key] : "";
+        const dis = busy ? " disabled" : "";
+        const fullCls = f.fullWidth ? " sm-policy-field-full" : "";
+        if (f.type === "textarea") {
+          return `<div class="sm-policy-field${fullCls}">
+            <label class="sm-filter-label" for="smNoticeField_${esc(f.key)}">${esc(f.label)}</label>
+            <textarea id="smNoticeField_${esc(f.key)}" rows="2" class="sm-input" placeholder="${esc(f.placeholder || "")}"${dis}>${esc(val)}</textarea>
+          </div>`;
+        }
+        return `<div class="sm-policy-field${fullCls}">
+          <label class="sm-filter-label" for="smNoticeField_${esc(f.key)}">${esc(f.label)}</label>
+          <input id="smNoticeField_${esc(f.key)}" type="text" class="sm-input" value="${esc(val)}" placeholder="${esc(f.placeholder || "")}"${dis} />
+        </div>`;
+      }).join("");
+
+      const historyHtml = notices.length
+        ? `<div class="sm-notice-history-card">
+            <h4 class="sm-notice-history-title">Previously Issued Notices (${esc(notices.length)})</h4>
+            <div class="sm-notice-history-list">
+              ${notices.map((n) => {
+                const ref = String(n.reference_no || n.notice_id || "—");
+                const st = String(n.delinquency_status || "—");
+                const tm = [n.semester, n.academic_year].filter(Boolean).join(" ") || "—";
+                const fmt = String(n.export_format || "").trim().toUpperCase();
+                const by = formatActorLabel(n.issued_by, n.issued_by_name || n.issued_by_username || "—");
+                const at = String(n.issued_at_pst || "").trim();
+                const meta = [tm, fmt, by ? `Issued by ${by}` : "", at].filter(Boolean).join(" • ");
+                return `<div class="sm-notice-history-item">
+                  <div class="sm-notice-history-main">
+                    <strong>${esc(ref)}</strong>
+                    <span class="${delinquencyPillClass(st)}">${esc(st)}</span>
+                  </div>
+                  <div class="sm-cell-sub">${esc(meta)}</div>
+                </div>`;
+              }).join("")}
+            </div>
+          </div>`
+        : "";
+
+      bodyHtml = `
+        ${!isDelinq ? `<div class="sm-state-box is-error"><strong>Not eligible for delinquency notice.</strong><p>This student is currently in Good Standing. Notices can only be issued for Warning, Probation, or ${esc(OFFICIAL_DISMISSED_TIER)}.</p></div>` : ""}
+        ${state.noticeError ? `<div class="sm-manual-error" role="alert">${esc(state.noticeError)}</div>` : ""}
+
+        <div class="sm-notice-summary-grid">
+          <div class="sm-meta-box">
+            <span class="sm-meta-lbl">Student</span>
+            <span class="sm-meta-val">${esc(studentName)} (${esc(sid)})</span>
+          </div>
+          <div class="sm-meta-box">
+            <span class="sm-meta-lbl">Program</span>
+            <span class="sm-meta-val">${esc(progText)}</span>
+          </div>
+          <div class="sm-meta-box">
+            <span class="sm-meta-lbl">Year Level</span>
+            <span class="sm-meta-val">${esc(yearLbl)}</span>
+          </div>
+          <div class="sm-meta-box">
+            <span class="sm-meta-lbl">Term Evaluated</span>
+            <span class="sm-meta-val">${esc(termText)}</span>
+          </div>
+          <div class="sm-meta-box">
+            <span class="sm-meta-lbl">Official Delinquency Status</span>
+            <span class="sm-meta-val"><span class="${delinquencyPillClass(status)}">${esc(status)}</span></span>
+          </div>
+          <div class="sm-meta-box">
+            <span class="sm-meta-lbl">Failed % / GWA</span>
+            <span class="sm-meta-val">${esc(failedPctVal != null ? fmtPct(failedPctVal) : "—")} • Term: ${esc(termGwaVal != null ? fmtNum(termGwaVal, 2) : "N/A")} • CGWA: ${esc(cgwaVal != null ? fmtNum(cgwaVal, 2) : "N/A")}</span>
+          </div>
+          <div class="sm-meta-box sm-meta-box-wide">
+            <span class="sm-meta-lbl">Units Breakdown</span>
+            <span class="sm-meta-val">Enrolled: ${esc(fmtUnits(uEnrolled))}u • Earned: ${esc(fmtUnits(uEarned))}u • Failed: ${esc(fmtUnits(uFailed))}u • INC: ${esc(fmtUnits(uInc))}u • DRP: ${esc(fmtUnits(uDropped))}u</span>
+          </div>
+          <div class="sm-meta-box sm-meta-box-wide">
+            <span class="sm-meta-lbl">Failed Courses Summary</span>
+            <span class="sm-meta-val">${esc(failedSummary)}</span>
+          </div>
+        </div>
+
+        <div class="sm-notice-checkbox-preview">
+          <div class="sm-meta-lbl">Checked Official Clauses &amp; Advisory</div>
+          ${basisListHtml}
+          ${advLabel ? `<div class="sm-cell-sub"><strong>Advisory Load / Action:</strong> &#9745; ${esc(advLabel)}</div>` : ""}
+        </div>
+
+        <div class="sm-notice-form-grid">
+          ${fieldsHtml}
+        </div>
+
+        ${historyHtml}
+      `;
+    }
+
+    const docxBusy = state.noticeExporting && state.noticeExportFmt === "docx";
+    const pdfBusy = state.noticeExporting && state.noticeExportFmt === "pdf";
+
+    backdrop.innerHTML = `<div class="sm-modal-dialog sm-notice-modal-dialog" role="document">
+      <div class="sm-modal-header">
+        <div class="sm-modal-title-wrap">
+          <h3 id="smNoticeModalTitle" class="sm-modal-title">Notice of Scholastic Delinquency — ${esc(studentName)}</h3>
+          ${sid ? `<span class="sm-meta-badge">${esc(sid)}</span>` : ""}
+        </div>
+        <div class="sm-modal-actions">
+          <button type="button" class="sm-btn-icon-close" data-sm-notice-action="close" aria-label="Close notice modal">&times;</button>
+        </div>
+      </div>
+
+      <div class="sm-modal-body">
+        ${bodyHtml}
+      </div>
+
+      <div class="sm-modal-footer">
+        <div class="sm-footer-note">Review fields before exporting. Exporting logs an immutable issuance audit record.</div>
+        <div class="sm-modal-actions">
+          <button type="button" class="sm-btn sm-btn-close sm-btn-sm" data-sm-notice-action="close">Close</button>
+          <button type="button" class="sm-btn sm-btn-docx sm-btn-sm" data-sm-notice-export="docx"${exportDisabled ? " disabled" : ""}>${docxBusy ? "Exporting..." : "Export Word (.docx)"}</button>
+          <button type="button" class="sm-btn sm-btn-pdf sm-btn-sm" data-sm-notice-export="pdf"${exportDisabled ? " disabled" : ""}>${pdfBusy ? "Exporting..." : "Export PDF (.pdf)"}</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  async function openNoticeModal(studentId) {
+    const sid = String(studentId || "").trim();
+    if (!sid) return;
+    hideBasisPopover();
+    state.noticeStudentId = sid;
+    state.noticeLoading = true;
+    state.noticeExporting = false;
+    state.noticeExportFmt = "";
+    state.noticeError = "";
+    state.noticeData = null;
+    state.noticeDraft = null;
+    ensureNoticeBackdrop();
+    renderNoticeModal();
+
+    try {
+      const res = await fetch(
+        `/api/student-monitoring/students/${encodeURIComponent(sid)}/delinquency-notices`,
+        {
+          method: "GET",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: { Accept: "application/json" },
+        }
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        throw new Error((data && (data.error || data.message)) || `Failed to load delinquency notice preview (HTTP ${res.status})`);
+      }
+      state.noticeData = data;
+      state.noticeDraft = createNoticeDraftFromPreview(data.preview_fields || {});
+    } catch (err) {
+      state.noticeError = err && err.message ? err.message : "Unable to load delinquency notice preview.";
+    } finally {
+      state.noticeLoading = false;
+      renderNoticeModal();
+    }
+  }
+
+  async function exportDelinquencyNotice(format) {
+    const sid = String(state.noticeStudentId || "").trim();
+    const fmt = String(format || "docx").trim().toLowerCase() === "pdf" ? "pdf" : "docx";
+    if (!sid || state.noticeExporting) return;
+
+    syncNoticeDraftFromDom();
+    const draft = Object.assign({}, state.noticeDraft || {});
+    const csrf = getCsrfToken();
+
+    state.noticeExporting = true;
+    state.noticeExportFmt = fmt;
+    state.noticeError = "";
+    renderNoticeModal();
+
+    try {
+      const res = await fetch(
+        `/api/student-monitoring/students/${encodeURIComponent(sid)}/delinquency-notices/export`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": csrf || "",
+            "X-CSRFToken": csrf || "",
+          },
+          body: JSON.stringify(Object.assign({}, draft, { format: fmt })),
+        }
+      );
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        throw new Error((errData && (errData.error || errData.message)) || `Failed to export notice (HTTP ${res.status})`);
+      }
+
+      const safeId = sid.replace(/[^A-Za-z0-9_-]+/g, "_");
+      const dispHeader = res.headers && typeof res.headers.get === "function" ? res.headers.get("Content-Disposition") : "";
+      const refHeader = res.headers && typeof res.headers.get === "function" ? res.headers.get("X-Reference-No") : "";
+      const filename = parseContentDispositionFilename(dispHeader, `Notice_of_Scholastic_Delinquency_${safeId}.${fmt}`);
+      const blob = await res.blob();
+      triggerBlobDownload(blob, filename);
+
+      const refDisplay = refHeader || draft.reference_no || filename;
+      toast(`Notice exported (${fmt.toUpperCase()}) • Ref: ${refDisplay}`, "success");
+
+      // Refresh notice history inside the modal, plus underlying TOR & directory counts
+      try {
+        const histRes = await fetch(
+          `/api/student-monitoring/students/${encodeURIComponent(sid)}/delinquency-notices`,
+          {
+            method: "GET",
+            credentials: "same-origin",
+            cache: "no-store",
+            headers: { Accept: "application/json" },
+          }
+        );
+        const histData = await histRes.json().catch(() => null);
+        if (histRes.ok && histData) {
+          state.noticeData = histData;
+          if (histData.preview_fields && histData.preview_fields.reference_no && state.noticeDraft) {
+            state.noticeDraft.reference_no = String(histData.preview_fields.reference_no);
+          }
+        }
+      } catch (_) {}
+
+      if (state.torModalEl && state.torData && String(state.torData.student_id || "") === sid) {
+        try {
+          const torRes = await fetch(
+            `/api/student-monitoring/students/${encodeURIComponent(sid)}/tor`,
+            {
+              method: "GET",
+              credentials: "same-origin",
+              cache: "no-store",
+              headers: { Accept: "application/json" },
+            }
+          );
+          const torJson = await torRes.json().catch(() => null);
+          if (torRes.ok && torJson) {
+            state.torData = torJson;
+            renderTorModal();
+          }
+        } catch (_) {}
+      }
+
+      refresh();
+    } catch (err) {
+      state.noticeError = err && err.message ? err.message : "Unable to export Notice of Scholastic Delinquency.";
+      toast(state.noticeError, "error");
+    } finally {
+      state.noticeExporting = false;
+      state.noticeExportFmt = "";
+      renderNoticeModal();
+    }
+  }
+
+  function closeNoticeModal() {
+    if (state.noticeModalEl && state.noticeModalEl.parentNode) {
+      state.noticeModalEl.parentNode.removeChild(state.noticeModalEl);
+    }
+    state.noticeModalEl = null;
+    state.noticeStudentId = "";
+    state.noticeLoading = false;
+    state.noticeExporting = false;
+    state.noticeExportFmt = "";
+    state.noticeError = "";
+    state.noticeData = null;
+    state.noticeDraft = null;
     unlockBodyScrollIfNoneOpen();
     unbindGlobalListenersIfNoneOpen();
   }
@@ -2999,6 +3775,8 @@
     closeTorModal,
     openPolicyModal,
     closePolicyModal,
+    openNoticeModal,
+    closeNoticeModal,
     handoffToPlanOfStudy,
     exportTor,
     exportSummaryXlsx,
@@ -3007,6 +3785,7 @@
     collapseAllCohorts,
     parseStudentIdCohort,
     formatYearLevel,
+    isStudentDelinquent,
     showBasisPopover,
     hideBasisPopover,
   };

@@ -76,15 +76,15 @@ def _format_enrollment_source_status(enr: Dict[str, Any]) -> str:
     """Returns a clear provenance label for the TOR Status / Source column."""
     if enr.get("is_manual"):
         ver = str(enr.get("verification_status") or enr.get("record_status") or "Faculty Encoded").strip()
-        return f"Manual / External ({ver})"
+        return f"Manual Entry ({ver})"
     return "Class Record"
 
 
 def _format_manual_detail_subline(enr: Dict[str, Any]) -> str:
-    """Formats optional institution, notes, and audit attribution for manual/external rows."""
+    """Formats optional institution, notes, and audit attribution for manual grade rows."""
     if not enr.get("is_manual"):
         return ""
-    parts: List[str] = ["Source: Manual / External Entry"]
+    parts: List[str] = ["Source: Manual Entry"]
     inst = str(enr.get("source_institution") or "").strip()
     if inst:
         parts.append(f"Institution: {inst}")
@@ -105,7 +105,7 @@ def _format_manual_detail_subline(enr: Dict[str, Any]) -> str:
 
 SOURCE_LEGEND_TEXT = (
     "Source Legend:  [Class Record] Auto-synced read-only from Consolidated Class Record.  "
-    "[Manual / External] Faculty- or leadership-encoded external, transferred, or historical grade "
+    "[Manual Entry] Adviser- or leadership-encoded external, transferred, or historical grade "
     "(non-destructive overlay; does not alter Class Records)."
 )
 
@@ -182,7 +182,10 @@ def _resolve_cohort_groups(directory_payload: Dict[str, Any]) -> List[Dict[str, 
             "good_standing_count": sum(1 for r in grp_students if r.get("delinquency_tier") == "Good Standing"),
             "warning_count": sum(1 for r in grp_students if r.get("delinquency_tier") == "Warning"),
             "probation_count": sum(1 for r in grp_students if r.get("delinquency_tier") == "Probation"),
-            "dismissal_count": sum(1 for r in grp_students if r.get("delinquency_tier") == "Dismissal / Under Advisement"),
+            "dismissal_count": sum(
+                1 for r in grp_students
+                if r.get("delinquency_tier") in ("Dismissed from the Academic Unit", "Dismissal / Under Advisement")
+            ),
             "residency_alert_count": sum(1 for r in grp_students if r.get("residency_alert")),
             "summary_text": f"{total} student{'s' if total != 1 else ''} \u2022 {reg} Regular \u2022 {irreg} Irregular",
             "students": grp_students,
@@ -820,7 +823,7 @@ def export_student_tor_docx(tor_record: Dict[str, Any]) -> bytes:
     lr_lbl.font.color.rgb = navy
     lr_body = lp.add_run(
         "[Class Record] Auto-synced read-only from Consolidated Class Record. "
-        "[Manual / External] Faculty- or leadership-encoded external, transferred, or historical grade "
+        "[Manual Entry] Adviser- or leadership-encoded external, transferred, or historical grade "
         "(non-destructive overlay; does not alter Class Records)."
     )
     lr_body.font.size = Pt(7.6)

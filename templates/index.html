@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" sizes="192x192" href="{{ url_for('static', filename='icons/icon-192.png') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='usep-design-tokens.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='iga_cdio_dashboards.css') }}" />
-  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css', v='20261225d') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css', v='20261228a') }}" />
   <script src="/static/auth_session_cleanup.js"></script>
   <style>
     :root {
@@ -3440,11 +3440,16 @@
     </div>
     <div class="user-box">
       <div>
-        <div class="u-name">{{ current_user.full_name }}</div>
+        <div class="u-name">
+          {{ current_user.full_name }}
+          {% if current_user.is_enrollment_adviser %}
+            <span class="usep-adviser-badge">🎓 Enrollment Adviser</span>
+          {% endif %}
+        </div>
         <div class="u-role">{{ current_user.role|upper }}{% if not current_user.can_access_faculty_tools %} (Oversight){% endif %} &middot; {{ current_user.username }}</div>
       </div>
-      {% if current_user.role == 'admin' %}
-        <a href="javascript:void(0)" onclick="openAdminRoleModal()" style="font-weight:700; color:#b45309; text-decoration:none;">⚙️ Assign Roles</a>
+      {% if current_user.role == 'admin' or current_user.can_manage_advisers %}
+        <a href="javascript:void(0)" onclick="openAdminRoleModal()" style="font-weight:700; color:#fde68a; text-decoration:none;">⚙️ Assign Roles</a>
         <a href="{{ url_for('auth.manage_users') }}">Manage Users</a>
       {% endif %}
       <a href="{{ url_for('auth.change_password') }}">Change Password</a>
@@ -3506,9 +3511,11 @@
           <button type="button" class="ribbon-tab{% if default_tab == 'pgo-assessment' %} active{% endif %}" id="ribbonTabPgoAssessment" onclick="switchRibbon('ribbon-pgo-assessment', 'tab-pgo-assessment')">
             🎯 PGO Assessment
           </button>
+          {% if current_user and current_user.can_access_student_transcript %}
           <button type="button" class="ribbon-tab{% if default_tab == 'student-monitoring' %} active{% endif %}" id="ribbonTabStudentMonitoring" onclick="switchRibbon('ribbon-student-monitoring', 'tab-student-monitoring')">
             🎓 Student Monitoring
           </button>
+          {% endif %}
           <button type="button" class="ribbon-tab{% if default_tab == 'curriculum' %} active{% endif %}" id="ribbonTabCurriculum" onclick="switchRibbon('ribbon-curriculum', 'tab-curriculum')">
             🗺️ Prerequisite Flowchart &amp; Curriculum Map
           </button>
@@ -3519,9 +3526,11 @@
           <button type="button" class="ribbon-tab{% if default_tab == 'pgo-assessment' %} active{% endif %}" id="ribbonTabPgoAssessment" onclick="switchRibbon('ribbon-pgo-assessment', 'tab-pgo-assessment')">
             🎯 PGO Assessment
           </button>
+          {% if current_user and current_user.can_access_student_transcript %}
           <button type="button" class="ribbon-tab{% if default_tab == 'student-monitoring' %} active{% endif %}" id="ribbonTabStudentMonitoring" onclick="switchRibbon('ribbon-student-monitoring', 'tab-student-monitoring')">
             🎓 Student Monitoring
           </button>
+          {% endif %}
           <button type="button" class="ribbon-tab{% if default_tab == 'curriculum' %} active{% endif %}" id="ribbonTabCurriculum" onclick="switchRibbon('ribbon-curriculum', 'tab-curriculum')">
             🗺️ Prerequisite Flowchart &amp; Curriculum Map
           </button>
@@ -3871,6 +3880,7 @@
       </div>
     </div>
 
+    {% if current_user and current_user.can_access_student_transcript %}
     <!-- 6. STUDENT MONITORING RIBBON BAND -->
     <div class="ribbon-band{% if default_tab == 'student-monitoring' %} active{% endif %}" id="ribbonBandStudentMonitoring">
       <div class="ribbon-group">
@@ -3882,6 +3892,7 @@
         </div>
       </div>
     </div>
+    {% endif %}
 </nav>
 
   {% if not current_user or current_user.can_access_faculty_tools %}
@@ -6323,7 +6334,9 @@
     </div>
   </div>
 
+  {% if current_user and current_user.can_access_student_transcript %}
   <div id="tab-student-monitoring" class="tab-panel{% if default_tab == 'student-monitoring' %} active{% endif %}"><div id="studentMonitoringRoot"></div></div>
+  {% endif %}
 
   <div id="tab-approvals" class="tab-panel{% if default_tab == 'approvals' or (current_user and not current_user.can_access_faculty_tools and default_tab not in ['curriculum', 'pgo-assessment', 'student-monitoring']) %} active{% endif %}">
     <!-- Header Card -->
@@ -7873,7 +7886,7 @@
         switchRibbon("ribbon-dashboard", "tab-dashboard");
       } else if (reqTab === "pgo-assessment") {
         switchRibbon("ribbon-pgo-assessment", "tab-pgo-assessment");
-      } else if (reqTab === "student-monitoring") {
+      } else if (reqTab === "student-monitoring" && currentUser.can_access_student_transcript) {
         switchRibbon("ribbon-student-monitoring", "tab-student-monitoring");
       } else if (reqTab === "curriculum") {
         switchRibbon("ribbon-curriculum", "tab-curriculum");
@@ -7898,7 +7911,7 @@
       switchRibbon("ribbon-curriculum", "tab-curriculum");
     } else if (reqTab === "pgo-assessment") {
       switchRibbon("ribbon-pgo-assessment", "tab-pgo-assessment");
-    } else if (reqTab === "student-monitoring") {
+    } else if (reqTab === "student-monitoring" && currentUser && currentUser.can_access_student_transcript) {
       switchRibbon("ribbon-student-monitoring", "tab-student-monitoring");
     }
     syncActiveSubjectBarVisibility();
@@ -20125,10 +20138,10 @@
         approvalsState.filter = "all";
       }
 
-      // Show/hide Assign Roles button for Admin
+      // Show/hide Assign Roles button for Admin / Adviser Managers
       const btnAdminRoles = document.getElementById("btnApprovalsAssignRoles");
       if (btnAdminRoles) {
-        btnAdminRoles.style.display = (approvalsState.userInfo && approvalsState.userInfo.role === "admin") ? "inline-block" : "none";
+        btnAdminRoles.style.display = (approvalsState.userInfo && (approvalsState.userInfo.role === "admin" || approvalsState.userInfo.can_manage_advisers)) ? "inline-block" : "none";
       }
 
       // Auto-fallback if regular faculty cannot view institutional requests
@@ -23834,6 +23847,11 @@
       const pStr = names.length ? names.join(", ") : "Electrical Engineering";
       parts.push(`Program Head - ${pStr}`);
     }
+    if (roles.includes("enrollment_adviser")) {
+      const names = progs.map(p => ADMIN_PROGRAM_MAP[p] || p);
+      const pStr = names.length ? names.join(", ") : "Electrical Engineering";
+      parts.push(`Enrollment Adviser - ${pStr}`);
+    }
     if (roles.includes("dean")) {
       parts.push("Dean, College of Engineering");
     } else if (roles.includes("associate_dean")) {
@@ -23854,6 +23872,13 @@
     return parts.join(" & ");
   }
 
+  function _isAdminRoleModalPhOnlyCaller() {
+    const cu = window.CURRENT_USER || {};
+    const cuWf = Array.isArray(cu.workflow_roles) ? cu.workflow_roles : [];
+    const isExecOrAdmin = cu.role === "admin" || cuWf.includes("dean") || cuWf.includes("associate_dean");
+    return Boolean(cu.can_manage_advisers && !isExecOrAdmin);
+  }
+
   function onAdminSelectFaculty(uname) {
     if (!uname) return;
     const faculty = adminFacultyList.find(f => f.username === uname);
@@ -23861,48 +23886,69 @@
 
     const wfRoles = faculty.workflow_roles || [];
     const progs = faculty.program_codes || ["EE"];
+    const phOnly = _isAdminRoleModalPhOnlyCaller();
 
     const isPh = wfRoles.includes("program_head");
-    document.getElementById("adminRoleCheckFaculty").checked = wfRoles.includes("review_committee") || (!wfRoles.includes("dean") && !wfRoles.includes("qa_head") && !wfRoles.includes("program_head"));
-    document.getElementById("adminRoleCheckPh").checked = isPh;
-    document.getElementById("adminRoleCheckQa").checked = wfRoles.includes("qa_head");
-    document.getElementById("adminRoleCheckAssocDean").checked = wfRoles.includes("associate_dean");
-    document.getElementById("adminRoleCheckDean").checked = wfRoles.includes("dean");
-    document.getElementById("adminRoleCheckStaff").checked = wfRoles.includes("staff") || (faculty.role === "staff");
-    document.getElementById("adminRoleCheckAdmin").checked = (faculty.role === "admin") || wfRoles.includes("admin");
+    const isAdviser = Boolean(faculty.is_enrollment_adviser) || wfRoles.includes("enrollment_adviser");
+    const chkFaculty = document.getElementById("adminRoleCheckFaculty");
+    const chkPh = document.getElementById("adminRoleCheckPh");
+    const chkAdviser = document.getElementById("adminRoleCheckAdviser");
+    const chkQa = document.getElementById("adminRoleCheckQa");
+    const chkAssoc = document.getElementById("adminRoleCheckAssocDean");
+    const chkDean = document.getElementById("adminRoleCheckDean");
+    const chkStaff = document.getElementById("adminRoleCheckStaff");
+    const chkAdmin = document.getElementById("adminRoleCheckAdmin");
 
-    document.getElementById("adminRoleProgramGroup").style.display = isPh ? "block" : "none";
+    if (chkFaculty) { chkFaculty.checked = wfRoles.includes("review_committee") || (!wfRoles.includes("dean") && !wfRoles.includes("qa_head") && !wfRoles.includes("program_head")); chkFaculty.disabled = phOnly; }
+    if (chkPh) { chkPh.checked = isPh; chkPh.disabled = phOnly; }
+    if (chkAdviser) { chkAdviser.checked = isAdviser; chkAdviser.disabled = false; }
+    if (chkQa) { chkQa.checked = wfRoles.includes("qa_head"); chkQa.disabled = phOnly; }
+    if (chkAssoc) { chkAssoc.checked = wfRoles.includes("associate_dean"); chkAssoc.disabled = phOnly; }
+    if (chkDean) { chkDean.checked = wfRoles.includes("dean"); chkDean.disabled = phOnly; }
+    if (chkStaff) { chkStaff.checked = wfRoles.includes("staff") || (faculty.role === "staff"); chkStaff.disabled = phOnly; }
+    if (chkAdmin) { chkAdmin.checked = (faculty.role === "admin") || wfRoles.includes("admin"); chkAdmin.disabled = phOnly; }
+
+    const showProgs = isPh || isAdviser;
+    document.getElementById("adminRoleProgramGroup").style.display = showProgs ? "block" : "none";
+    const cuProgs = Array.isArray((window.CURRENT_USER || {}).program_codes) ? window.CURRENT_USER.program_codes : [];
     document.querySelectorAll('.admin-prog-check').forEach(chk => {
-      chk.checked = progs.includes(chk.value) || (isPh && progs.length === 0 && chk.value === "EE");
+      chk.checked = progs.includes(chk.value) || (showProgs && progs.length === 0 && chk.value === "EE");
+      chk.disabled = phOnly && !cuProgs.includes("*") && !cuProgs.includes(chk.value);
     });
 
     const titleInput = document.getElementById("adminRoleTitleInput");
     if (titleInput) {
-      titleInput.value = faculty.position_title || buildCombinedAdminTitle(wfRoles, progs);
+      titleInput.value = faculty.position_title || buildCombinedAdminTitle(isAdviser && !wfRoles.includes("enrollment_adviser") ? [...wfRoles, "enrollment_adviser"] : wfRoles, progs);
+      titleInput.readOnly = phOnly;
     }
   }
 
-  function toggleAdminPhProgs(checked) {
-    document.getElementById("adminRoleProgramGroup").style.display = checked ? "block" : "none";
-    if (checked) {
+  function toggleAdminPhProgs() {
+    const phChecked = Boolean(document.getElementById("adminRoleCheckPh")?.checked);
+    const advChecked = Boolean(document.getElementById("adminRoleCheckAdviser")?.checked);
+    const show = phChecked || advChecked;
+    document.getElementById("adminRoleProgramGroup").style.display = show ? "block" : "none";
+    if (show) {
       const anyChecked = Array.from(document.querySelectorAll('.admin-prog-check')).some(c => c.checked);
       if (!anyChecked) {
-        const ee = document.querySelector('.admin-prog-check[value="EE"]');
-        if (ee) ee.checked = true;
+        const firstEnabled = document.querySelector('.admin-prog-check:not(:disabled)');
+        if (firstEnabled) firstEnabled.checked = true;
       }
     }
     updateAdminMultiRoleTitle();
   }
 
   function updateAdminMultiRoleTitle() {
+    if (_isAdminRoleModalPhOnlyCaller()) return;
     const roles = [];
-    if (document.getElementById("adminRoleCheckPh").checked) roles.push("program_head");
-    if (document.getElementById("adminRoleCheckQa").checked) roles.push("qa_head");
-    if (document.getElementById("adminRoleCheckDean").checked) roles.push("dean");
-    else if (document.getElementById("adminRoleCheckAssocDean").checked) roles.push("associate_dean");
-    if (document.getElementById("adminRoleCheckStaff").checked) roles.push("staff");
-    if (document.getElementById("adminRoleCheckAdmin").checked) roles.push("admin");
-    if (document.getElementById("adminRoleCheckFaculty").checked) roles.push("review_committee");
+    if (document.getElementById("adminRoleCheckPh")?.checked) roles.push("program_head");
+    if (document.getElementById("adminRoleCheckAdviser")?.checked) roles.push("enrollment_adviser");
+    if (document.getElementById("adminRoleCheckQa")?.checked) roles.push("qa_head");
+    if (document.getElementById("adminRoleCheckDean")?.checked) roles.push("dean");
+    else if (document.getElementById("adminRoleCheckAssocDean")?.checked) roles.push("associate_dean");
+    if (document.getElementById("adminRoleCheckStaff")?.checked) roles.push("staff");
+    if (document.getElementById("adminRoleCheckAdmin")?.checked) roles.push("admin");
+    if (document.getElementById("adminRoleCheckFaculty")?.checked) roles.push("review_committee");
 
     const progs = [];
     document.querySelectorAll('.admin-prog-check:checked').forEach(c => progs.push(c.value));
@@ -23920,14 +23966,16 @@
       return;
     }
 
+    const isAdviser = Boolean(document.getElementById("adminRoleCheckAdviser")?.checked);
     const roles = [];
-    if (document.getElementById("adminRoleCheckFaculty").checked) roles.push("review_committee");
-    if (document.getElementById("adminRoleCheckPh").checked) roles.push("program_head");
-    if (document.getElementById("adminRoleCheckQa").checked) roles.push("qa_head");
-    if (document.getElementById("adminRoleCheckAssocDean").checked) roles.push("associate_dean");
-    if (document.getElementById("adminRoleCheckDean").checked) roles.push("dean");
-    if (document.getElementById("adminRoleCheckStaff").checked) roles.push("staff");
-    if (document.getElementById("adminRoleCheckAdmin").checked) roles.push("admin");
+    if (document.getElementById("adminRoleCheckFaculty")?.checked) roles.push("review_committee");
+    if (document.getElementById("adminRoleCheckPh")?.checked) roles.push("program_head");
+    if (isAdviser) roles.push("enrollment_adviser");
+    if (document.getElementById("adminRoleCheckQa")?.checked) roles.push("qa_head");
+    if (document.getElementById("adminRoleCheckAssocDean")?.checked) roles.push("associate_dean");
+    if (document.getElementById("adminRoleCheckDean")?.checked) roles.push("dean");
+    if (document.getElementById("adminRoleCheckStaff")?.checked) roles.push("staff");
+    if (document.getElementById("adminRoleCheckAdmin")?.checked) roles.push("admin");
 
     if (!roles.length) {
       alert("Please select at least one role.");
@@ -23948,12 +23996,16 @@
     try {
       const res = await fetch(`/api/admin/users/${encodeURIComponent(uname)}/update-role`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": window.CSRF_TOKEN || ""
+        },
         body: JSON.stringify({
           roles: roles,
           program_codes: progs,
           position_title: title,
-          is_admin: isAdmin
+          is_admin: isAdmin,
+          is_enrollment_adviser: isAdviser
         })
       });
       const data = await res.json();
@@ -33258,7 +33310,7 @@ bindGridKeyboardNavigation(document);
               </tr>
               <tr style="border-bottom:1px solid #f1f5f9; transition:background 0.15s;">
                 <td style="padding:9px 12px; text-align:center; vertical-align:middle;">
-                  <input type="checkbox" id="adminRoleCheckPh" value="program_head" onchange="toggleAdminPhProgs(this.checked)" style="cursor:pointer; width:16px; height:16px;" />
+                  <input type="checkbox" id="adminRoleCheckPh" value="program_head" onchange="toggleAdminPhProgs()" style="cursor:pointer; width:16px; height:16px;" />
                 </td>
                 <td style="padding:9px 12px; font-weight:600; color:#1e293b; vertical-align:middle;">
                   <label for="adminRoleCheckPh" style="cursor:pointer; display:flex; align-items:center; gap:8px; margin:0;">
@@ -33270,6 +33322,22 @@ bindGridKeyboardNavigation(document);
                 </td>
                 <td style="padding:9px 12px; font-size:0.76rem; color:#64748b; vertical-align:middle;">
                   Curriculum alignment &amp; syllabus endorsement
+                </td>
+              </tr>
+              <tr style="border-bottom:1px solid #f1f5f9; transition:background 0.15s;">
+                <td style="padding:9px 12px; text-align:center; vertical-align:middle;">
+                  <input type="checkbox" id="adminRoleCheckAdviser" value="enrollment_adviser" onchange="toggleAdminPhProgs()" style="cursor:pointer; width:16px; height:16px;" />
+                </td>
+                <td style="padding:9px 12px; font-weight:600; color:#1e293b; vertical-align:middle;">
+                  <label for="adminRoleCheckAdviser" style="cursor:pointer; display:flex; align-items:center; gap:8px; margin:0;">
+                    <span style="font-size:1.1rem;">🎓</span> Enrollment Adviser
+                  </label>
+                </td>
+                <td style="padding:9px 12px; text-align:center; vertical-align:middle;">
+                  <span class="badge" style="background:#e0e7ff; color:#3730a3; border:1px solid #c7d2fe; font-size:0.7rem; font-weight:700; padding:2px 8px; border-radius:12px;">Advising</span>
+                </td>
+                <td style="padding:9px 12px; font-size:0.76rem; color:#64748b; vertical-align:middle;">
+                  Unofficial TOR access, advising &amp; delinquency notices
                 </td>
               </tr>
               <tr style="border-bottom:1px solid #f1f5f9; transition:background 0.15s;">
@@ -33358,7 +33426,7 @@ bindGridKeyboardNavigation(document);
       </div>
 
       <div class="form-group" id="adminRoleProgramGroup" style="margin-bottom:14px; display:none; background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; padding:10px 12px;">
-        <label style="font-weight:700; color:#1e3a8a; font-size:0.8rem; margin-bottom:4px; display:block;">Program(s) Headed:</label>
+        <label style="font-weight:700; color:#1e3a8a; font-size:0.8rem; margin-bottom:4px; display:block;">Assigned Degree Program(s):</label>
         <div style="display:flex; flex-wrap:wrap; gap:8px 14px;">
           <label style="font-size:0.8rem; font-weight:600; cursor:pointer;"><input type="checkbox" class="admin-prog-check" value="EE" onchange="updateAdminMultiRoleTitle()" checked /> EE</label>
           <label style="font-size:0.8rem; font-weight:600; cursor:pointer;"><input type="checkbox" class="admin-prog-check" value="ECE" onchange="updateAdminMultiRoleTitle()" /> ECE</label>
@@ -34175,8 +34243,8 @@ bindGridKeyboardNavigation(document);
 <script src="{{ url_for('static', filename='idle_timeout.js') }}" defer></script>
 <script src="{{ url_for('static', filename='notifications_drawer.js') }}" defer></script>
 <script src="{{ url_for('static', filename='pwa-register.js') }}" defer></script>
-<script src="/static/semestral_report_ribbon.js?v=20261225d" defer></script>
-<script src="/static/student_monitoring.js?v=20261225d" defer></script>
+<script src="/static/semestral_report_ribbon.js?v=20261228a" defer></script>
+<script src="/static/student_monitoring.js?v=20261228a" defer></script>
 {% include "_firebase_web_sdk.html" %}
 </body>
 </html>

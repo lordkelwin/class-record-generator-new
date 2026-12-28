@@ -355,7 +355,14 @@ class TestStudentMonitoringAndModal(unittest.TestCase):
         db_persistence.init_db()
 
         self.dean = _user_dict("dean_user", "dean", "Dr. College Dean", workflow_roles=["dean"], program_codes=["*"])
+        self.assoc_dean = _user_dict("assoc_dean_u", "faculty", "Dr. Assoc Dean", workflow_roles=["associate_dean", "review_committee"], program_codes=["*"])
+        self.staff_u = _user_dict("staff_u", "staff", "Academic Staff", workflow_roles=["staff"], program_codes=["*"])
+        self.qa_only = _user_dict("qa_only_u", "faculty", "QA Only", workflow_roles=["qa_head", "review_committee"], program_codes=["*"])
         self.prog_head_ee = _user_dict("ph_bsee", "program_head", "Dr. BSEE Head", workflow_roles=["program_head"], program_codes=["BSEE"])
+        self.adviser_ee = _user_dict("adviser_bsee", "faculty", "Engr. Adviser EE", workflow_roles=["review_committee", "enrollment_adviser"], program_codes=["BSEE"])
+        self.adviser_ee["is_enrollment_adviser"] = True
+        self.adviser_ce = _user_dict("adviser_bsce", "enrollment_adviser", "Engr. Adviser CE", workflow_roles=["enrollment_adviser"], program_codes=["BSCE"])
+        self.adviser_ce["is_enrollment_adviser"] = True
         self.faculty_a = _user_dict("faculty_a", "faculty", "Engr. Faculty A", workflow_roles=["faculty"], program_codes=["BSEE"])
         self.faculty_b = _user_dict("faculty_b", "faculty", "Engr. Faculty B", workflow_roles=["faculty"], program_codes=["BSEE"])
         self.student_u = _user_dict("2025-00001", "student", "Dela Cruz, Juan", student_id="2025-00001")
@@ -372,6 +379,39 @@ class TestStudentMonitoringAndModal(unittest.TestCase):
                 "can_access_faculty_tools": True,
                 "is_staff": False,
             },
+            "assoc_dean_u": {
+                "username": "assoc_dean_u",
+                "password_hash": generate_password_hash("pw123456"),
+                "full_name": "Dr. Assoc Dean",
+                "role": "faculty",
+                "workflow_roles": ["associate_dean", "review_committee"],
+                "program_codes": ["*"],
+                "must_change_password": False,
+                "can_access_faculty_tools": True,
+                "is_staff": False,
+            },
+            "staff_u": {
+                "username": "staff_u",
+                "password_hash": generate_password_hash("pw123456"),
+                "full_name": "Academic Staff",
+                "role": "staff",
+                "workflow_roles": ["staff"],
+                "program_codes": ["*"],
+                "must_change_password": False,
+                "can_access_faculty_tools": False,
+                "is_staff": True,
+            },
+            "qa_only_u": {
+                "username": "qa_only_u",
+                "password_hash": generate_password_hash("pw123456"),
+                "full_name": "QA Only",
+                "role": "faculty",
+                "workflow_roles": ["qa_head", "review_committee"],
+                "program_codes": ["*"],
+                "must_change_password": False,
+                "can_access_faculty_tools": True,
+                "is_staff": False,
+            },
             "ph_bsee": {
                 "username": "ph_bsee",
                 "password_hash": generate_password_hash("pw123456"),
@@ -381,6 +421,30 @@ class TestStudentMonitoringAndModal(unittest.TestCase):
                 "program_codes": ["BSEE"],
                 "must_change_password": False,
                 "can_access_faculty_tools": True,
+                "is_staff": False,
+            },
+            "adviser_bsee": {
+                "username": "adviser_bsee",
+                "password_hash": generate_password_hash("pw123456"),
+                "full_name": "Engr. Adviser EE",
+                "role": "faculty",
+                "workflow_roles": ["review_committee", "enrollment_adviser"],
+                "is_enrollment_adviser": True,
+                "program_codes": ["BSEE"],
+                "must_change_password": False,
+                "can_access_faculty_tools": True,
+                "is_staff": False,
+            },
+            "adviser_bsce": {
+                "username": "adviser_bsce",
+                "password_hash": generate_password_hash("pw123456"),
+                "full_name": "Engr. Adviser CE",
+                "role": "enrollment_adviser",
+                "workflow_roles": ["enrollment_adviser"],
+                "is_enrollment_adviser": True,
+                "program_codes": ["BSCE"],
+                "must_change_password": False,
+                "can_access_faculty_tools": False,
                 "is_staff": False,
             },
             "faculty_a": {
@@ -470,7 +534,7 @@ class TestStudentMonitoringAndModal(unittest.TestCase):
 
         with open(sw_path, "r", encoding="utf-8") as f:
             sw = f.read()
-        self.assertIn("usep-obe-static-v7", sw)
+        self.assertIn("usep-obe-static-v8", sw)
         self.assertIn("no-store", sw)
 
         node_script = r"""
@@ -814,11 +878,11 @@ console.log('SRR_MODAL_SCROLL_LOCK_OK');
         self.assertIn("Warning", t2["delinquency_basis"])
         self.assertTrue(tor_a.get("residency_alert"), "Student spanning 2021-2022 to 2026-2027 should trigger residency_alert (>=5 yrs)")
 
-        # Student B: 3 failed attempts on Math 111 -> Dismissal / Under Advisement
+        # Student B: 3 failed attempts on Math 111 -> Dismissed from the Academic Unit
         tor_b = student_monitoring_engine.get_student_tor_record(
             self.dean, sid_b, courses_override=courses, students_override=students
         )
-        self.assertEqual(tor_b["current_delinquency"], "Dismissal / Under Advisement")
+        self.assertEqual(tor_b["current_delinquency"], "Dismissed from the Academic Unit")
         self.assertTrue(str(tor_b.get("delinquency_basis") or "").strip())
 
     # ------------------------------------------------------------------
@@ -982,17 +1046,29 @@ console.log('SRR_MODAL_SCROLL_LOCK_OK');
             )
             self.assertEqual(tor_good["current_delinquency"], "Good Standing")
 
-            # Faculty PUT -> 403
+            # Untagged Faculty -> 403 on transcript policy endpoints
             csrf_fac = self._set_session_for(self.faculty_a)
-            r_fac_get = self.client.get("/api/student-monitoring/policy")
-            self.assertEqual(r_fac_get.status_code, 200)
-            self.assertFalse(r_fac_get.get_json()["can_edit_policy"])
-            r_fac_put = self.client.put(
+            self.assertEqual(self.client.get("/api/student-monitoring/policy").status_code, 403)
+            self.assertEqual(
+                self.client.put(
+                    "/api/student-monitoring/policy",
+                    json={"warning_min_failed_pct": 10.0},
+                    headers={"X-CSRF-Token": csrf_fac},
+                ).status_code,
+                403,
+            )
+
+            # Enrollment Adviser GET policy -> 200 (read-only), PUT -> 403
+            csrf_adv = self._set_session_for(self.adviser_ee)
+            r_adv_get = self.client.get("/api/student-monitoring/policy")
+            self.assertEqual(r_adv_get.status_code, 200)
+            self.assertFalse(r_adv_get.get_json()["can_edit_policy"])
+            r_adv_put = self.client.put(
                 "/api/student-monitoring/policy",
                 json={"warning_min_failed_pct": 10.0},
-                headers={"X-CSRF-Token": csrf_fac},
+                headers={"X-CSRF-Token": csrf_adv},
             )
-            self.assertEqual(r_fac_put.status_code, 403)
+            self.assertEqual(r_adv_put.status_code, 403)
 
             # Student PUT -> 403
             csrf_stu = self._set_session_for(self.student_u)
@@ -1054,16 +1130,40 @@ console.log('SRR_MODAL_SCROLL_LOCK_OK');
             self.assertEqual(self.client.get("/api/student-monitoring/directory").status_code, 401)
             self.assertEqual(self.client.get("/api/student-monitoring/me").status_code, 401)
 
-            # Faculty A: only own section, 403 on Faculty B's student & export-summary
+            # Untagged Faculty A -> 403 on ALL transcript monitoring routes
             self._set_session_for(self.faculty_a)
-            r_fac_dir = self.client.get("/api/student-monitoring/directory")
-            self.assertEqual(r_fac_dir.status_code, 200)
-            self.assertIn("no-store", r_fac_dir.headers.get("Cache-Control", ""))
-            fac_ids = [s["student_id"] for s in r_fac_dir.get_json()["students"]]
-            self.assertEqual(fac_ids, [sid_a])
-            self.assertEqual(self.client.get(f"/api/student-monitoring/students/{sid_b}/tor").status_code, 403)
+            self.assertEqual(self.client.get("/api/student-monitoring/directory").status_code, 403)
+            self.assertEqual(self.client.get(f"/api/student-monitoring/students/{sid_a}/tor").status_code, 403)
+            self.assertEqual(self.client.get("/api/student-monitoring/export-summary?format=xlsx").status_code, 403)
+
+            # QA-Head-Only -> 403
+            self._set_session_for(self.qa_only)
+            self.assertEqual(self.client.get("/api/student-monitoring/directory").status_code, 403)
+
+            # Faculty tagged as Enrollment Adviser (BSEE): sees all BSEE students, blocked from BSCE & forged program filter
+            self._set_session_for(self.adviser_ee)
+            r_adv_dir = self.client.get("/api/student-monitoring/directory")
+            self.assertEqual(r_adv_dir.status_code, 200)
+            self.assertIn("no-store", r_adv_dir.headers.get("Cache-Control", ""))
+            adv_ids = sorted(s["student_id"] for s in r_adv_dir.get_json()["students"])
+            self.assertEqual(adv_ids, sorted([sid_a, sid_b]))
+            self.assertEqual(self.client.get("/api/student-monitoring/directory?program=BSCE").status_code, 403)
             self.assertEqual(self.client.get(f"/api/student-monitoring/students/{sid_ce}/tor").status_code, 403)
             self.assertEqual(self.client.get("/api/student-monitoring/export-summary?format=xlsx").status_code, 403)
+
+            # Standalone Enrollment Adviser (BSCE): sees only BSCE student
+            self._set_session_for(self.adviser_ce)
+            r_adv_ce_dir = self.client.get("/api/student-monitoring/directory")
+            self.assertEqual(r_adv_ce_dir.status_code, 200)
+            self.assertEqual([s["student_id"] for s in r_adv_ce_dir.get_json()["students"]], [sid_ce])
+            self.assertEqual(self.client.get(f"/api/student-monitoring/students/{sid_a}/tor").status_code, 403)
+
+            # Associate Dean & Staff: college-wide (all 3 students)
+            for college_u in (self.assoc_dean, self.staff_u):
+                self._set_session_for(college_u)
+                rc = self.client.get("/api/student-monitoring/directory")
+                self.assertEqual(rc.status_code, 200)
+                self.assertEqual(sorted(s["student_id"] for s in rc.get_json()["students"]), sorted([sid_a, sid_b, sid_ce]))
 
             # Program Head (BSEE): sees sid_a & sid_b, blocked from BSCE sid_ce
             self._set_session_for(self.prog_head_ee)
@@ -1632,12 +1732,16 @@ vm.runInThisContext(code, { filename: process.argv[1] });
         self.assertEqual([g["cohort_key"] for g in d_search["cohort_groups"]], ["2024-xxxxx"])
         self.assertEqual([s["student_id"] for s in d_search["cohort_groups"][0]["students"]], ["2024-01045"])
 
-        # RBAC isolation: faculty_a sees only own-course students grouped by cohort
-        d_fac = student_monitoring_engine.get_student_monitoring_directory(
-            self.faculty_a, courses_override=courses, students_override=students
+        # RBAC isolation: Enrollment Adviser (BSEE) sees all BSEE students grouped by cohort; untagged faculty blocked
+        with self.assertRaises(PermissionError):
+            student_monitoring_engine.get_student_monitoring_directory(
+                self.faculty_a, courses_override=courses, students_override=students
+            )
+        d_adv = student_monitoring_engine.get_student_monitoring_directory(
+            self.adviser_ee, courses_override=courses, students_override=students
         )
-        self.assertEqual([g["cohort_key"] for g in d_fac["cohort_groups"]], ["2026-xxxxx", "2024-xxxxx", "OTHER"])
-        self.assertEqual({s["student_id"] for s in d_fac["students"]}, {"2026-00012", "2024-01045", "LEGACY-99"})
+        self.assertEqual([g["cohort_key"] for g in d_adv["cohort_groups"]], ["2026-xxxxx", "2024-xxxxx", "2022-xxxxx", "2019-xxxxx", "OTHER"])
+        self.assertEqual({s["student_id"] for s in d_adv["students"]}, {s["student_id"] for s in d_newest["students"]})
 
         # XLSX export contains cohort labels & Remarks column
         xlsx_bytes = student_monitoring_exporter.export_program_monitoring_summary_xlsx(d_newest)
@@ -1748,13 +1852,13 @@ vm.runInThisContext(code, { filename: process.argv[1] });
 
         self.assertRegex(
             idx_html,
-            r"(?:theme_and_shell\.css\?v=20261225d|filename=['\"]theme_and_shell\.css['\"]\s*,\s*v=['\"]20261225d['\"])",
-            "templates/index.html must include v=20261225d cache-busting on theme_and_shell.css",
+            r"(?:theme_and_shell\.css\?v=20261228a|filename=['\"]theme_and_shell\.css['\"]\s*,\s*v=['\"]20261228a['\"])",
+            "templates/index.html must include v=20261228a cache-busting on theme_and_shell.css",
         )
         self.assertRegex(
             idx_html,
-            r"student_monitoring\.js\?v=20261225d",
-            "templates/index.html must include ?v=20261225d cache-busting on student_monitoring.js",
+            r"student_monitoring\.js\?v=20261228a",
+            "templates/index.html must include ?v=20261228a cache-busting on student_monitoring.js",
         )
 
         # Legacy tooltip bubble class must not appear anywhere in static/student_monitoring.js
@@ -2106,8 +2210,13 @@ vm.runInThisContext(code, { filename: process.argv[1] });
              patch.object(db_persistence, "get_student_survey_response_db", return_value=None):
 
             # Baseline: Ana is Irregular due to Failed EE 211 (5.00)
+            # Untagged faculty_a is blocked; adviser_ee (BSEE Enrollment Adviser) is allowed
+            with self.assertRaises(PermissionError):
+                student_monitoring_engine.get_student_tor_record(
+                    self.faculty_a, sid_a, courses_override=courses, students_override=students
+                )
             tor_base = student_monitoring_engine.get_student_tor_record(
-                self.faculty_a, sid_a, courses_override=courses, students_override=students
+                self.adviser_ee, sid_a, courses_override=courses, students_override=students
             )
             self.assertEqual(tor_base["standing"], "Irregular")
             self.assertTrue(tor_base["can_manage_manual_grades"])
@@ -2128,19 +2237,33 @@ vm.runInThisContext(code, { filename: process.argv[1] });
                 403,
             )
 
-            # Faculty A allowed on curriculum catalog & own student; blocked on Faculty B student -> 403
-            csrf_fac = self._set_session_for(self.faculty_a)
+            # Untagged Faculty A blocked -> 403
+            csrf_untagged = self._set_session_for(self.faculty_a)
+            self.assertEqual(self.client.get("/api/student-monitoring/curriculum-courses?program=BSEE").status_code, 403)
+            self.assertEqual(
+                self.client.post(
+                    f"/api/student-monitoring/students/{sid_a}/manual-grades",
+                    json={"course_code": "GE 111", "course_title": "Self", "units": 3, "academic_year": "2024-2025", "semester": "2nd Semester", "transmuted_grade": "1.50"},
+                    headers={"X-CSRF-Token": csrf_untagged},
+                ).status_code,
+                403,
+            )
+
+            # BSEE Enrollment Adviser allowed on curriculum catalog & BSEE students; BSCE adviser blocked -> 403
+            csrf_fac = self._set_session_for(self.adviser_ee)
             r_cat = self.client.get("/api/student-monitoring/curriculum-courses?program=BSEE")
             self.assertEqual(r_cat.status_code, 200)
             self.assertIn("no-store", r_cat.headers.get("Cache-Control", ""))
             self.assertGreater(len(r_cat.get_json().get("courses") or []), 0)
 
+            csrf_ce = self._set_session_for(self.adviser_ce)
             r_oob = self.client.post(
                 f"/api/student-monitoring/students/{sid_b}/manual-grades",
                 json={"course_code": "GE 111", "course_title": "Self", "units": 3, "academic_year": "2024-2025", "semester": "2nd Semester", "transmuted_grade": "1.50"},
-                headers={"X-CSRF-Token": csrf_fac},
+                headers={"X-CSRF-Token": csrf_ce},
             )
             self.assertEqual(r_oob.status_code, 403)
+            csrf_fac = self._set_session_for(self.adviser_ee)
 
             # Duplicate guard vs live Class Record -> 409
             r_dup_cr = self.client.post(
@@ -2230,7 +2353,7 @@ vm.runInThisContext(code, { filename: process.argv[1] });
             self.assertEqual(r_edit.status_code, 200)
             edited = r_edit.get_json()["entry"]
             self.assertEqual(edited["encoded_at_pst"], added_data["entry"]["encoded_at_pst"])
-            self.assertEqual(edited["updated_by_username"], self.faculty_a["username"])
+            self.assertEqual(edited["updated_by_username"], self.adviser_ee["username"])
             self.assertEqual(r_edit.get_json()["tor"]["cgwa"], 3.12)  # round((5.00+1.25)/2, 2) = 3.12 (banker's)
 
             # Student self-TOR sees manual grade read-only without survey gating
@@ -2251,11 +2374,11 @@ vm.runInThisContext(code, { filename: process.argv[1] });
             self.assertTrue(pdf_b.startswith(b"%PDF"))
             with zipfile.ZipFile(io.BytesIO(docx_b)) as zf:
                 doc_xml = zf.read("word/document.xml").decode("utf-8", errors="ignore")
-            self.assertIn("Manual / External", doc_xml)
+            self.assertIn("Manual Entry", doc_xml)
             self.assertIn("Source Legend", doc_xml)
 
             # Delete both manual entries -> returns student to original baseline Irregular state
-            csrf_fac = self._set_session_for(self.faculty_a)
+            csrf_fac = self._set_session_for(self.adviser_ee)
             r_del1 = self.client.delete(
                 f"/api/student-monitoring/students/{sid_a}/manual-grades/{inc_id}",
                 headers={"X-CSRF-Token": csrf_fac},
@@ -2279,6 +2402,199 @@ vm.runInThisContext(code, { filename: process.argv[1] });
             self.assertIn(tok, srr_js)
         self.assertIn("sm-src-badge", st_html)
         self.assertNotIn("open-add-grade", st_html)
+
+    # ------------------------------------------------------------------
+    # Test 13: Enrollment Adviser Provisioning, Non-Destructive Course
+    #          Exclude/Restore, Official OUR Delinquency Rules & 1:1 Notice Export
+    # ------------------------------------------------------------------
+    def test_13_adviser_provisioning_overrides_official_delinquency_and_notice_parity(self):
+        import delinquency_notice_exporter as dne
+        from docx import Document
+
+        # 1. User model provisioning & anti-escalation
+        standalone = {}
+        auth.apply_roles_to_user_dict(standalone, ["enrollment_adviser"], ["BSCE"])
+        self.assertEqual(standalone["role"], "enrollment_adviser")
+        self.assertTrue(standalone["is_enrollment_adviser"])
+        self.assertNotIn("review_committee", standalone["workflow_roles"])
+        self.assertTrue(auth.can_access_student_transcript(standalone))
+
+        fac_tagged = {}
+        auth.apply_roles_to_user_dict(fac_tagged, ["review_committee"], ["BSEE"], is_enrollment_adviser=True)
+        self.assertEqual(fac_tagged["role"], "faculty")
+        self.assertTrue(fac_tagged["is_enrollment_adviser"])
+        self.assertIn("review_committee", fac_tagged["workflow_roles"])
+        self.assertIn("enrollment_adviser", fac_tagged["workflow_roles"])
+        self.assertTrue(auth.can_access_student_transcript(fac_tagged))
+        self.assertFalse(auth.can_access_student_transcript(self.faculty_a))
+        self.assertFalse(auth.can_access_student_transcript(self.student_u))
+        self.assertFalse(auth.can_access_student_transcript(self.qa_only))
+
+        # Program Head can toggle enrollment_adviser inside own program via API, blocked on escalation/cross-program
+        users_copy = copy.deepcopy(self._users_map)
+        users_copy["faculty_ce"] = {
+            "username": "faculty_ce",
+            "password_hash": generate_password_hash("pw123456"),
+            "full_name": "Engr. CE Faculty",
+            "role": "faculty",
+            "workflow_roles": ["review_committee"],
+            "program_codes": ["BSCE"],
+            "is_enrollment_adviser": False,
+        }
+        with patch.object(auth, "_load_users", return_value=users_copy), \
+             patch.object(auth, "_save_users", lambda u: users_copy.update(u)), \
+             patch.object(auth.session_tracker, "is_session_revoked", return_value=False):
+            csrf_ph = self._set_session_for(self.prog_head_ee)
+            # Allowed: toggle adviser tag on BSEE faculty
+            r_ok = self.client.post(
+                "/api/admin/users/faculty_b/update-role",
+                json={"roles": ["review_committee", "enrollment_adviser"], "program_codes": ["BSEE"], "is_enrollment_adviser": True},
+                headers={"X-CSRF-Token": csrf_ph},
+            )
+            self.assertEqual(r_ok.status_code, 200)
+            self.assertTrue(r_ok.get_json()["user"]["is_enrollment_adviser"])
+            # Blocked: escalate to dean
+            r_esc = self.client.post(
+                "/api/admin/users/faculty_b/update-role",
+                json={"roles": ["review_committee", "dean"], "program_codes": ["BSEE"]},
+                headers={"X-CSRF-Token": csrf_ph},
+            )
+            self.assertEqual(r_esc.status_code, 403)
+            # Blocked: modify BSCE faculty
+            r_xprog = self.client.post(
+                "/api/admin/users/faculty_ce/update-role",
+                json={"roles": ["review_committee", "enrollment_adviser"], "program_codes": ["BSCE"], "is_enrollment_adviser": True},
+                headers={"X-CSRF-Token": csrf_ph},
+            )
+            self.assertEqual(r_xprog.status_code, 403)
+            # Blocked: self-assign via signature endpoint ignores role/tag keys
+            csrf_fac = self._set_session_for(self.faculty_a)
+            self.client.post(
+                "/api/user/signature",
+                json={"signature_data": "data:image/png;base64,AAA", "is_enrollment_adviser": True, "role": "admin"},
+                headers={"X-CSRF-Token": csrf_fac},
+            )
+            self.assertFalse(users_copy["faculty_a"].get("is_enrollment_adviser", False))
+            self.assertEqual(users_copy["faculty_a"]["role"], "faculty")
+
+        # 2. Non-destructive Class Record exclude/restore + Official OUR Delinquency + 1:1 Notice Export
+        sid_good = "2025-10001"
+        sid_warn = "2025-10002"
+        sid_prob = "2025-10003"
+        sid_dism = "2025-10004"
+
+        def _mk(sid, score):
+            return _make_student_entry(sid, "Test", sid[-4:], "BSEE 2A", raw_mid=score, raw_fin=score)
+
+        courses = [
+            _make_course_doc("n_c1", "EE 211", "Circuits 1", "2025-2026", "1st Semester", [_mk(sid_good, 85), _mk(sid_warn, 20), _mk(sid_prob, 20), _mk(sid_dism, 15)], program_code="BSEE", units=3.0),
+            _make_course_doc("n_c2", "EE 212", "Electronics 1", "2025-2026", "1st Semester", [_mk(sid_good, 85), _mk(sid_warn, 85), _mk(sid_prob, 20), _mk(sid_dism, 15)], program_code="BSEE", units=3.0),
+            _make_course_doc("n_c3", "Math 111", "Calculus 1", "2025-2026", "1st Semester", [_mk(sid_good, 85), _mk(sid_warn, 85), _mk(sid_prob, 20), _mk(sid_dism, 15)], program_code="BSEE", units=3.0),
+        ]
+        # 2nd consecutive term with 3 failed subjects -> Dismissed from the Academic Unit for sid_dism
+        courses += [
+            _make_course_doc("n_c4", "EE 221", "Circuits 2", "2025-2026", "2nd Semester", [_mk(sid_dism, 15)], program_code="BSEE", units=3.0),
+            _make_course_doc("n_c5", "EE 222", "Electronics 2", "2025-2026", "2nd Semester", [_mk(sid_dism, 15)], program_code="BSEE", units=3.0),
+            _make_course_doc("n_c6", "Math 121", "Calculus 2", "2025-2026", "2nd Semester", [_mk(sid_dism, 15)], program_code="BSEE", units=3.0),
+        ]
+        students = {s: _make_profile(s, f"Student {s[-4:]}", "BSEE 2A") for s in (sid_good, sid_warn, sid_prob, sid_dism)}
+
+        with patch.object(auth, "_load_users", return_value=self._users_map), \
+             patch.object(auth.session_tracker, "is_session_revoked", return_value=False), \
+             patch.object(student_monitoring_engine, "_load_all_courses_readonly", return_value=courses), \
+             patch.object(student_monitoring_engine, "_load_all_students_readonly", return_value=students):
+
+            csrf_adv = self._set_session_for(self.adviser_ee)
+
+            # Good Standing -> notice export rejected (400)
+            r_good_tor = self.client.get(f"/api/student-monitoring/students/{sid_good}/tor").get_json()
+            self.assertEqual(r_good_tor["delinquency_tier"], "Good Standing")
+            self.assertFalse(r_good_tor["is_delinquent"])
+            self.assertEqual(
+                self.client.post(
+                    f"/api/student-monitoring/students/{sid_good}/delinquency-notices/export",
+                    json={"format": "docx"},
+                    headers={"X-CSRF-Token": csrf_adv},
+                ).status_code,
+                400,
+            )
+
+            # Warning (33.3% failed) -> exclude failed EE 211 non-destructively -> becomes Good Standing & Regular!
+            r_warn_before = self.client.get(f"/api/student-monitoring/students/{sid_warn}/tor").get_json()
+            self.assertEqual(r_warn_before["delinquency_tier"], "Warning")
+            self.assertIn("warning_25_50", r_warn_before["delinquency_sub_bases"])
+            self.assertTrue(r_warn_before["is_delinquent"])
+
+            r_excl = self.client.post(
+                f"/api/student-monitoring/students/{sid_warn}/transcript-overrides",
+                json={"course_id": "n_c1", "course_code": "EE 211", "course_title": "Circuits 1", "units": 3.0, "academic_year": "2025-2026", "semester": "1st Semester", "transmuted_grade": "5.00", "reason": "Erroneous enrollment"},
+                headers={"X-CSRF-Token": csrf_adv},
+            )
+            self.assertEqual(r_excl.status_code, 201)
+            ov_id = r_excl.get_json()["override"]["override_id"]
+            tor_excl = r_excl.get_json()["tor"]
+            self.assertEqual(tor_excl["delinquency_tier"], "Good Standing")
+            self.assertEqual(tor_excl["standing"], "Regular")
+            self.assertEqual(tor_excl["removed_courses_count"], 1)
+            # Underlying live Class Record list was NOT mutated!
+            self.assertEqual(len(courses[0]["blueprint"]["students"]), 4)
+
+            # Restore excluded course -> reverts cleanly back to Warning
+            r_rest = self.client.delete(
+                f"/api/student-monitoring/students/{sid_warn}/transcript-overrides/{ov_id}",
+                headers={"X-CSRF-Token": csrf_adv},
+            )
+            self.assertEqual(r_rest.status_code, 200)
+            self.assertEqual(r_rest.get_json()["tor"]["delinquency_tier"], "Warning")
+            self.assertEqual(r_rest.get_json()["tor"]["removed_courses_count"], 0)
+
+            # Dismissed from the Academic Unit (100% failed & 3 subjects for 2 consecutive semesters)
+            r_dism_prev = self.client.get(f"/api/student-monitoring/students/{sid_dism}/delinquency-notices")
+            self.assertEqual(r_dism_prev.status_code, 200)
+            prev_json = r_dism_prev.get_json()
+            self.assertTrue(prev_json["is_delinquent"])
+            self.assertEqual(prev_json["preview_fields"]["delinquency_status"], "Dismissed from the Academic Unit")
+            self.assertIn("dismissed_100_pct", prev_json["preview_fields"]["delinquency_sub_bases"])
+            self.assertIn("dismissed_3_subjects_2_consec", prev_json["preview_fields"]["delinquency_sub_bases"])
+
+            # Export 1:1 DOCX & PDF notice (temp bytes in memory — zero disk pollution)
+            r_docx = self.client.post(
+                f"/api/student-monitoring/students/{sid_dism}/delinquency-notices/export",
+                json={"format": "docx", "guardian_name": "Parent Name", "advising_remarks": "Report to UGTO."},
+                headers={"X-CSRF-Token": csrf_adv},
+            )
+            self.assertEqual(r_docx.status_code, 200)
+            self.assertTrue(r_docx.headers.get("X-Notice-Id"))
+            self.assertTrue(r_docx.headers.get("X-Reference-No"))
+            self.assertTrue(r_docx.data.startswith(b"PK"))
+
+            # Diff generated DOCX against official template
+            orig_path = dne.resolve_template_path()
+            with zipfile.ZipFile(orig_path) as z_orig, zipfile.ZipFile(io.BytesIO(r_docx.data)) as z_gen:
+                self.assertEqual(z_orig.read("word/header1.xml"), z_gen.read("word/header1.xml"))
+                self.assertEqual(z_orig.read("word/footer1.xml"), z_gen.read("word/footer1.xml"))
+                self.assertIn("word/media/nsd_checked_lg.png", z_gen.namelist())
+                self.assertIn("word/media/nsd_checked_sm.png", z_gen.namelist())
+                self.assertEqual(z_orig.read("word/media/image1.png"), z_gen.read("word/media/image1.png"))
+            gen_doc = Document(io.BytesIO(r_docx.data))
+            full_txt = "\n".join(p.text for p in gen_doc.paragraphs)
+            self.assertIn(sid_dism, full_txt)
+            self.assertIn("Electrical Engineering", full_txt)
+            self.assertIn("DR. COLLEGE DEAN", full_txt.upper())
+            self.assertIn("Parent Name", full_txt)
+
+            # PDF export works & logs 2nd immutable issuance
+            r_pdf = self.client.post(
+                f"/api/student-monitoring/students/{sid_dism}/delinquency-notices/export",
+                json={"format": "pdf"},
+                headers={"X-CSRF-Token": csrf_adv},
+            )
+            self.assertEqual(r_pdf.status_code, 200)
+            self.assertTrue(r_pdf.data.startswith(b"%PDF-"))
+
+            # Immutable issuance history recorded on TOR
+            r_after_hist = self.client.get(f"/api/student-monitoring/students/{sid_dism}/tor").get_json()
+            self.assertEqual(r_after_hist["delinquency_notices_count"], 2)
 
 
 if __name__ == "__main__":

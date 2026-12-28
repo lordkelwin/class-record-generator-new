@@ -49,6 +49,8 @@ _ATTENDANCE_LIST_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
 _ASSESSMENT_UPLOADS_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
 _ASSESSMENT_UPLOAD_ITEM_CACHE: Dict[str, Tuple[float, int, Dict[str, Any]]] = {}
 _MANUAL_GRADES_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
+_TRANSCRIPT_OVERRIDES_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
+_DELINQUENCY_NOTICES_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
 _COURSE_CHUNK_META: Dict[str, int] = {}
 
 
@@ -155,6 +157,32 @@ def invalidate_manual_grades_cache(student_id: Optional[str] = None) -> None:
         _MANUAL_GRADES_CACHE.pop("__all__", None)
 
 
+def invalidate_transcript_overrides_cache(student_id: Optional[str] = None) -> None:
+    """Clears cached transcript override entries for student_id, or all when None."""
+    with _CACHE_LOCK:
+        if student_id is None:
+            _TRANSCRIPT_OVERRIDES_CACHE.clear()
+            return
+        sid = str(student_id or "").strip()
+        if sid:
+            _TRANSCRIPT_OVERRIDES_CACHE.pop(sid, None)
+            _TRANSCRIPT_OVERRIDES_CACHE.pop(sid.lower(), None)
+        _TRANSCRIPT_OVERRIDES_CACHE.pop("__all__", None)
+
+
+def invalidate_delinquency_notices_cache(student_id: Optional[str] = None) -> None:
+    """Clears cached delinquency notice entries for student_id, or all when None."""
+    with _CACHE_LOCK:
+        if student_id is None:
+            _DELINQUENCY_NOTICES_CACHE.clear()
+            return
+        sid = str(student_id or "").strip()
+        if sid:
+            _DELINQUENCY_NOTICES_CACHE.pop(sid, None)
+            _DELINQUENCY_NOTICES_CACHE.pop(sid.lower(), None)
+        _DELINQUENCY_NOTICES_CACHE.pop("__all__", None)
+
+
 def invalidate_all_caches() -> None:
     """Clears all Firestore in-memory TTL caches."""
     global _USERS_CACHE, _STUDENTS_CACHE, _ARCHIVED_CQI_CACHE
@@ -169,6 +197,8 @@ def invalidate_all_caches() -> None:
         _ASSESSMENT_UPLOADS_CACHE.clear()
         _ASSESSMENT_UPLOAD_ITEM_CACHE.clear()
         _MANUAL_GRADES_CACHE.clear()
+        _TRANSCRIPT_OVERRIDES_CACHE.clear()
+        _DELINQUENCY_NOTICES_CACHE.clear()
         _COURSE_CHUNK_META.clear()
 
 
@@ -325,6 +355,14 @@ def aggregate_course_surveys_from_dicts(
 # USERS CRUD (Firestore collection: app_users)
 # ==============================================================================
 
+def _derive_is_enrollment_adviser(data: Dict[str, Any]) -> bool:
+    if "is_enrollment_adviser" in data and data.get("is_enrollment_adviser") is not None:
+        return bool(data.get("is_enrollment_adviser"))
+    role = str(data.get("role") or "").strip().lower()
+    w_roles = {str(r).strip().lower() for r in (data.get("workflow_roles") or []) if str(r).strip()}
+    return role == "enrollment_adviser" or ("enrollment_adviser" in w_roles)
+
+
 def load_users_from_db() -> Dict[str, Dict[str, Any]]:
     global _USERS_CACHE
     db = _get_db()
@@ -341,6 +379,7 @@ def load_users_from_db() -> Dict[str, Dict[str, Any]]:
         data = snap.to_dict() or {}
         uname = str(data.get("username") or snap.id).strip()
         if uname:
+            data["is_enrollment_adviser"] = _derive_is_enrollment_adviser(data)
             out[uname] = data
     with _CACHE_LOCK:
         _USERS_CACHE = (time.monotonic() + DEFAULT_CACHE_TTL_SECONDS, db_ident, copy.deepcopy(out))
@@ -357,6 +396,7 @@ def save_user_to_db(u: Dict[str, Any]) -> None:
     payload.setdefault("created_at", now_iso)
     payload["updated_at"] = now_iso
     payload["username"] = username
+    payload["is_enrollment_adviser"] = _derive_is_enrollment_adviser(payload)
     db.collection("app_users").document(_safe_doc_id(username.lower())).set(payload)
     invalidate_users_cache()
 
@@ -398,6 +438,7 @@ def save_users_dict_to_db(users_dict: Dict[str, Dict[str, Any]], purge_missing: 
             continue
         payload = copy.deepcopy(u)
         payload["username"] = username
+        payload["is_enrollment_adviser"] = _derive_is_enrollment_adviser(payload)
         payload.setdefault("created_at", now_iso)
         payload["updated_at"] = now_iso
         batch.set(col.document(_safe_doc_id(username.lower())), payload)
@@ -2319,3 +2360,253 @@ def delete_student_manual_grade_db(entry_id: str) -> bool:
     if existed:
         invalidate_manual_grades_cache(student_id=sid or None)
     return bool(existed)
+
+
+# ==============================================================================
+# STUDENT TRANSCRIPT OVERRIDES (Firestore collection: student_transcript_overrides)
+# Non-destructive Class Record exclusions from Unofficial TOR & standing calc.
+# ==============================================================================
+
+def _normalize_fs_transcript_override(override: Dict[str, Any]) -> Dict[str, Any]:
+    import db_persistence as _dbp
+    return _dbp._normalize_student_transcript_override(dict(override or {}))
+
+
+def _sort_transcript_override_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    rows.sort(
+        key=lambda r: (
+            str(r.get("academic_year") or ""),
+            str(r.get("semester") or ""),
+            str(r.get("course_code") or ""),
+            str(r.get("removed_at_pst") or ""),
+            str(r.get("override_id") or ""),
+        )
+    )
+    return rows
+
+
+def list_student_transcript_overrides_db(student_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Lists transcript overrides from Firestore (case-insensitive trimmed student_id filter)."""
+    sid_low = ""
+    if student_id is not None:
+        sid = str(student_id or "").strip()
+        if not sid:
+            return []
+        sid_low = sid.lower()
+    cache_key = sid_low if sid_low else "__all__"
+    db = _get_db()
+    db_ident = id(db)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _TRANSCRIPT_OVERRIDES_CACHE.get(cache_key)
+        if cached is not None:
+            exp, cached_db_id, cached_rows = cached
+            if cached_db_id == db_ident and exp > now:
+                return copy.deepcopy(cached_rows)
+        all_cached = _TRANSCRIPT_OVERRIDES_CACHE.get("__all__")
+        if sid_low and all_cached is not None:
+            exp, cached_db_id, cached_all = all_cached
+            if cached_db_id == db_ident and exp > now:
+                filtered = [
+                    copy.deepcopy(r)
+                    for r in cached_all
+                    if str(r.get("student_id") or "").strip().lower() == sid_low
+                ]
+                _TRANSCRIPT_OVERRIDES_CACHE[sid_low] = (exp, db_ident, copy.deepcopy(filtered))
+                return filtered
+
+    all_rows: List[Dict[str, Any]] = []
+    for snap in db.collection("student_transcript_overrides").stream():
+        if not snap.exists:
+            continue
+        data = snap.to_dict() or {}
+        if not str(data.get("override_id") or "").strip():
+            data["override_id"] = snap.id
+        if not str(data.get("student_id") or "").strip():
+            continue
+        try:
+            norm = _normalize_fs_transcript_override(data)
+        except ValueError:
+            continue
+        all_rows.append(norm)
+
+    _sort_transcript_override_rows(all_rows)
+    expires_at = time.monotonic() + DEFAULT_CACHE_TTL_SECONDS
+    with _CACHE_LOCK:
+        _TRANSCRIPT_OVERRIDES_CACHE["__all__"] = (expires_at, db_ident, copy.deepcopy(all_rows))
+        if sid_low:
+            filtered = [
+                r for r in all_rows if str(r.get("student_id") or "").strip().lower() == sid_low
+            ]
+            _TRANSCRIPT_OVERRIDES_CACHE[sid_low] = (expires_at, db_ident, copy.deepcopy(filtered))
+            return copy.deepcopy(filtered)
+    return copy.deepcopy(all_rows)
+
+
+def get_student_transcript_override_db(override_id: str) -> Optional[Dict[str, Any]]:
+    """Fetches a single transcript override by override_id from Firestore."""
+    oid = str(override_id or "").strip()
+    if not oid:
+        return None
+    db = _get_db()
+    snap = db.collection("student_transcript_overrides").document(_safe_doc_id(oid)).get()
+    if not snap.exists:
+        return None
+    data = snap.to_dict() or {}
+    if not str(data.get("override_id") or "").strip():
+        data["override_id"] = oid
+    if not str(data.get("student_id") or "").strip():
+        return None
+    return _normalize_fs_transcript_override(data)
+
+
+def save_student_transcript_override_db(override: Dict[str, Any]) -> Dict[str, Any]:
+    """Inserts or updates a transcript override in Firestore `student_transcript_overrides`."""
+    payload = _normalize_fs_transcript_override(override)
+    db = _get_db()
+    ref = db.collection("student_transcript_overrides").document(_safe_doc_id(payload["override_id"]))
+    snap = ref.get()
+    old_sid = None
+    if snap.exists:
+        existing = snap.to_dict() or {}
+        old_sid = str(existing.get("student_id") or "").strip() or None
+        for k in ("removed_by_username", "removed_by_name", "removed_by_role", "removed_at_pst"):
+            if existing.get(k):
+                payload[k] = existing[k]
+    ref.set(payload)
+    invalidate_transcript_overrides_cache(student_id=payload["student_id"])
+    if old_sid and old_sid.lower() != payload["student_id"].lower():
+        invalidate_transcript_overrides_cache(student_id=old_sid)
+    return copy.deepcopy(payload)
+
+
+def delete_student_transcript_override_db(override_id: str) -> bool:
+    """Deletes a transcript override from Firestore `student_transcript_overrides`."""
+    oid = str(override_id or "").strip()
+    if not oid:
+        return False
+    db = _get_db()
+    ref = db.collection("student_transcript_overrides").document(_safe_doc_id(oid))
+    snap = ref.get()
+    existed = snap.exists
+    sid = (snap.to_dict() or {}).get("student_id") if existed else None
+    ref.delete()
+    if existed:
+        invalidate_transcript_overrides_cache(student_id=sid or None)
+    return bool(existed)
+
+
+# ==============================================================================
+# DELINQUENCY NOTICES (Firestore collection: delinquency_notices)
+# Immutable audit trail of issued Official Notices of Academic Delinquency.
+# ==============================================================================
+
+def _normalize_fs_delinquency_notice(notice: Dict[str, Any]) -> Dict[str, Any]:
+    import db_persistence as _dbp
+    return _dbp._normalize_delinquency_notice(dict(notice or {}))
+
+
+def _sort_delinquency_notice_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    rows.sort(
+        key=lambda r: (
+            str(r.get("issued_at_pst") or ""),
+            str(r.get("notice_id") or ""),
+        ),
+        reverse=True,
+    )
+    return rows
+
+
+def list_delinquency_notices_db(student_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Lists delinquency notices from Firestore (newest first, case-insensitive trimmed student_id)."""
+    sid_low = ""
+    if student_id is not None:
+        sid = str(student_id or "").strip()
+        if not sid:
+            return []
+        sid_low = sid.lower()
+    cache_key = sid_low if sid_low else "__all__"
+    db = _get_db()
+    db_ident = id(db)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _DELINQUENCY_NOTICES_CACHE.get(cache_key)
+        if cached is not None:
+            exp, cached_db_id, cached_rows = cached
+            if cached_db_id == db_ident and exp > now:
+                return copy.deepcopy(cached_rows)
+        all_cached = _DELINQUENCY_NOTICES_CACHE.get("__all__")
+        if sid_low and all_cached is not None:
+            exp, cached_db_id, cached_all = all_cached
+            if cached_db_id == db_ident and exp > now:
+                filtered = [
+                    copy.deepcopy(r)
+                    for r in cached_all
+                    if str(r.get("student_id") or "").strip().lower() == sid_low
+                ]
+                _DELINQUENCY_NOTICES_CACHE[sid_low] = (exp, db_ident, copy.deepcopy(filtered))
+                return filtered
+
+    all_rows: List[Dict[str, Any]] = []
+    for snap in db.collection("delinquency_notices").stream():
+        if not snap.exists:
+            continue
+        data = snap.to_dict() or {}
+        if not str(data.get("notice_id") or "").strip():
+            data["notice_id"] = snap.id
+        if not str(data.get("student_id") or "").strip():
+            continue
+        try:
+            norm = _normalize_fs_delinquency_notice(data)
+        except ValueError:
+            continue
+        all_rows.append(norm)
+
+    _sort_delinquency_notice_rows(all_rows)
+    expires_at = time.monotonic() + DEFAULT_CACHE_TTL_SECONDS
+    with _CACHE_LOCK:
+        _DELINQUENCY_NOTICES_CACHE["__all__"] = (expires_at, db_ident, copy.deepcopy(all_rows))
+        if sid_low:
+            filtered = [
+                r for r in all_rows if str(r.get("student_id") or "").strip().lower() == sid_low
+            ]
+            _DELINQUENCY_NOTICES_CACHE[sid_low] = (expires_at, db_ident, copy.deepcopy(filtered))
+            return copy.deepcopy(filtered)
+    return copy.deepcopy(all_rows)
+
+
+def get_delinquency_notice_db(notice_id: str) -> Optional[Dict[str, Any]]:
+    """Fetches a single delinquency notice by notice_id from Firestore."""
+    nid = str(notice_id or "").strip()
+    if not nid:
+        return None
+    db = _get_db()
+    snap = db.collection("delinquency_notices").document(_safe_doc_id(nid)).get()
+    if not snap.exists:
+        return None
+    data = snap.to_dict() or {}
+    if not str(data.get("notice_id") or "").strip():
+        data["notice_id"] = nid
+    if not str(data.get("student_id") or "").strip():
+        return None
+    return _normalize_fs_delinquency_notice(data)
+
+
+def save_delinquency_notice_db(notice: Dict[str, Any]) -> Dict[str, Any]:
+    """Inserts or updates a delinquency notice audit record in Firestore `delinquency_notices`."""
+    payload = _normalize_fs_delinquency_notice(notice)
+    db = _get_db()
+    ref = db.collection("delinquency_notices").document(_safe_doc_id(payload["notice_id"]))
+    snap = ref.get()
+    old_sid = None
+    if snap.exists:
+        existing = snap.to_dict() or {}
+        old_sid = str(existing.get("student_id") or "").strip() or None
+        for k in ("issued_by_username", "issued_by_name", "issued_by_role", "issued_at_pst"):
+            if existing.get(k):
+                payload[k] = existing[k]
+    ref.set(payload)
+    invalidate_delinquency_notices_cache(student_id=payload["student_id"])
+    if old_sid and old_sid.lower() != payload["student_id"].lower():
+        invalidate_delinquency_notices_cache(student_id=old_sid)
+    return copy.deepcopy(payload)

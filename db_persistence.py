@@ -429,6 +429,58 @@ def init_db() -> None:
             )
         """)
 
+        # 17. Student Transcript Overrides table (non-destructive course exclusions)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS student_transcript_overrides (
+                override_id TEXT PRIMARY KEY,
+                student_id TEXT NOT NULL,
+                action TEXT NOT NULL DEFAULT 'exclude',
+                course_id TEXT,
+                course_code TEXT NOT NULL,
+                course_title TEXT,
+                units REAL,
+                academic_year TEXT NOT NULL,
+                semester TEXT NOT NULL,
+                section TEXT,
+                transmuted_grade TEXT,
+                reason TEXT,
+                removed_by_username TEXT NOT NULL,
+                removed_by_name TEXT,
+                removed_by_role TEXT,
+                removed_at_pst TEXT NOT NULL,
+                extra_json TEXT
+            )
+        """)
+
+        # 18. Official Delinquency Notices audit log table
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS delinquency_notices (
+                notice_id TEXT PRIMARY KEY,
+                student_id TEXT NOT NULL,
+                student_name TEXT,
+                program_code TEXT,
+                academic_year TEXT,
+                semester TEXT,
+                delinquency_status TEXT NOT NULL,
+                delinquency_sub_bases_json TEXT,
+                advisory_action TEXT,
+                reference_no TEXT,
+                guardian_name TEXT,
+                guardian_address TEXT,
+                advising_remarks TEXT,
+                consultation_schedule TEXT,
+                dean_name TEXT,
+                college_name TEXT,
+                released_by TEXT,
+                export_format TEXT NOT NULL DEFAULT 'docx',
+                issued_by_username TEXT NOT NULL,
+                issued_by_name TEXT,
+                issued_by_role TEXT,
+                issued_at_pst TEXT NOT NULL,
+                extra_json TEXT
+            )
+        """)
+
         # Create helpful indexes
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cr_owner ON course_records(owner);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cr_code ON course_records(course_code);")
@@ -446,6 +498,8 @@ def init_db() -> None:
         cur.execute("CREATE INDEX IF NOT EXISTS idx_att_session_token ON attendance_sessions(session_token);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_au_course_id ON assessment_uploads(course_id);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_student_manual_grades_sid ON student_manual_grades(student_id);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_sto_sid ON student_transcript_overrides(student_id);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_dn_sid ON delinquency_notices(student_id);")
 
         # Dynamic schema migrations
         try:
@@ -3497,5 +3551,493 @@ def delete_student_manual_grade_db(entry_id: str) -> bool:
         cur = conn.execute("DELETE FROM student_manual_grades WHERE entry_id = ?", (eid,))
         conn.commit()
         return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+# ==============================================================================
+# STUDENT TRANSCRIPT OVERRIDES PERSISTENCE (SQLite + Firestore)
+# Non-destructive Class Record exclusions from Unofficial TOR & standing calc.
+# ==============================================================================
+
+_TRANSCRIPT_OVERRIDE_KNOWN_KEYS = frozenset({
+    "override_id",
+    "student_id",
+    "action",
+    "course_id",
+    "course_code",
+    "course_title",
+    "units",
+    "academic_year",
+    "semester",
+    "section",
+    "transmuted_grade",
+    "reason",
+    "removed_by_username",
+    "removed_by_name",
+    "removed_by_role",
+    "removed_at_pst",
+    "extra",
+    "extra_json",
+})
+
+
+def _normalize_student_transcript_override(override: Dict[str, Any]) -> Dict[str, Any]:
+    data = dict(override or {})
+    override_id = str(data.get("override_id") or f"sto_{secrets.token_hex(8)}").strip()
+    student_id = str(data.get("student_id") or "").strip()
+    if not student_id:
+        raise ValueError("student_id is required to save a transcript override.")
+
+    raw_units = data.get("units")
+    units: Optional[float] = None
+    if not isinstance(raw_units, bool) and raw_units not in (None, ""):
+        try:
+            units = float(raw_units)
+        except (TypeError, ValueError):
+            units = None
+
+    extra: Dict[str, Any] = {}
+    if data.get("extra_json") is not None:
+        extra.update(_parse_manual_grade_extra(data.get("extra_json")))
+    if data.get("extra") is not None:
+        extra.update(_parse_manual_grade_extra(data.get("extra")))
+    for k, v in data.items():
+        if k not in _TRANSCRIPT_OVERRIDE_KNOWN_KEYS:
+            extra[k] = v
+
+    return {
+        "override_id": override_id,
+        "student_id": student_id,
+        "action": str(data.get("action") or "exclude").strip() or "exclude",
+        "course_id": str(data.get("course_id") or "").strip(),
+        "course_code": str(data.get("course_code") or "").strip(),
+        "course_title": str(data.get("course_title") or "").strip(),
+        "units": units,
+        "academic_year": str(data.get("academic_year") or "").strip(),
+        "semester": str(data.get("semester") or "").strip(),
+        "section": str(data.get("section") or "").strip(),
+        "transmuted_grade": str(data.get("transmuted_grade") or "").strip(),
+        "reason": str(data.get("reason") or "").strip(),
+        "removed_by_username": str(data.get("removed_by_username") or "").strip(),
+        "removed_by_name": str(data.get("removed_by_name") or "").strip(),
+        "removed_by_role": str(data.get("removed_by_role") or "").strip(),
+        "removed_at_pst": str(data.get("removed_at_pst") or "").strip() or time_utils.now_iso(),
+        "extra": extra,
+    }
+
+
+def _row_to_student_transcript_override_dict(r: sqlite3.Row) -> Dict[str, Any]:
+    raw_units = r["units"]
+    units: Optional[float] = None
+    if raw_units not in (None, ""):
+        try:
+            units = float(raw_units)
+        except (TypeError, ValueError):
+            units = None
+    return {
+        "override_id": str(r["override_id"] or "").strip(),
+        "student_id": str(r["student_id"] or "").strip(),
+        "action": r["action"] or "exclude",
+        "course_id": r["course_id"] or "",
+        "course_code": r["course_code"] or "",
+        "course_title": r["course_title"] or "",
+        "units": units,
+        "academic_year": r["academic_year"] or "",
+        "semester": r["semester"] or "",
+        "section": r["section"] or "",
+        "transmuted_grade": r["transmuted_grade"] or "",
+        "reason": r["reason"] or "",
+        "removed_by_username": r["removed_by_username"] or "",
+        "removed_by_name": r["removed_by_name"] or "",
+        "removed_by_role": r["removed_by_role"] or "",
+        "removed_at_pst": r["removed_at_pst"] or "",
+        "extra": _parse_manual_grade_extra(r["extra_json"]),
+    }
+
+
+def list_student_transcript_overrides_db(student_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Lists transcript overrides (optionally filtered by student_id, case-insensitive trimmed)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.list_student_transcript_overrides_db(student_id=student_id)
+
+    init_db()
+    conn = get_db_connection()
+    try:
+        if student_id is not None:
+            sid = str(student_id or "").strip()
+            if not sid:
+                return []
+            rows = conn.execute(
+                """
+                SELECT * FROM student_transcript_overrides
+                WHERE LOWER(TRIM(student_id)) = LOWER(?)
+                ORDER BY academic_year ASC, semester ASC, course_code ASC, removed_at_pst ASC, override_id ASC
+                """,
+                (sid,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM student_transcript_overrides
+                ORDER BY academic_year ASC, semester ASC, course_code ASC, removed_at_pst ASC, override_id ASC
+                """
+            ).fetchall()
+        return [_row_to_student_transcript_override_dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def get_student_transcript_override_db(override_id: str) -> Optional[Dict[str, Any]]:
+    """Loads a single transcript override by override_id from SQLite (or Firestore)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.get_student_transcript_override_db(override_id)
+
+    oid = str(override_id or "").strip()
+    if not oid:
+        return None
+    init_db()
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT * FROM student_transcript_overrides WHERE override_id = ?", (oid,)
+        ).fetchone()
+        return _row_to_student_transcript_override_dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def save_student_transcript_override_db(override: Dict[str, Any]) -> Dict[str, Any]:
+    """Inserts or updates a student transcript override in SQLite (or Firestore)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.save_student_transcript_override_db(override)
+
+    norm = _normalize_student_transcript_override(override)
+    extra_json = json.dumps(norm["extra"], ensure_ascii=False) if norm["extra"] else "{}"
+    init_db()
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO student_transcript_overrides (
+                override_id, student_id, action, course_id, course_code,
+                course_title, units, academic_year, semester, section,
+                transmuted_grade, reason, removed_by_username, removed_by_name,
+                removed_by_role, removed_at_pst, extra_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(override_id) DO UPDATE SET
+                student_id = excluded.student_id,
+                action = excluded.action,
+                course_id = excluded.course_id,
+                course_code = excluded.course_code,
+                course_title = excluded.course_title,
+                units = excluded.units,
+                academic_year = excluded.academic_year,
+                semester = excluded.semester,
+                section = excluded.section,
+                transmuted_grade = excluded.transmuted_grade,
+                reason = excluded.reason,
+                extra_json = excluded.extra_json
+            """,
+            (
+                norm["override_id"],
+                norm["student_id"],
+                norm["action"],
+                norm["course_id"],
+                norm["course_code"],
+                norm["course_title"],
+                norm["units"],
+                norm["academic_year"],
+                norm["semester"],
+                norm["section"],
+                norm["transmuted_grade"],
+                norm["reason"],
+                norm["removed_by_username"],
+                norm["removed_by_name"],
+                norm["removed_by_role"],
+                norm["removed_at_pst"],
+                extra_json,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM student_transcript_overrides WHERE override_id = ?", (norm["override_id"],)
+        ).fetchone()
+        return _row_to_student_transcript_override_dict(row) if row else norm
+    finally:
+        conn.close()
+
+
+def delete_student_transcript_override_db(override_id: str) -> bool:
+    """Deletes a student transcript override by override_id from SQLite (or Firestore)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.delete_student_transcript_override_db(override_id)
+
+    oid = str(override_id or "").strip()
+    if not oid:
+        return False
+    init_db()
+    conn = get_db_connection()
+    try:
+        cur = conn.execute("DELETE FROM student_transcript_overrides WHERE override_id = ?", (oid,))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+# ==============================================================================
+# DELINQUENCY NOTICES PERSISTENCE (SQLite + Firestore)
+# Immutable audit trail of issued Official Notices of Academic Delinquency.
+# ==============================================================================
+
+_DELINQUENCY_NOTICE_KNOWN_KEYS = frozenset({
+    "notice_id",
+    "student_id",
+    "student_name",
+    "program_code",
+    "academic_year",
+    "semester",
+    "delinquency_status",
+    "delinquency_sub_bases",
+    "delinquency_sub_bases_json",
+    "advisory_action",
+    "reference_no",
+    "guardian_name",
+    "guardian_address",
+    "advising_remarks",
+    "consultation_schedule",
+    "dean_name",
+    "college_name",
+    "released_by",
+    "export_format",
+    "issued_by_username",
+    "issued_by_name",
+    "issued_by_role",
+    "issued_at_pst",
+    "extra",
+    "extra_json",
+})
+
+
+def _parse_str_list(raw_val: Any) -> List[str]:
+    if isinstance(raw_val, list):
+        return [str(x).strip() for x in raw_val if str(x).strip()]
+    if isinstance(raw_val, str) and raw_val.strip():
+        try:
+            parsed = json.loads(raw_val)
+            if isinstance(parsed, list):
+                return [str(x).strip() for x in parsed if str(x).strip()]
+        except Exception:
+            pass
+    return []
+
+
+def _normalize_delinquency_notice(notice: Dict[str, Any]) -> Dict[str, Any]:
+    data = dict(notice or {})
+    notice_id = str(data.get("notice_id") or f"dn_{secrets.token_hex(8)}").strip()
+    student_id = str(data.get("student_id") or "").strip()
+    if not student_id:
+        raise ValueError("student_id is required to save a delinquency notice.")
+
+    if data.get("delinquency_sub_bases") is not None:
+        sub_bases = _parse_str_list(data.get("delinquency_sub_bases"))
+    else:
+        sub_bases = _parse_str_list(data.get("delinquency_sub_bases_json"))
+
+    extra: Dict[str, Any] = {}
+    if data.get("extra_json") is not None:
+        extra.update(_parse_manual_grade_extra(data.get("extra_json")))
+    if data.get("extra") is not None:
+        extra.update(_parse_manual_grade_extra(data.get("extra")))
+    for k, v in data.items():
+        if k not in _DELINQUENCY_NOTICE_KNOWN_KEYS:
+            extra[k] = v
+
+    return {
+        "notice_id": notice_id,
+        "student_id": student_id,
+        "student_name": str(data.get("student_name") or "").strip(),
+        "program_code": str(data.get("program_code") or "").strip(),
+        "academic_year": str(data.get("academic_year") or "").strip(),
+        "semester": str(data.get("semester") or "").strip(),
+        "delinquency_status": str(data.get("delinquency_status") or "").strip(),
+        "delinquency_sub_bases": sub_bases,
+        "advisory_action": str(data.get("advisory_action") or "").strip(),
+        "reference_no": str(data.get("reference_no") or "").strip(),
+        "guardian_name": str(data.get("guardian_name") or "").strip(),
+        "guardian_address": str(data.get("guardian_address") or "").strip(),
+        "advising_remarks": str(data.get("advising_remarks") or "").strip(),
+        "consultation_schedule": str(data.get("consultation_schedule") or "").strip(),
+        "dean_name": str(data.get("dean_name") or "").strip(),
+        "college_name": str(data.get("college_name") or "").strip(),
+        "released_by": str(data.get("released_by") or "").strip(),
+        "export_format": str(data.get("export_format") or "docx").strip().lower() or "docx",
+        "issued_by_username": str(data.get("issued_by_username") or "").strip(),
+        "issued_by_name": str(data.get("issued_by_name") or "").strip(),
+        "issued_by_role": str(data.get("issued_by_role") or "").strip(),
+        "issued_at_pst": str(data.get("issued_at_pst") or "").strip() or time_utils.now_iso(),
+        "extra": extra,
+    }
+
+
+def _row_to_delinquency_notice_dict(r: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "notice_id": str(r["notice_id"] or "").strip(),
+        "student_id": str(r["student_id"] or "").strip(),
+        "student_name": r["student_name"] or "",
+        "program_code": r["program_code"] or "",
+        "academic_year": r["academic_year"] or "",
+        "semester": r["semester"] or "",
+        "delinquency_status": r["delinquency_status"] or "",
+        "delinquency_sub_bases": _parse_str_list(r["delinquency_sub_bases_json"]),
+        "advisory_action": r["advisory_action"] or "",
+        "reference_no": r["reference_no"] or "",
+        "guardian_name": r["guardian_name"] or "",
+        "guardian_address": r["guardian_address"] or "",
+        "advising_remarks": r["advising_remarks"] or "",
+        "consultation_schedule": r["consultation_schedule"] or "",
+        "dean_name": r["dean_name"] or "",
+        "college_name": r["college_name"] or "",
+        "released_by": r["released_by"] or "",
+        "export_format": r["export_format"] or "docx",
+        "issued_by_username": r["issued_by_username"] or "",
+        "issued_by_name": r["issued_by_name"] or "",
+        "issued_by_role": r["issued_by_role"] or "",
+        "issued_at_pst": r["issued_at_pst"] or "",
+        "extra": _parse_manual_grade_extra(r["extra_json"]),
+    }
+
+
+def list_delinquency_notices_db(student_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Lists issued delinquency notices (optionally filtered by student_id, newest first)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.list_delinquency_notices_db(student_id=student_id)
+
+    init_db()
+    conn = get_db_connection()
+    try:
+        if student_id is not None:
+            sid = str(student_id or "").strip()
+            if not sid:
+                return []
+            rows = conn.execute(
+                """
+                SELECT * FROM delinquency_notices
+                WHERE LOWER(TRIM(student_id)) = LOWER(?)
+                ORDER BY issued_at_pst DESC, notice_id DESC
+                """,
+                (sid,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM delinquency_notices
+                ORDER BY issued_at_pst DESC, notice_id DESC
+                """
+            ).fetchall()
+        return [_row_to_delinquency_notice_dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def get_delinquency_notice_db(notice_id: str) -> Optional[Dict[str, Any]]:
+    """Loads a single delinquency notice by notice_id from SQLite (or Firestore)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.get_delinquency_notice_db(notice_id)
+
+    nid = str(notice_id or "").strip()
+    if not nid:
+        return None
+    init_db()
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT * FROM delinquency_notices WHERE notice_id = ?", (nid,)
+        ).fetchone()
+        return _row_to_delinquency_notice_dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def save_delinquency_notice_db(notice: Dict[str, Any]) -> Dict[str, Any]:
+    """Inserts or updates a delinquency notice audit record in SQLite (or Firestore)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.save_delinquency_notice_db(notice)
+
+    norm = _normalize_delinquency_notice(notice)
+    sub_bases_json = json.dumps(norm["delinquency_sub_bases"], ensure_ascii=False)
+    extra_json = json.dumps(norm["extra"], ensure_ascii=False) if norm["extra"] else "{}"
+    init_db()
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO delinquency_notices (
+                notice_id, student_id, student_name, program_code, academic_year,
+                semester, delinquency_status, delinquency_sub_bases_json,
+                advisory_action, reference_no, guardian_name, guardian_address,
+                advising_remarks, consultation_schedule, dean_name, college_name,
+                released_by, export_format, issued_by_username, issued_by_name,
+                issued_by_role, issued_at_pst, extra_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(notice_id) DO UPDATE SET
+                student_id = excluded.student_id,
+                student_name = excluded.student_name,
+                program_code = excluded.program_code,
+                academic_year = excluded.academic_year,
+                semester = excluded.semester,
+                delinquency_status = excluded.delinquency_status,
+                delinquency_sub_bases_json = excluded.delinquency_sub_bases_json,
+                advisory_action = excluded.advisory_action,
+                reference_no = excluded.reference_no,
+                guardian_name = excluded.guardian_name,
+                guardian_address = excluded.guardian_address,
+                advising_remarks = excluded.advising_remarks,
+                consultation_schedule = excluded.consultation_schedule,
+                dean_name = excluded.dean_name,
+                college_name = excluded.college_name,
+                released_by = excluded.released_by,
+                export_format = excluded.export_format,
+                extra_json = excluded.extra_json
+            """,
+            (
+                norm["notice_id"],
+                norm["student_id"],
+                norm["student_name"],
+                norm["program_code"],
+                norm["academic_year"],
+                norm["semester"],
+                norm["delinquency_status"],
+                sub_bases_json,
+                norm["advisory_action"],
+                norm["reference_no"],
+                norm["guardian_name"],
+                norm["guardian_address"],
+                norm["advising_remarks"],
+                norm["consultation_schedule"],
+                norm["dean_name"],
+                norm["college_name"],
+                norm["released_by"],
+                norm["export_format"],
+                norm["issued_by_username"],
+                norm["issued_by_name"],
+                norm["issued_by_role"],
+                norm["issued_at_pst"],
+                extra_json,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM delinquency_notices WHERE notice_id = ?", (norm["notice_id"],)
+        ).fetchone()
+        return _row_to_delinquency_notice_dict(row) if row else norm
     finally:
         conn.close()

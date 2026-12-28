@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" sizes="192x192" href="{{ url_for('static', filename='icons/icon-192.png') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='usep-design-tokens.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css', v='20261225d') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css', v='20261228a') }}" />
   <style>
     body {
       background:
@@ -1736,7 +1736,7 @@
 
               const isManualEntry = Boolean(enr.is_manual || String(enr.source || "").toLowerCase() === "manual_external");
               const srcBadgeHtml = isManualEntry
-                ? `<span class="sm-src-badge is-manual-external">Manual / External</span>`
+                ? `<span class="sm-src-badge is-manual-external">Manual Entry</span>`
                 : `<span class="sm-src-badge is-class-record">Class Record</span>`;
               const manualMetaParts = [];
               if (isManualEntry && enr.source_institution) {
