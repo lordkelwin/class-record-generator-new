@@ -4743,10 +4743,21 @@ body.sm-body-scroll-lock {
     border-color: #34d399 !important;
     color: #dcfce7 !important;
   }
+  html[data-theme="dark"] .btn-warning {
+    background: #f59e0b !important;
+    border: 1px solid #fbbf24 !important;
+    color: #0f172a !important;
+    font-weight: 700;
+  }
+  html[data-theme="dark"] .btn-warning:hover:not(:disabled) {
+    background: #fbbf24 !important;
+    border-color: #fde68a !important;
+    color: #0f172a !important;
+  }
   html[data-theme="dark"] .btn-outline-warning {
     background: rgba(245, 158, 11, 0.14) !important;
-    border: 1px solid rgba(251, 191, 36, 0.45) !important;
-    color: #fcd34d !important;
+    border: 1px solid #f59e0b !important;
+    color: #fde68a !important;
   }
   html[data-theme="dark"] .btn-outline-warning:hover {
     background: rgba(245, 158, 11, 0.24) !important;
@@ -4832,6 +4843,26 @@ body.sm-body-scroll-lock {
     background: rgba(225, 29, 72, 0.28) !important;
     border: 1px solid rgba(251, 113, 133, 0.55) !important;
     color: #ffe4e6 !important;
+  }
+  html[data-theme="dark"] #wfActionButtons .btn-warning {
+    background: #f59e0b !important;
+    border: 1px solid #fbbf24 !important;
+    color: #0f172a !important;
+  }
+  html[data-theme="dark"] #wfActionButtons .btn-warning:hover:not(:disabled) {
+    background: #fbbf24 !important;
+    border-color: #fde68a !important;
+    color: #0f172a !important;
+  }
+  html[data-theme="dark"] #wfActionButtons .btn-outline-warning {
+    background: rgba(245, 158, 11, 0.14) !important;
+    border: 1px solid #f59e0b !important;
+    color: #fde68a !important;
+  }
+  html[data-theme="dark"] #wfActionButtons .btn-outline-warning:hover:not(:disabled) {
+    background: rgba(245, 158, 11, 0.24) !important;
+    border-color: #fbbf24 !important;
+    color: #fef3c7 !important;
   }
   html[data-theme="dark"] #wfActionButtons .btn-danger:hover:not(:disabled) {
     background: #be123c !important;
@@ -6526,7 +6557,12 @@ body.sm-body-scroll-lock {
   .ssr-modal-head button,
   .sp-unlock-sign-btn,
   .sp-unlock-survey-btn,
-  .srg-ack-bypass-overlay {
+  .srg-ack-bypass-overlay,
+  .srg-btn-bypass-request,
+  .srg-btn-bypass-withdraw,
+  .srg-btn-bypass-review,
+  .srg-btn-bypass-view,
+  .srg-bypass-ineligible-pill {
     display: none !important;
   }
 
@@ -7629,6 +7665,182 @@ html[data-theme="dark"] .sm-loa-conflict-box {
    ========================================================================== */
 
 /* --- 9A. Stepper Pills & Dean Authorized Bypass Summary Card --- */
+/* Global missing .btn-warning & .btn-outline-* definitions (Light Mode Base) */
+.btn-warning {
+  background: #f59e0b;
+  color: #0f172a;
+  border: 1px solid #d97706;
+  font-weight: 700;
+  box-shadow: 0 1px 2px rgba(217, 119, 6, 0.24);
+}
+
+.btn-warning:hover:not(:disabled) {
+  background: #d97706;
+  color: #0f172a;
+  border-color: #b45309;
+  box-shadow: 0 2px 6px rgba(180, 83, 9, 0.28);
+}
+
+.btn-warning:focus-visible {
+  outline: 2px solid #b45309;
+  outline-offset: 2px;
+}
+
+.btn-outline-warning {
+  background: #fffbeb;
+  color: #b45309;
+  border: 1px solid #f59e0b;
+  font-weight: 600;
+}
+
+.btn-outline-warning:hover:not(:disabled) {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #d97706;
+}
+
+.btn-outline-warning:focus-visible {
+  outline: 2px solid #d97706;
+  outline-offset: 2px;
+}
+
+.btn-outline-danger {
+  background: #fff1f2;
+  color: #be123c;
+  border: 1px solid #f43f5e;
+  font-weight: 600;
+}
+
+.btn-outline-danger:hover:not(:disabled) {
+  background: #ffe4e6;
+  color: #9f1239;
+  border-color: #e11d48;
+}
+
+.btn-outline-danger:focus-visible {
+  outline: 2px solid #e11d48;
+  outline-offset: 2px;
+}
+
+/* Bypass Action Buttons & Diagnostic Ineligibility Pill (Light Mode Base) */
+.srg-btn-bypass-request,
+.srg-btn-bypass-withdraw,
+.srg-btn-bypass-review,
+.srg-btn-bypass-view {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-weight: 700;
+  white-space: nowrap;
+  border-radius: var(--usep-radius-sm, 6px);
+  line-height: 1.25;
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease, transform 120ms ease;
+}
+
+.srg-btn-bypass-request {
+  background: #f59e0b;
+  color: #0f172a;
+  border: 1.5px solid #d97706;
+  box-shadow: 0 1px 4px rgba(217, 119, 6, 0.28);
+}
+
+.srg-btn-bypass-request:hover:not(:disabled) {
+  background: #d97706;
+  color: #0f172a;
+  border-color: #b45309;
+  box-shadow: 0 2px 8px rgba(180, 83, 9, 0.34);
+  transform: translateY(-1px);
+}
+
+.srg-btn-bypass-request:focus-visible {
+  outline: 2px solid #b45309;
+  outline-offset: 2px;
+}
+
+.srg-btn-bypass-withdraw {
+  background: #fff1f2;
+  color: #be123c;
+  border: 1.5px solid #f43f5e;
+}
+
+.srg-btn-bypass-withdraw:hover:not(:disabled) {
+  background: #ffe4e6;
+  color: #9f1239;
+  border-color: #e11d48;
+  transform: translateY(-1px);
+}
+
+.srg-btn-bypass-withdraw:focus-visible {
+  outline: 2px solid #e11d48;
+  outline-offset: 2px;
+}
+
+.srg-btn-bypass-review {
+  background: #4338ca;
+  color: #ffffff;
+  border: 1.5px solid #3730a3;
+  box-shadow: 0 1px 4px rgba(67, 56, 202, 0.26);
+}
+
+.srg-btn-bypass-review:hover:not(:disabled) {
+  background: #3730a3;
+  color: #ffffff;
+  border-color: #312e81;
+  box-shadow: 0 2px 8px rgba(49, 46, 129, 0.34);
+  transform: translateY(-1px);
+}
+
+.srg-btn-bypass-review:focus-visible {
+  outline: 2px solid #4338ca;
+  outline-offset: 2px;
+}
+
+.srg-btn-bypass-view {
+  background: #eef2ff;
+  color: #3730a3;
+  border: 1px solid #a5b4fc;
+}
+
+.srg-btn-bypass-view:hover:not(:disabled) {
+  background: #e0e7ff;
+  color: #312e81;
+  border-color: #818cf8;
+  transform: translateY(-1px);
+}
+
+.srg-btn-bypass-view:focus-visible {
+  outline: 2px solid #6366f1;
+  outline-offset: 2px;
+}
+
+.srg-btn-bypass-request:disabled,
+.srg-btn-bypass-withdraw:disabled,
+.srg-btn-bypass-review:disabled,
+.srg-btn-bypass-view:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+.srg-bypass-ineligible-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px dashed #94a3b8;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.3;
+  max-width: 100%;
+  cursor: help;
+}
+
 .wf-bypass-pill {
   display: inline-flex;
   align-items: center;
@@ -8304,6 +8516,78 @@ html[data-theme="dark"] .sm-loa-conflict-box {
 
 /* --- 9D. Dark Mode (@media screen ONLY) --- */
 @media screen {
+html[data-theme="dark"] .srg-btn-bypass-request,
+html[data-theme="dark"] #wfActionButtons .srg-btn-bypass-request,
+html[data-theme="dark"] #studentAcknowledgmentCard .srg-btn-bypass-request {
+  background: #f59e0b !important;
+  color: #0f172a !important;
+  border: 1.5px solid #fbbf24 !important;
+  box-shadow: 0 2px 8px rgba(245, 158, 11, 0.25) !important;
+}
+
+html[data-theme="dark"] .srg-btn-bypass-request:hover:not(:disabled),
+html[data-theme="dark"] #wfActionButtons .srg-btn-bypass-request:hover:not(:disabled),
+html[data-theme="dark"] #studentAcknowledgmentCard .srg-btn-bypass-request:hover:not(:disabled) {
+  background: #fbbf24 !important;
+  color: #0f172a !important;
+  border-color: #fde68a !important;
+}
+
+html[data-theme="dark"] .srg-btn-bypass-withdraw,
+html[data-theme="dark"] #wfActionButtons .srg-btn-bypass-withdraw,
+html[data-theme="dark"] #studentAcknowledgmentCard .srg-btn-bypass-withdraw {
+  background: rgba(225, 29, 72, 0.16) !important;
+  color: #fecdd3 !important;
+  border: 1.5px solid rgba(251, 113, 133, 0.65) !important;
+}
+
+html[data-theme="dark"] .srg-btn-bypass-withdraw:hover:not(:disabled),
+html[data-theme="dark"] #wfActionButtons .srg-btn-bypass-withdraw:hover:not(:disabled),
+html[data-theme="dark"] #studentAcknowledgmentCard .srg-btn-bypass-withdraw:hover:not(:disabled) {
+  background: #be123c !important;
+  color: #fff1f2 !important;
+  border-color: #fb7185 !important;
+}
+
+html[data-theme="dark"] .srg-btn-bypass-review,
+html[data-theme="dark"] #wfActionButtons .srg-btn-bypass-review,
+html[data-theme="dark"] #studentAcknowledgmentCard .srg-btn-bypass-review {
+  background: #4f46e5 !important;
+  color: #f8fafc !important;
+  border: 1.5px solid #818cf8 !important;
+  box-shadow: 0 2px 8px rgba(79, 70, 229, 0.30) !important;
+}
+
+html[data-theme="dark"] .srg-btn-bypass-review:hover:not(:disabled),
+html[data-theme="dark"] #wfActionButtons .srg-btn-bypass-review:hover:not(:disabled),
+html[data-theme="dark"] #studentAcknowledgmentCard .srg-btn-bypass-review:hover:not(:disabled) {
+  background: #6366f1 !important;
+  color: #ffffff !important;
+  border-color: #a5b4fc !important;
+}
+
+html[data-theme="dark"] .srg-btn-bypass-view,
+html[data-theme="dark"] #wfActionButtons .srg-btn-bypass-view,
+html[data-theme="dark"] #studentAcknowledgmentCard .srg-btn-bypass-view {
+  background: rgba(99, 102, 241, 0.18) !important;
+  color: #e0e7ff !important;
+  border: 1px solid rgba(129, 140, 248, 0.55) !important;
+}
+
+html[data-theme="dark"] .srg-btn-bypass-view:hover:not(:disabled),
+html[data-theme="dark"] #wfActionButtons .srg-btn-bypass-view:hover:not(:disabled),
+html[data-theme="dark"] #studentAcknowledgmentCard .srg-btn-bypass-view:hover:not(:disabled) {
+  background: rgba(99, 102, 241, 0.30) !important;
+  color: #ffffff !important;
+  border-color: #a5b4fc !important;
+}
+
+html[data-theme="dark"] .srg-bypass-ineligible-pill {
+  background: rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+  border-color: rgba(148, 163, 184, 0.5);
+}
+
 html[data-theme="dark"] .wf-bypass-pill {
   background: #1e293b;
   color: #e2e8f0;
@@ -8676,5 +8960,19 @@ html[data-theme="dark"] .ssr-loa-card {
   .wf-bypass-pill {
     font-size: 0.66rem;
     padding: 2px 7px;
+  }
+
+  .srg-btn-bypass-request,
+  .srg-btn-bypass-withdraw,
+  .srg-btn-bypass-review,
+  .srg-btn-bypass-view {
+    white-space: normal;
+    text-align: center;
+    max-width: 100%;
+  }
+
+  .srg-bypass-ineligible-pill {
+    font-size: 0.68rem;
+    padding: 3px 8px;
   }
 }

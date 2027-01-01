@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" sizes="192x192" href="{{ url_for('static', filename='icons/icon-192.png') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='usep-design-tokens.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='iga_cdio_dashboards.css') }}" />
-  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css', v='20261229b') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css', v='20270101a') }}" />
   <script src="/static/auth_session_cleanup.js"></script>
   <style>
     :root {
@@ -8922,7 +8922,9 @@
   function computeWorkflowSyncHash(wf) {
     if (!wf) return "";
     const st = wf.student_ack_stats || {};
-    return `${wf.status || ''}:${(wf.signatures || []).length}:${(wf.student_acknowledgments || []).length}:${Boolean(wf.is_locked ?? wf.locked)}:${st.total_acknowledged ?? ''}:${st.total_students ?? ''}:${Boolean(wf.change_detected)}:${wf.diff_count ?? 0}:${(wf.change_bypass_log || []).length}`;
+    const bStatus = wf.bypass_status || (wf.ack_bypass && wf.ack_bypass.bypass_status) || "";
+    const canReq = wf.can_request_bypass ?? wf.can_request_ack_bypass ?? "";
+    return `${wf.status || ''}:${(wf.signatures || []).length}:${(wf.student_acknowledgments || []).length}:${Boolean(wf.is_locked ?? wf.locked)}:${st.total_acknowledged ?? ''}:${st.total_students ?? ''}:${Boolean(wf.change_detected)}:${wf.diff_count ?? 0}:${(wf.change_bypass_log || []).length}:${bStatus}:${Boolean(wf.approved_under_ack_bypass)}:${canReq}`;
   }
 
   function getCurrentCoursePayload() {
@@ -18123,26 +18125,70 @@
   }
 
   /**
+   * Normalized Admin role check delegating to SyllabusReviewGuard.isAdminUser with exact inline fallback.
+   * Strictly false for students and non-admin roles.
+   */
+  function _isAdminUserNormalized(u) {
+    if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.isAdminUser === "function") {
+      return window.SyllabusReviewGuard.isAdminUser(u);
+    }
+    if (!u || typeof u !== "object") return false;
+    const role = String(u.role || "").trim().toLowerCase();
+    if (role === "student") return false;
+    if (["admin", "superadmin", "college_admin"].includes(role)) return true;
+    if (Boolean(u.is_admin)) return true;
+    if (Array.isArray(u.workflow_roles) && u.workflow_roles.some(r => String(r).trim().toLowerCase() === "admin")) return true;
+    if (Array.isArray(u.roles) && u.roles.some(r => String(r).trim().toLowerCase() === "admin")) return true;
+    return false;
+  }
+
+  /**
    * Normalize FM-USeP-MID-07 student acknowledgment stats consistently with backend integer threshold (>= 80%).
+   * Handles string percentages (e.g. "65.2%"), decimal ratios (e.g. 0.65 -> 65.0), and keeps total=0 ineligible.
    */
   function normalizeStudentAckStats(rawStats, wf, fallbackRoster) {
     const s = rawStats || {};
-    const ackList = (wf && wf.student_acknowledgments) || (blueprint && blueprint.student_acknowledgments) || [];
-    const rosterList = Array.isArray(fallbackRoster) ? fallbackRoster : ((blueprint && blueprint.students) || []);
-    const total = s.total_students != null ? Number(s.total_students) : (rosterList.length || ackList.length || 0);
+    const ackList = (wf && wf.student_acknowledgments) || (typeof blueprint !== "undefined" && blueprint && blueprint.student_acknowledgments) || [];
+    const rosterList = Array.isArray(fallbackRoster) ? fallbackRoster : ((typeof blueprint !== "undefined" && blueprint && blueprint.students) || []);
+    const totalRaw = s.total_students != null ? Number(s.total_students) : (rosterList.length || ackList.length || 0);
+    const total = Number.isFinite(totalRaw) && totalRaw > 0 ? Math.floor(totalRaw) : 0;
     const hasAckFlags = Array.isArray(fallbackRoster) && fallbackRoster.some(r => r && typeof r.is_acknowledged === "boolean");
-    const acked = s.total_acknowledged != null
+    const ackedRaw = s.total_acknowledged != null
       ? Number(s.total_acknowledged)
       : (hasAckFlags ? fallbackRoster.filter(r => r.is_acknowledged).length : ackList.length);
+    const acked = Number.isFinite(ackedRaw) && ackedRaw > 0 ? Math.floor(ackedRaw) : 0;
     const minRequired = s.min_required != null
       ? Number(s.min_required)
       : (total > 0 ? Math.max(1, Math.floor((total * 80 + 99) / 100)) : 0);
-    const meetsThreshold = typeof s.meets_threshold === "boolean"
-      ? s.meets_threshold
-      : (total > 0 && acked * 100 >= total * 80);
-    const percentage = s.percentage != null
-      ? Number(s.percentage)
-      : (total > 0 ? Math.round((acked / total) * 1000) / 10 : 0);
+    const meetsThreshold = total > 0 && (
+      typeof s.meets_threshold === "boolean"
+        ? s.meets_threshold
+        : (acked * 100 >= total * 80)
+    );
+
+    let percentage = 0;
+    if (s.percentage != null && s.percentage !== "") {
+      const rawStr = String(s.percentage).trim();
+      const hasPctSign = rawStr.endsWith("%");
+      const parsed = Number.parseFloat(hasPctSign ? rawStr.slice(0, -1).trim() : rawStr);
+      if (Number.isFinite(parsed)) {
+        percentage = parsed;
+        if (!hasPctSign && percentage > 0 && percentage <= 1 && total > 1 && acked > 0) {
+          const expectedPct = (acked / total) * 100;
+          const asRatioDiff = Math.abs(percentage * 100 - expectedPct);
+          const asPctDiff = Math.abs(percentage - expectedPct);
+          if (percentage < 1 ? asRatioDiff <= asPctDiff : acked === total) {
+            percentage = percentage * 100;
+          }
+        }
+        percentage = Math.round(percentage * 10) / 10;
+      } else {
+        percentage = total > 0 ? Math.round((acked / total) * 1000) / 10 : 0;
+      }
+    } else {
+      percentage = total > 0 ? Math.round((acked / total) * 1000) / 10 : 0;
+    }
+
     return {
       total_students: total,
       total_acknowledged: acked,
@@ -18150,6 +18196,110 @@
       min_required: minRequired,
       meets_threshold: meetsThreshold,
       pending_count: Math.max(0, total - acked),
+    };
+  }
+
+  /**
+   * Authoritative client-side resolver for FM-USeP-MID-07 bypass UI state across all 3 surfaces.
+   * Prefers server-computed permission booleans & block reason with safe normalized local fallbacks.
+   */
+  function _resolveAckBypassState(wfInput, itemInput, ackStatsInput, userInput) {
+    const w = wfInput || {};
+    const item = itemInput || {};
+    const user = userInput || window.CURRENT_USER || (typeof currentUser !== "undefined" ? currentUser : null);
+    const isAdmin = _isAdminUserNormalized(user);
+    const status = String(w.status || item.status || "draft");
+    const rawAb = item.ack_bypass || w.ack_bypass || item.bypass_request || w.bypass_request || null;
+    const cycleMismatch = Boolean(
+      rawAb && rawAb.cycle != null && w.cycle != null && Number(rawAb.cycle) !== Number(w.cycle)
+    );
+    const ab = cycleMismatch ? null : rawAb;
+    const approvedUnderBypass = Boolean(item.approved_under_ack_bypass || w.approved_under_ack_bypass);
+    const rawStatus = String(
+      item.bypass_status || w.bypass_status || (ab && ab.bypass_status) || ""
+    ).trim().toLowerCase();
+    const bypassStatus = (rawStatus && rawStatus !== "none")
+      ? rawStatus
+      : (approvedUnderBypass ? "authorized_by_program_head" : "none");
+    const hasAuthorizedBypass = Boolean(bypassStatus === "authorized_by_program_head" || approvedUnderBypass);
+    const isPending = bypassStatus === "pending_program_head";
+    const isRejected = bypassStatus === "rejected_by_program_head";
+    const isWithdrawn = bypassStatus === "withdrawn";
+    const ackStats = ackStatsInput || null;
+    const meetsThreshold = Boolean(ackStats && ackStats.meets_threshold);
+
+    const canReq = (typeof item.can_request_bypass === "boolean")
+      ? item.can_request_bypass
+      : (typeof w.can_request_bypass === "boolean")
+        ? w.can_request_bypass
+        : (typeof item.can_request_ack_bypass === "boolean")
+          ? item.can_request_ack_bypass
+          : (typeof w.can_request_ack_bypass === "boolean")
+            ? w.can_request_ack_bypass
+            : Boolean(isAdmin && status === "for_student_acknowledgment" && !meetsThreshold && !hasAuthorizedBypass && !isPending);
+
+    const canWithdraw = (typeof item.can_withdraw_bypass === "boolean")
+      ? item.can_withdraw_bypass
+      : (typeof w.can_withdraw_bypass === "boolean")
+        ? w.can_withdraw_bypass
+        : Boolean(isAdmin && status === "for_student_acknowledgment" && isPending);
+
+    const canReview = (typeof item.can_review_bypass === "boolean")
+      ? item.can_review_bypass
+      : (typeof w.can_review_bypass === "boolean")
+        ? w.can_review_bypass
+        : (typeof item.can_review_ack_bypass === "boolean")
+          ? item.can_review_ack_bypass
+          : (typeof w.can_review_ack_bypass === "boolean")
+            ? w.can_review_ack_bypass
+            : Boolean(isPending && item.action_type === "ack_bypass_review");
+
+    let blockReason = String(item.bypass_block_reason || w.bypass_block_reason || "").trim();
+    if (!blockReason && isAdmin && !canReq) {
+      if (isPending) {
+        blockReason = "Bypass request is currently Pending Program Head Authorization.";
+      } else if (hasAuthorizedBypass) {
+        blockReason = "Bypass already authorized by Program Head.";
+      } else if (status === "approved") {
+        blockReason = "Syllabus is already Approved & Locked.";
+      } else if (status === "for_dean_approval") {
+        blockReason = "Syllabus is already in the Dean's Approval queue.";
+      } else if (status !== "for_student_acknowledgment") {
+        blockReason = `Bypass unavailable: syllabus is at '${w.status_label || status}' (must reach Student Acknowledgment first).`;
+      } else if (meetsThreshold && ackStats) {
+        blockReason = `Bypass not needed: ${ackStats.total_acknowledged}/${ackStats.total_students} (${ackStats.percentage}%) already meets the ≥ 80% threshold.`;
+      } else {
+        blockReason = "Bypass unavailable at this workflow stage.";
+      }
+    }
+
+    let shortReason = "";
+    if (isAdmin && !canReq && !isPending && !hasAuthorizedBypass && blockReason) {
+      if (status === "approved") shortReason = "Bypass N/A: Approved";
+      else if (status === "for_dean_approval") shortReason = "Bypass N/A: At Dean";
+      else if (meetsThreshold && ackStats) shortReason = `Bypass N/A: ${ackStats.percentage}% ≥ 80%`;
+      else if (status === "draft") shortReason = "Bypass N/A: Draft";
+      else if (status === "returned") shortReason = "Bypass N/A: Returned";
+      else if (status !== "for_student_acknowledgment") shortReason = `Bypass N/A: ${w.status_label || "Pre-Ack"}`;
+      else shortReason = "Bypass Unavailable";
+    }
+
+    return {
+      isAdmin,
+      status,
+      ab,
+      bypassStatus,
+      approvedUnderBypass,
+      hasAuthorizedBypass,
+      isPending,
+      isRejected,
+      isWithdrawn,
+      meetsThreshold,
+      canReq,
+      canWithdraw,
+      canReview,
+      blockReason,
+      shortReason,
     };
   }
 
@@ -18373,21 +18523,45 @@
           const totalEnrolled = ackStats.total_students;
           const totalAck = ackStats.total_acknowledged;
           const pendingCount = ackStats.pending_count;
-          const ackBypass = wf.ack_bypass || null;
+          const bsStep = _resolveAckBypassState(wf, null, ackStats);
           const bypassPillHtml = (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.renderAckBypassBadgeHtml === "function")
-            ? window.SyllabusReviewGuard.renderAckBypassBadgeHtml(ackBypass, ackStats, wf.approved_under_ack_bypass)
+            ? window.SyllabusReviewGuard.renderAckBypassBadgeHtml(bsStep.ab || wf.ack_bypass, ackStats, bsStep.approvedUnderBypass)
             : "";
+          const cidAttrStep = escapeHtml(currentCourseId || "").replace(/'/g, "\\'");
+          let stepBypassCtrlHtml = "";
+          if (currentCourseId) {
+            if (bsStep.isPending) {
+              if (bsStep.isAdmin) {
+                stepBypassCtrlHtml += `<br><button type="button" class="btn btn-sm srg-btn-bypass-view wf-bypass-step-btn" onclick="event.stopPropagation();if(window.SyllabusReviewGuard&&window.SyllabusReviewGuard.openAckBypassDetailsModal){window.SyllabusReviewGuard.openAckBypassDetailsModal('${cidAttrStep}');}">👁️ View Status</button>`;
+              }
+              if (bsStep.canWithdraw) {
+                stepBypassCtrlHtml += ` <button type="button" class="btn btn-sm srg-btn-bypass-withdraw wf-bypass-step-btn" onclick="event.stopPropagation();if(window.SyllabusReviewGuard){window.SyllabusReviewGuard.withdrawAckBypass('${cidAttrStep}');}">↩️ Withdraw</button>`;
+              }
+              if (bsStep.canReview) {
+                stepBypassCtrlHtml += `<br><button type="button" class="btn btn-sm srg-btn-bypass-review wf-bypass-step-btn" onclick="event.stopPropagation();if(window.SyllabusReviewGuard){window.SyllabusReviewGuard.openAckBypassReviewModal('${cidAttrStep}');}">📋 Review Bypass</button>`;
+              }
+            } else if (bsStep.hasAuthorizedBypass) {
+              stepBypassCtrlHtml += `<br><button type="button" class="btn btn-sm srg-btn-bypass-view wf-bypass-step-btn" onclick="event.stopPropagation();if(window.SyllabusReviewGuard&&window.SyllabusReviewGuard.openAckBypassDetailsModal){window.SyllabusReviewGuard.openAckBypassDetailsModal('${cidAttrStep}');}">👁️ Bypass Details</button>`;
+            } else if (bsStep.isAdmin && bsStep.canReq) {
+              stepBypassCtrlHtml += `<br><button type="button" class="btn btn-sm srg-btn-bypass-request wf-bypass-step-btn" onclick="event.stopPropagation();if(window.SyllabusReviewGuard){window.SyllabusReviewGuard.openAckBypassRequestModal('${cidAttrStep}');}">🛡️ Request Bypass</button>`;
+            } else if (bsStep.isAdmin && bsStep.blockReason) {
+              stepBypassCtrlHtml += `<br><span class="srg-bypass-ineligible-pill srg-bypass-ineligible-pill--compact" title="${escapeHtml(bsStep.blockReason)}">ℹ️ ${escapeHtml(bsStep.shortReason)}</span>`;
+            }
+          }
 
           if (curIdx > 5 || wf.status === "approved") {
             subTextEl.innerHTML = `<span class="wf-st-done">✓ ${totalAck}/${totalEnrolled} Signed</span>` +
                                   (pendingCount > 0 ? `<br><span class="wf-st-ts" style="font-size:0.7rem;">${pendingCount} Pending (${ackStats.percentage}%)</span>` : `<br><span class="wf-st-done" style="font-size:0.7rem;">100% Complete</span>`) +
-                                  (bypassPillHtml ? `<br>${bypassPillHtml}` : "");
+                                  (bypassPillHtml ? `<br>${bypassPillHtml}` : "") +
+                                  stepBypassCtrlHtml;
           } else if (curIdx === 5) {
             subTextEl.innerHTML = `<span class="wf-st-wait">⏳ ${totalAck}/${totalEnrolled} Signed</span><br><span class="wf-st-wait" style="font-size:0.7rem;">${pendingCount} Pending</span>` +
-                                  (bypassPillHtml ? `<br>${bypassPillHtml}` : "");
+                                  (bypassPillHtml ? `<br>${bypassPillHtml}` : "") +
+                                  stepBypassCtrlHtml;
           } else {
             subTextEl.innerHTML = `<span class="wf-st-pending">${totalAck}/${totalEnrolled} Signed</span><br><span class="wf-st-pending" style="font-size:0.7rem;">Pending QA</span>` +
-                                  (bypassPillHtml ? `<br>${bypassPillHtml}` : "");
+                                  (bypassPillHtml ? `<br>${bypassPillHtml}` : "") +
+                                  stepBypassCtrlHtml;
           }
         } else { // 3: program_head, 4: qa_head, 6: dean
           const sig = sigs.find(s => s.step === stepKeys[i]);
@@ -18457,31 +18631,71 @@
       btnEval.onclick = openEvaluationToolModal;
       btnContainer.appendChild(btnEval);
 
-      // 4. Sign / Approve buttons (if current user can act on this step)
+      // 4. Sign / Approve & FM-USeP-MID-07 Bypass controls (Surface 2: #wfActionButtons)
       const _ackStatsTop = normalizeStudentAckStats(wf.student_ack_stats, wf, (blueprint && blueprint.students) || []);
-      const _ackBypassTop = wf.ack_bypass || null;
-      const _bypassStatusTop = (_ackBypassTop && _ackBypassTop.bypass_status) || "";
-      const _hasAuthorizedBypassTop = Boolean(_bypassStatusTop === "authorized_by_program_head" || wf.approved_under_ack_bypass);
-      const _isAdminUserTop = Boolean((window.CURRENT_USER || currentUser || {}).role === "admin");
+      const _bsTop = _resolveAckBypassState(wf, null, _ackStatsTop);
+      const _hasAuthorizedBypassTop = _bsTop.hasAuthorizedBypass;
 
-      if (wf.status === "for_student_acknowledgment" && !_ackStatsTop.meets_threshold) {
-        if (_isAdminUserTop && _bypassStatusTop === "pending_program_head") {
-          const btnWdBypass = document.createElement("button");
-          btnWdBypass.type = "button";
-          btnWdBypass.className = "btn btn-outline-danger btn-sm";
-          btnWdBypass.style.fontWeight = "700";
-          btnWdBypass.innerHTML = "↩️ Withdraw Pending Bypass";
-          btnWdBypass.onclick = () => {
-            if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.withdrawAckBypass === "function") {
-              window.SyllabusReviewGuard.withdrawAckBypass(currentCourseId);
-            }
-          };
-          btnContainer.appendChild(btnWdBypass);
-        } else if (_isAdminUserTop && _bypassStatusTop !== "pending_program_head" && !_hasAuthorizedBypassTop) {
+      if (currentCourseId) {
+        if (_bsTop.isPending) {
+          if (_bsTop.isAdmin) {
+            const btnViewBypass = document.createElement("button");
+            btnViewBypass.type = "button";
+            btnViewBypass.className = "btn btn-sm srg-btn-bypass-view";
+            btnViewBypass.innerHTML = "👁️ View Bypass Status";
+            btnViewBypass.onclick = () => {
+              if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.openAckBypassDetailsModal === "function") {
+                window.SyllabusReviewGuard.openAckBypassDetailsModal(currentCourseId);
+              }
+            };
+            btnContainer.appendChild(btnViewBypass);
+          }
+          if (_bsTop.canWithdraw) {
+            const btnWdBypass = document.createElement("button");
+            btnWdBypass.type = "button";
+            btnWdBypass.className = "btn btn-sm srg-btn-bypass-withdraw";
+            btnWdBypass.innerHTML = "↩️ Withdraw Pending Bypass";
+            btnWdBypass.onclick = () => {
+              if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.withdrawAckBypass === "function") {
+                window.SyllabusReviewGuard.withdrawAckBypass(currentCourseId);
+              }
+            };
+            btnContainer.appendChild(btnWdBypass);
+          }
+          if (_bsTop.canReview) {
+            const btnRevBypass = document.createElement("button");
+            btnRevBypass.type = "button";
+            btnRevBypass.className = "btn btn-sm srg-btn-bypass-review";
+            btnRevBypass.innerHTML = "📋 Review Bypass Request";
+            btnRevBypass.onclick = () => {
+              if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.openAckBypassReviewModal === "function") {
+                window.SyllabusReviewGuard.openAckBypassReviewModal(currentCourseId);
+              }
+            };
+            btnContainer.appendChild(btnRevBypass);
+          }
+        } else if (_bsTop.hasAuthorizedBypass) {
+          if (_bsTop.isAdmin || wf.can_sign || _bsTop.approvedUnderBypass) {
+            const pillSpan = document.createElement("span");
+            pillSpan.className = "srg-status-pill srg-status-pill--authorized";
+            pillSpan.textContent = _bsTop.approvedUnderBypass ? "Approved Under Bypass" : "Bypass Authorized by PH";
+            btnContainer.appendChild(pillSpan);
+
+            const btnViewDet = document.createElement("button");
+            btnViewDet.type = "button";
+            btnViewDet.className = "btn btn-sm srg-btn-bypass-view";
+            btnViewDet.innerHTML = "👁️ View Bypass Details";
+            btnViewDet.onclick = () => {
+              if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.openAckBypassDetailsModal === "function") {
+                window.SyllabusReviewGuard.openAckBypassDetailsModal(currentCourseId);
+              }
+            };
+            btnContainer.appendChild(btnViewDet);
+          }
+        } else if (_bsTop.isAdmin && _bsTop.canReq) {
           const btnReqBypass = document.createElement("button");
           btnReqBypass.type = "button";
-          btnReqBypass.className = "btn btn-warning btn-sm";
-          btnReqBypass.style.fontWeight = "700";
+          btnReqBypass.className = "btn btn-sm srg-btn-bypass-request";
           btnReqBypass.innerHTML = "🛡️ Request Bypass (Send to Program Head)";
           btnReqBypass.onclick = () => {
             if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.openAckBypassRequestModal === "function") {
@@ -18489,20 +18703,12 @@
             }
           };
           btnContainer.appendChild(btnReqBypass);
-        }
-
-        if (_bypassStatusTop === "pending_program_head" && wf.can_review_ack_bypass) {
-          const btnRevBypass = document.createElement("button");
-          btnRevBypass.type = "button";
-          btnRevBypass.className = "btn btn-primary btn-sm";
-          btnRevBypass.style.fontWeight = "800";
-          btnRevBypass.innerHTML = "📋 Review Bypass Request";
-          btnRevBypass.onclick = () => {
-            if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.openAckBypassReviewModal === "function") {
-              window.SyllabusReviewGuard.openAckBypassReviewModal(currentCourseId);
-            }
-          };
-          btnContainer.appendChild(btnRevBypass);
+        } else if (_bsTop.isAdmin && _bsTop.blockReason) {
+          const diagPill = document.createElement("span");
+          diagPill.className = "srg-bypass-ineligible-pill";
+          diagPill.title = _bsTop.blockReason;
+          diagPill.textContent = `ℹ️ ${_bsTop.shortReason}`;
+          btnContainer.appendChild(diagPill);
         }
       }
 
@@ -18669,7 +18875,7 @@
     if (changesContainer) {
       if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.renderChangesDetectedBannerHtml === "function") {
         changesContainer.innerHTML = window.SyllabusReviewGuard.renderChangesDetectedBannerHtml(wf, currentCourseId, {
-          canAct: Boolean(wf.can_sign || currentUser?.role === "admin"),
+          canAct: Boolean(wf.can_sign || _isAdminUserNormalized(window.CURRENT_USER || currentUser)),
           context: "stepper",
         });
       } else {
@@ -19376,6 +19582,9 @@
               item.workflow = nextWf;
               item.change_detected = Boolean(nextWf.change_detected);
               item.diff_count = Number(nextWf.diff_count || 0);
+              ["ack_bypass", "approved_under_ack_bypass", "ack_rate_at_bypass", "bypass_status", "bypass_request", "bypass_block_reason", "can_request_bypass", "can_request_ack_bypass", "can_withdraw_bypass", "can_review_bypass", "can_review_ack_bypass"].forEach(k => {
+                if (nextWf[k] !== undefined) item[k] = nextWf[k];
+              });
               if (isResolved) {
                 item.user_can_act = false;
                 item.resolved = true;
@@ -20405,17 +20614,48 @@
       const ackStats = (c.student_ack_stats || wf.student_ack_stats)
         ? normalizeStudentAckStats(c.student_ack_stats || wf.student_ack_stats, wf, null)
         : null;
-      const ackBypass = c.ack_bypass || wf.ack_bypass || null;
-      const bypassStatus = (ackBypass && ackBypass.bypass_status) || "";
-      const hasAuthorizedBypass = Boolean(bypassStatus === "authorized_by_program_head" || c.approved_under_ack_bypass || wf.approved_under_ack_bypass);
-      const canReviewAckBypass = Boolean(
-        bypassStatus === "pending_program_head" &&
-        (c.can_review_ack_bypass || wf.can_review_ack_bypass || c.action_type === "ack_bypass_review")
-      );
-      const isAdminPortal = Boolean((window.CURRENT_USER || currentUser || {}).role === "admin");
+      const bsCard = _resolveAckBypassState(wf, c, ackStats);
+      const ackBypass = bsCard.ab || c.ack_bypass || wf.ack_bypass || null;
+      const bypassStatus = bsCard.bypassStatus;
+      const hasAuthorizedBypass = bsCard.hasAuthorizedBypass;
+      const canReviewAckBypass = bsCard.canReview;
+      const canReqBypass = bsCard.canReq;
+      const isAdminPortal = bsCard.isAdmin;
       const bypassPillPortal = (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.renderAckBypassBadgeHtml === "function")
         ? window.SyllabusReviewGuard.renderAckBypassBadgeHtml(ackBypass, ackStats, c.approved_under_ack_bypass || wf.approved_under_ack_bypass)
         : "";
+      const safeCidCard = escapeHtml(c.id).replace(/'/g, "\\'");
+      const bypassCardControlsHtml = `
+        ${canReviewAckBypass ? `
+          <button type="button" class="btn btn-sm srg-btn-bypass-review" onclick="if(window.SyllabusReviewGuard){window.SyllabusReviewGuard.openAckBypassReviewModal('${safeCidCard}');}">
+            📋 Review Bypass Request
+          </button>
+        ` : ''}
+        ${bsCard.isPending && isAdminPortal ? `
+          <button type="button" class="btn btn-sm srg-btn-bypass-view" onclick="if(window.SyllabusReviewGuard&&window.SyllabusReviewGuard.openAckBypassDetailsModal){window.SyllabusReviewGuard.openAckBypassDetailsModal('${safeCidCard}');}">
+            👁️ View Bypass Status
+          </button>
+        ` : ''}
+        ${bsCard.isPending && bsCard.canWithdraw ? `
+          <button type="button" class="btn btn-sm srg-btn-bypass-withdraw" onclick="if(window.SyllabusReviewGuard){window.SyllabusReviewGuard.withdrawAckBypass('${safeCidCard}');}">
+            ↩️ Withdraw Pending Bypass
+          </button>
+        ` : ''}
+        ${hasAuthorizedBypass && (isAdminPortal || c.user_can_act || bsCard.approvedUnderBypass) ? `
+          <span class="srg-status-pill srg-status-pill--authorized">${bsCard.approvedUnderBypass ? 'Approved Under Bypass' : 'Bypass Authorized'}</span>
+          <button type="button" class="btn btn-sm srg-btn-bypass-view" onclick="if(window.SyllabusReviewGuard&&window.SyllabusReviewGuard.openAckBypassDetailsModal){window.SyllabusReviewGuard.openAckBypassDetailsModal('${safeCidCard}');}">
+            👁️ Bypass Details
+          </button>
+        ` : ''}
+        ${isAdminPortal && canReqBypass ? `
+          <button type="button" class="btn btn-sm srg-btn-bypass-request" onclick="if(window.SyllabusReviewGuard){window.SyllabusReviewGuard.openAckBypassRequestModal('${safeCidCard}');}">
+            🛡️ Request Bypass (Send to Program Head)
+          </button>
+        ` : ''}
+        ${isAdminPortal && !canReqBypass && !bsCard.isPending && !hasAuthorizedBypass && bsCard.blockReason ? `
+          <span class="srg-bypass-ineligible-pill" title="${escapeHtml(bsCard.blockReason)}">ℹ️ ${escapeHtml(bsCard.shortReason)}</span>
+        ` : ''}
+      `;
       const isApproved = status === "approved";
       const isReturned = status === "returned";
       const isRevPending = ["revision_for_program_head", "revision_for_associate_dean", "revision_for_dean"].includes(status);
@@ -20494,7 +20734,7 @@
 
           ${(window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.renderChangesDetectedBannerHtml === "function")
             ? window.SyllabusReviewGuard.renderChangesDetectedBannerHtml(wf, c.id, {
-                canAct: Boolean(c.user_can_act || currentUser?.role === "admin"),
+                canAct: Boolean(c.user_can_act || _isAdminUserNormalized(window.CURRENT_USER || currentUser)),
                 changeDetectedFallback: Boolean(c.change_detected),
                 diffCountFallback: c.diff_count,
                 context: "portal",
@@ -20540,22 +20780,13 @@
 
             <!-- Reviewer Action Buttons / Oversight Notice -->
             <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+              ${bypassCardControlsHtml}
               ${(window.CURRENT_USER && !window.CURRENT_USER.can_access_faculty_tools) ? `
                 <button class="btn btn-sm btn-outline-secondary" onclick="openCourseFromRequest('${c.id}', 'checklist')" style="font-weight:600;">
                   📋 View Review Checklist (FM-USeP-MID-02)
                 </button>
                 ${isApproved ? `<span class="badge" style="background:#dcfce7; color:#166534; font-weight:700;">🔒 Approved &amp; Officially Sealed</span>` : (isReturned ? `<span class="badge" style="background:#fee2e2; color:#991b1b; font-weight:700;">↩️ Returned to Faculty</span>` : `<span class="badge" style="background:#fef3c7; color:#854d0e; font-weight:700;">⏳ Awaiting: ${escapeHtml(wf.current_step_label || 'Review')}</span>`)}
               ` : `
-                ${canReviewAckBypass ? `
-                  <button class="btn btn-sm btn-primary" onclick="if(window.SyllabusReviewGuard){window.SyllabusReviewGuard.openAckBypassReviewModal('${escapeHtml(c.id)}');}" style="font-weight:800;">
-                    📋 Review Bypass Request
-                  </button>
-                ` : ''}
-                ${(isAdminPortal && status === 'for_student_acknowledgment' && bypassStatus === 'pending_program_head') ? `
-                  <button class="btn btn-sm btn-outline-danger" onclick="if(window.SyllabusReviewGuard){window.SyllabusReviewGuard.withdrawAckBypass('${escapeHtml(c.id)}');}" style="font-weight:700;">
-                    ↩️ Withdraw Pending Bypass
-                  </button>
-                ` : ''}
                 ${(c.user_can_act && c.action_type !== 'ack_bypass_review') ? (
                   isRevPending ? `
                     <button class="btn btn-sm btn-primary" onclick="reviewRevisionRequestDirect('${c.id}', '${status === 'revision_for_dean' ? 'approve' : 'endorse'}')" style="font-weight:700;">
@@ -25694,32 +25925,73 @@
 
     const wf = wfInput || currentWorkflow || {};
     const ackStats = ackStatsInput || normalizeStudentAckStats(wf.student_ack_stats, wf, (blueprint && blueprint.students) || []);
-    const ab = wf.ack_bypass || null;
-    const bypassStatus = (ab && ab.bypass_status) || "";
-    const isAdminUser = Boolean((window.CURRENT_USER || currentUser || {}).role === "admin");
-    const hasAuthorizedBypass = Boolean(bypassStatus === "authorized_by_program_head" || wf.approved_under_ack_bypass);
-    const canReviewBypass = Boolean(bypassStatus === "pending_program_head" && wf.can_review_ack_bypass);
+    const bs = _resolveAckBypassState(wf, null, ackStats);
+    const ab = bs.ab || wf.ack_bypass || null;
+    const bypassStatus = bs.bypassStatus;
+    const hasAuthorizedBypass = bs.hasAuthorizedBypass;
 
     if (actionsEl) {
       actionsEl.innerHTML = "";
-      if (currentCourseId && wf.status === "for_student_acknowledgment" && !ackStats.meets_threshold) {
-        if (isAdminUser && bypassStatus === "pending_program_head") {
-          const btnWd = document.createElement("button");
-          btnWd.type = "button";
-          btnWd.className = "btn btn-outline-danger btn-sm";
-          btnWd.style.fontWeight = "700";
-          btnWd.innerHTML = "↩️ Withdraw Pending Bypass";
-          btnWd.onclick = () => {
-            if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.withdrawAckBypass === "function") {
-              window.SyllabusReviewGuard.withdrawAckBypass(currentCourseId);
-            }
-          };
-          actionsEl.appendChild(btnWd);
-        } else if (isAdminUser && !hasAuthorizedBypass) {
+      if (currentCourseId) {
+        if (bs.isPending) {
+          if (bs.isAdmin) {
+            const btnView = document.createElement("button");
+            btnView.type = "button";
+            btnView.className = "btn btn-sm srg-btn-bypass-view";
+            btnView.innerHTML = "👁️ View Bypass Status";
+            btnView.onclick = () => {
+              if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.openAckBypassDetailsModal === "function") {
+                window.SyllabusReviewGuard.openAckBypassDetailsModal(currentCourseId);
+              }
+            };
+            actionsEl.appendChild(btnView);
+          }
+          if (bs.canWithdraw) {
+            const btnWd = document.createElement("button");
+            btnWd.type = "button";
+            btnWd.className = "btn btn-sm srg-btn-bypass-withdraw";
+            btnWd.innerHTML = "↩️ Withdraw Pending Bypass";
+            btnWd.onclick = () => {
+              if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.withdrawAckBypass === "function") {
+                window.SyllabusReviewGuard.withdrawAckBypass(currentCourseId);
+              }
+            };
+            actionsEl.appendChild(btnWd);
+          }
+          if (bs.canReview) {
+            const btnRev = document.createElement("button");
+            btnRev.type = "button";
+            btnRev.className = "btn btn-sm srg-btn-bypass-review";
+            btnRev.innerHTML = "📋 Review Bypass Request";
+            btnRev.onclick = () => {
+              if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.openAckBypassReviewModal === "function") {
+                window.SyllabusReviewGuard.openAckBypassReviewModal(currentCourseId);
+              }
+            };
+            actionsEl.appendChild(btnRev);
+          }
+        } else if (hasAuthorizedBypass) {
+          if (bs.isAdmin || wf.can_sign || bs.approvedUnderBypass) {
+            const pillSpan = document.createElement("span");
+            pillSpan.className = "srg-status-pill srg-status-pill--authorized";
+            pillSpan.textContent = bs.approvedUnderBypass ? "Approved Under Bypass" : "Bypass Authorized by PH";
+            actionsEl.appendChild(pillSpan);
+
+            const btnDet = document.createElement("button");
+            btnDet.type = "button";
+            btnDet.className = "btn btn-sm srg-btn-bypass-view";
+            btnDet.innerHTML = "👁️ View Bypass Details";
+            btnDet.onclick = () => {
+              if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.openAckBypassDetailsModal === "function") {
+                window.SyllabusReviewGuard.openAckBypassDetailsModal(currentCourseId);
+              }
+            };
+            actionsEl.appendChild(btnDet);
+          }
+        } else if (bs.isAdmin && bs.canReq) {
           const btnReq = document.createElement("button");
           btnReq.type = "button";
-          btnReq.className = "btn btn-warning btn-sm";
-          btnReq.style.fontWeight = "700";
+          btnReq.className = "btn btn-sm srg-btn-bypass-request";
           btnReq.innerHTML = "🛡️ Request Bypass (Send to Program Head)";
           btnReq.onclick = () => {
             if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.openAckBypassRequestModal === "function") {
@@ -25727,19 +25999,12 @@
             }
           };
           actionsEl.appendChild(btnReq);
-        }
-        if (canReviewBypass) {
-          const btnRev = document.createElement("button");
-          btnRev.type = "button";
-          btnRev.className = "btn btn-primary btn-sm";
-          btnRev.style.fontWeight = "800";
-          btnRev.innerHTML = "📋 Review Bypass Request";
-          btnRev.onclick = () => {
-            if (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.openAckBypassReviewModal === "function") {
-              window.SyllabusReviewGuard.openAckBypassReviewModal(currentCourseId);
-            }
-          };
-          actionsEl.appendChild(btnRev);
+        } else if (bs.isAdmin && bs.blockReason) {
+          const diagPill = document.createElement("span");
+          diagPill.className = "srg-bypass-ineligible-pill";
+          diagPill.title = bs.blockReason;
+          diagPill.textContent = `ℹ️ ${bs.shortReason}`;
+          actionsEl.appendChild(diagPill);
         }
       }
     }
@@ -34401,9 +34666,9 @@ bindGridKeyboardNavigation(document);
 </div>
 
 <div id="liveToastContainer"></div>
-<script src="/static/syllabus_review_guard.js?v=20261229b"></script>
+<script src="/static/syllabus_review_guard.js?v=20270101a"></script>
 <script src="/static/class_record_inspection_modal.js"></script>
-<script src="/static/plan_of_study_manager.js?v=20261229b"></script>
+<script src="/static/plan_of_study_manager.js?v=20270101a"></script>
 <script src="/static/clo_report_manager.js"></script>
 <script src="/static/grade_outcomes_charts.js"></script>
 <script src="/static/attendance_manager.js"></script>
@@ -34417,9 +34682,9 @@ bindGridKeyboardNavigation(document);
 <script src="{{ url_for('static', filename='idle_timeout.js') }}" defer></script>
 <script src="{{ url_for('static', filename='notifications_drawer.js') }}" defer></script>
 <script src="{{ url_for('static', filename='pwa-register.js') }}" defer></script>
-<script src="/static/semestral_report_ribbon.js?v=20261229b" defer></script>
-<script src="/static/student_monitoring.js?v=20261229b" defer></script>
-<script src="/static/semester_story_report.js?v=20261229b" defer></script>
+<script src="/static/semestral_report_ribbon.js?v=20270101a" defer></script>
+<script src="/static/student_monitoring.js?v=20270101a" defer></script>
+<script src="/static/semester_story_report.js?v=20270101a" defer></script>
 {% include "_firebase_web_sdk.html" %}
 </body>
 </html>

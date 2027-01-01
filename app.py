@@ -166,6 +166,22 @@ def _apply_no_store_headers(resp):
     resp.headers["Expires"] = "0"
     return resp
 
+
+def _attach_ack_bypass_fields(wf_view, doc, user):
+    perms = syllabus_workflow.evaluate_ack_bypass_permissions(doc, user)
+    if isinstance(wf_view, dict):
+        wf_view["can_request_bypass"] = perms["can_request_bypass"]
+        wf_view["can_request_ack_bypass"] = perms["can_request_ack_bypass"]
+        wf_view["can_withdraw_bypass"] = perms["can_withdraw_bypass"]
+        wf_view["can_review_bypass"] = perms["can_review_bypass"]
+        wf_view["can_review_ack_bypass"] = perms["can_review_ack_bypass"]
+        wf_view["bypass_block_reason"] = perms["bypass_block_reason"]
+        wf_view["bypass_status"] = perms["bypass_status"]
+        wf_view["bypass_request"] = perms["bypass_request"]
+        wf_view["ack_bypass"] = perms["ack_bypass"]
+        wf_view["approved_under_ack_bypass"] = perms["approved_under_ack_bypass"]
+    return perms
+
 from functools import wraps
 
 def faculty_tools_required(fn):
@@ -285,7 +301,11 @@ def index():
                 default_tab = req_tab
             else:
                 default_tab = "dashboard" if has_unlocked_dashboard else "syllabus"
-    return render_template("index.html", default_tab=default_tab)
+    resp = make_response(render_template("index.html", default_tab=default_tab))
+    resp.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
+    resp.headers["Pragma"] = "no-cache"
+    resp.headers["Expires"] = "0"
+    return resp
 
 
 @app.route("/dashboard")
@@ -1626,6 +1646,7 @@ def api_get_course(course_id):
     wf_view["can_sign"] = syllabus_workflow.user_can_act(user, doc)
     wf_view["user_can_act"] = syllabus_workflow.user_can_act(user, doc)
     wf_view["can_request_revision"] = is_author and (wf_view["status"] == "approved")
+    bypass_perms = _attach_ack_bypass_fields(wf_view, doc, user)
 
     cr_view = class_record_workflow.public_cr_view(doc, user)
     clo_wf_view = clo_report_workflow.public_clo_report_workflow_view(doc, user)
@@ -1638,6 +1659,9 @@ def api_get_course(course_id):
         "clo_report_workflow": clo_wf_view,
         "transmutation": build_transmutation_table(passing_pct),
         "revision_ts": doc.get("updated_at") or "",
+        "can_request_bypass": bypass_perms["can_request_bypass"],
+        "bypass_status": bypass_perms["bypass_status"],
+        "bypass_block_reason": bypass_perms["bypass_block_reason"],
     })
 
 
@@ -2083,6 +2107,7 @@ def api_get_course_workflow(course_id):
         ("review_committee" in (user.get("workflow_roles") or [])) or (user.get("role") == "admin")
 
     )
+    _attach_ack_bypass_fields(wf_view, doc, user)
 
     return jsonify(wf_view)
 
@@ -2261,43 +2286,17 @@ def api_get_workflow_requests():
             c["last_reminder_sent_at"] = q_age.get("last_reminder_sent_at")
             c["student_ack_stats"] = syllabus_workflow.get_student_acknowledgment_stats(doc_raw)
 
-        ack_bypass = wf.get("ack_bypass") if isinstance(wf.get("ack_bypass"), dict) else (raw_wf.get("ack_bypass") if isinstance(raw_wf.get("ack_bypass"), dict) else None)
-        approved_under_ack_bypass = bool(
-            wf.get("approved_under_ack_bypass")
-            or raw_wf.get("approved_under_ack_bypass")
-            or (isinstance(doc_raw, dict) and doc_raw.get("approved_under_ack_bypass"))
-        )
+        bypass_perms = _attach_ack_bypass_fields(c, doc_raw, user)
+        if not isinstance(c.get("workflow"), dict):
+            c["workflow"] = dict(wf)
+        _attach_ack_bypass_fields(c["workflow"], doc_raw, user)
         ack_rate_at_bypass = (
             wf.get("ack_rate_at_bypass")
             or raw_wf.get("ack_rate_at_bypass")
             or (doc_raw.get("ack_rate_at_bypass") if isinstance(doc_raw, dict) else None)
         )
-        bypass_status = str((ack_bypass or {}).get("bypass_status") or "").strip().lower()
-        is_bypass_requester = bool(
-            user_uname_l
-            and isinstance(ack_bypass, dict)
-            and str(ack_bypass.get("requested_by") or "").strip().lower() == user_uname_l
-        )
-        ack_stats_c = c.get("student_ack_stats") or {}
-        can_request_ack_bypass = bool(
-            doc_raw
-            and syllabus_workflow.is_valid_admin_for_ack_bypass(user)
-            and wf_status == "for_student_acknowledgment"
-            and not ack_stats_c.get("meets_threshold")
-            and bypass_status != "pending_program_head"
-        )
-        can_review_ack_bypass = bool(
-            doc_raw
-            and wf_status == "for_student_acknowledgment"
-            and bypass_status == "pending_program_head"
-            and syllabus_workflow.is_assigned_program_head_for_course(user, doc_raw)
-            and not is_bypass_requester
-        )
-        c["ack_bypass"] = ack_bypass
-        c["approved_under_ack_bypass"] = approved_under_ack_bypass
         c["ack_rate_at_bypass"] = ack_rate_at_bypass
-        c["can_request_ack_bypass"] = can_request_ack_bypass
-        c["can_review_ack_bypass"] = can_review_ack_bypass
+        can_review_ack_bypass = bool(doc_raw and bypass_perms["can_review_ack_bypass"])
 
         raw_cr_wf = (doc_raw.get("class_record_workflow") or {}) if isinstance(doc_raw, dict) else {}
         cr_status = str(cr_wf.get("status") or raw_cr_wf.get("status") or "draft").strip().lower()
@@ -2815,41 +2814,26 @@ def api_get_workflow_ack_bypass_status(course_id):
         return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to view bypass status for this course."})), 403
 
     wf = doc.get("workflow") if isinstance(doc.get("workflow"), dict) else {}
-    wf_status = str(wf.get("status") or "").strip().lower()
-    ack_bypass = wf.get("ack_bypass") if isinstance(wf.get("ack_bypass"), dict) else None
-    bypass_status = str((ack_bypass or {}).get("bypass_status") or "").strip().lower()
-    approved_under_ack_bypass = bool(doc.get("approved_under_ack_bypass") or wf.get("approved_under_ack_bypass"))
+    bypass_perms = syllabus_workflow.evaluate_ack_bypass_permissions(doc, user)
     ack_rate_at_bypass = wf.get("ack_rate_at_bypass") or doc.get("ack_rate_at_bypass")
-    stats = syllabus_workflow.get_student_acknowledgment_stats(doc)
+    stats = bypass_perms["ack_stats"]
     unsigned_students = syllabus_workflow.get_unsigned_students_for_ack(doc)
-    is_requester = bool(
-        u_lower
-        and ack_bypass
-        and str(ack_bypass.get("requested_by") or "").strip().lower() == u_lower
-    )
-
-    can_request_ack_bypass = bool(
-        is_admin
-        and wf_status == "for_student_acknowledgment"
-        and not stats.get("meets_threshold")
-        and bypass_status != "pending_program_head"
-    )
-    can_review_ack_bypass = bool(
-        wf_status == "for_student_acknowledgment"
-        and bypass_status == "pending_program_head"
-        and is_assigned_ph
-        and not is_requester
-    )
 
     return _apply_no_store_headers(jsonify({
         "success": True,
-        "ack_bypass": ack_bypass,
-        "approved_under_ack_bypass": approved_under_ack_bypass,
+        "ack_bypass": bypass_perms["ack_bypass"],
+        "approved_under_ack_bypass": bypass_perms["approved_under_ack_bypass"],
         "ack_rate_at_bypass": ack_rate_at_bypass,
         "student_ack_stats": stats,
         "unsigned_students": unsigned_students,
-        "can_request_ack_bypass": can_request_ack_bypass,
-        "can_review_ack_bypass": can_review_ack_bypass,
+        "can_request_bypass": bypass_perms["can_request_bypass"],
+        "can_request_ack_bypass": bypass_perms["can_request_ack_bypass"],
+        "can_withdraw_bypass": bypass_perms["can_withdraw_bypass"],
+        "can_review_bypass": bypass_perms["can_review_bypass"],
+        "can_review_ack_bypass": bypass_perms["can_review_ack_bypass"],
+        "bypass_block_reason": bypass_perms["bypass_block_reason"],
+        "bypass_status": bypass_perms["bypass_status"],
+        "bypass_request": bypass_perms["bypass_request"],
         "bypass_reason_categories": list(syllabus_workflow.ACK_BYPASS_REASON_CATEGORIES),
     })), 200
 
@@ -4036,6 +4020,7 @@ def api_course_student_acknowledgment(course_id):
             can_act = syllabus_workflow.user_can_act(user, doc)
             wf_view["can_sign"] = can_act
             wf_view["user_can_act"] = can_act
+        bypass_perms = _attach_ack_bypass_fields(wf_view, doc, user)
         resp = jsonify({
             "success": True,
             "message": f"Syllabus acknowledgment recorded for {student_name}! {msg_suffix}".strip(),
@@ -4044,8 +4029,16 @@ def api_course_student_acknowledgment(course_id):
             "total_students": stats["total_students"],
             "student_ack_stats": stats,
             "workflow": wf_view,
+            "can_request_bypass": bypass_perms["can_request_bypass"],
+            "can_request_ack_bypass": bypass_perms["can_request_ack_bypass"],
+            "can_withdraw_bypass": bypass_perms["can_withdraw_bypass"],
+            "can_review_bypass": bypass_perms["can_review_bypass"],
+            "can_review_ack_bypass": bypass_perms["can_review_ack_bypass"],
+            "bypass_block_reason": bypass_perms["bypass_block_reason"],
+            "bypass_status": bypass_perms["bypass_status"],
+            "bypass_request": bypass_perms["bypass_request"],
         })
-        resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
+        resp.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
         resp.headers["Pragma"] = "no-cache"
         resp.headers["Expires"] = "0"
         return resp
@@ -4129,6 +4122,7 @@ def api_course_student_acknowledgment(course_id):
         can_act = syllabus_workflow.user_can_act(user, doc)
         wf_view["can_sign"] = can_act
         wf_view["user_can_act"] = can_act
+    bypass_perms = _attach_ack_bypass_fields(wf_view, doc, user)
 
     resp = jsonify({
         "course_id": course_id,
@@ -4144,8 +4138,16 @@ def api_course_student_acknowledgment(course_id):
         "acknowledgments": acks,
         "total_students": stats["total_students"],
         "total_acknowledged": stats["total_acknowledged"],
+        "can_request_bypass": bypass_perms["can_request_bypass"],
+        "can_request_ack_bypass": bypass_perms["can_request_ack_bypass"],
+        "can_withdraw_bypass": bypass_perms["can_withdraw_bypass"],
+        "can_review_bypass": bypass_perms["can_review_bypass"],
+        "can_review_ack_bypass": bypass_perms["can_review_ack_bypass"],
+        "bypass_block_reason": bypass_perms["bypass_block_reason"],
+        "bypass_status": bypass_perms["bypass_status"],
+        "bypass_request": bypass_perms["bypass_request"],
     })
-    resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
+    resp.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
     resp.headers["Pragma"] = "no-cache"
     resp.headers["Expires"] = "0"
     return resp

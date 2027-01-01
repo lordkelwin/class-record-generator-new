@@ -703,6 +703,112 @@ class TestAckBypassGradeGateAndStoryReport(unittest.TestCase):
         txt_active = "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(pdf_active)).pages)
         self.assertIn("UNOFFICIAL SEMESTER PERFORMANCE REPORT", txt_active)
 
+    # ------------------------------------------------------------------
+    # Suite D: Admin Role Normalization, Eligibility & 5-Endpoint Parity
+    # ------------------------------------------------------------------
+    def test_suite_d_admin_normalization_eligibility_and_api_parity(self):
+        # Normalized admin role detection
+        self.assertTrue(sw.is_valid_admin_for_ack_bypass({"role": "Admin"}))
+        self.assertTrue(sw.is_valid_admin_for_ack_bypass({"role": "SUPERADMIN"}))
+        self.assertTrue(sw.is_valid_admin_for_ack_bypass({"role": "college_admin"}))
+        self.assertTrue(sw.is_valid_admin_for_ack_bypass({"role": "faculty", "is_admin": True}))
+        self.assertTrue(sw.is_valid_admin_for_ack_bypass({"role": "faculty", "workflow_roles": ["Admin"]}))
+        self.assertFalse(sw.is_valid_admin_for_ack_bypass({"role": "student", "is_admin": True}))
+        self.assertFalse(sw.is_valid_admin_for_ack_bypass(self.ph_ee))
+        self.assertFalse(sw.is_valid_admin_for_ack_bypass(self.dean))
+        self.assertFalse(sw.is_valid_admin_for_ack_bypass(self.fac_plain))
+
+        # Eligibility & bypass_block_reason across states
+        doc_elig = _make_course_doc(cid="c_elig", wf_status="for_student_acknowledgment", acks=[])
+        p_elig = sw.evaluate_ack_bypass_permissions(doc_elig, self.admin)
+        self.assertTrue(p_elig["can_request_bypass"])
+        self.assertTrue(p_elig["can_request_ack_bypass"])
+        self.assertEqual(p_elig["bypass_status"], "none")
+        self.assertEqual(p_elig["bypass_block_reason"], "")
+
+        # 0 enrolled students -> eligible below 80%
+        doc_zero = _make_course_doc(cid="c_zero", wf_status="for_student_acknowledgment", students=[], acks=[])
+        self.assertTrue(sw.evaluate_ack_bypass_permissions(doc_zero, self.admin)["can_request_bypass"])
+
+        # Draft & Approved -> ineligible with clear diagnostic reason
+        doc_draft = _make_course_doc(cid="c_draft", wf_status="draft")
+        p_draft = sw.evaluate_ack_bypass_permissions(doc_draft, self.admin)
+        self.assertFalse(p_draft["can_request_bypass"])
+        self.assertIn("Student Acknowledgment", p_draft["bypass_block_reason"])
+
+        doc_appr = _make_course_doc(cid="c_appr", wf_status="approved")
+        p_appr = sw.evaluate_ack_bypass_permissions(doc_appr, self.admin)
+        self.assertFalse(p_appr["can_request_bypass"])
+        self.assertIn("Approved & Locked", p_appr["bypass_block_reason"])
+
+        # >= 80% -> ineligible
+        acks_4 = [{"student_id": f"2023-0000{i}", "student_name": f"Test Student{i}", "acknowledged_at": "2026-12-21T10:00:00+08:00"} for i in range(1, 5)]
+        doc_met = _make_course_doc(cid="c_met", wf_status="for_student_acknowledgment", acks=acks_4)
+        p_met = sw.evaluate_ack_bypass_permissions(doc_met, self.admin)
+        self.assertFalse(p_met["can_request_bypass"])
+        self.assertIn("80%", p_met["bypass_block_reason"])
+
+        # Pending PH Auth -> can_withdraw_bypass for Admin, can_review_bypass for PH, diagnostic reason for Admin
+        sw.request_student_ack_bypass(
+            doc_elig, self.admin,
+            reason_category="Academic Calendar / Deadline Urgency",
+            bypass_reason="Final grade deadline approaches before remaining students sign.",
+            confirmed=True,
+        )
+        p_adm_pend = sw.evaluate_ack_bypass_permissions(doc_elig, self.admin)
+        self.assertFalse(p_adm_pend["can_request_bypass"])
+        self.assertTrue(p_adm_pend["can_withdraw_bypass"])
+        self.assertIn("Pending Program Head Authorization", p_adm_pend["bypass_block_reason"])
+        self.assertTrue(sw.evaluate_ack_bypass_permissions(doc_elig, self.ph_ee)["can_review_bypass"])
+        self.assertFalse(sw.evaluate_ack_bypass_permissions(doc_elig, self.ph_ce)["can_review_bypass"])
+
+        # API payload parity across all 5 endpoints + GET / no-store
+        store = {"c_elig": doc_elig, "c_met": doc_met}
+        client = flask_app.app.test_client()
+        _set_session(client, self.admin)
+        with patch.object(auth, "_load_users", return_value=self.users_map), \
+             patch.object(auth.session_tracker, "is_session_revoked", return_value=False), \
+             patch.object(courses_store, "get_course", side_effect=lambda _u, cid: store.get(cid)), \
+             patch.object(courses_store, "find_course", side_effect=lambda cid: store.get(cid)), \
+             patch.object(courses_store, "list_all_workflow_courses", return_value=list(store.values())):
+
+            r_root = client.get("/")
+            self.assertEqual(r_root.status_code, 200)
+            self.assertIn("no-store", r_root.headers.get("Cache-Control", ""))
+
+            for path in (
+                "/api/courses/c_elig",
+                "/api/courses/c_elig/workflow",
+                "/api/courses/c_elig/student-acknowledgment",
+                "/api/courses/c_elig/workflow/ack-bypass/status",
+            ):
+                r = client.get(path)
+                self.assertEqual(r.status_code, 200, path)
+                d = r.get_json()
+                target = d["workflow"] if path in ("/api/courses/c_elig", "/api/courses/c_elig/student-acknowledgment") else d
+                for key in ("can_request_bypass", "bypass_status", "bypass_block_reason", "bypass_request"):
+                    self.assertIn(key, target, f"Missing {key} on {path}")
+                if path.endswith("student-acknowledgment"):
+                    self.assertIn("no-store", r.headers.get("Cache-Control", ""))
+
+            r_reqs = client.get("/api/workflow/requests")
+            self.assertEqual(r_reqs.status_code, 200)
+            inst_items = r_reqs.get_json()["institutional_requests"]
+            self.assertTrue(len(inst_items) >= 1)
+            self.assertIn("can_request_bypass", inst_items[0])
+            self.assertIn("bypass_block_reason", inst_items[0])
+
+        # Verify frontend markers & cache busting
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(base_dir, "templates", "index.html"), encoding="utf-8") as fh:
+            idx_html = fh.read()
+        self.assertIn("srg-btn-bypass-request", idx_html)
+        self.assertIn("srg-bypass-ineligible-pill", idx_html)
+        self.assertIn("openAckBypassDetailsModal", idx_html)
+        self.assertIn("20270101a", idx_html)
+        with open(os.path.join(base_dir, "static", "sw.js"), encoding="utf-8") as fh:
+            self.assertIn("usep-obe-static-v11", fh.read())
+
 
 if __name__ == "__main__":
     unittest.main()

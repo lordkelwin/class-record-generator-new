@@ -1645,11 +1645,139 @@ def sync_student_ack_threshold_transition(
 # --------------------------------------------------------------------------
 # Two-Step FM-USeP-MID-07 Student Acknowledgment Bypass & Grade Gate
 # --------------------------------------------------------------------------
+def _normalized_role_set(val: Any) -> set:
+    if isinstance(val, (list, tuple, set)):
+        return {str(r or "").strip().lower() for r in val if str(r or "").strip()}
+    return set()
+
+
 def is_valid_admin_for_ack_bypass(user: Optional[Dict[str, Any]]) -> bool:
-    """Strictly require role == 'admin' or is_admin is True."""
+    """Case-insensitively recognize system/college admins while strictly excluding students and non-admins."""
     if not isinstance(user, dict):
         return False
-    return str(user.get("role") or "").strip().lower() == "admin" or user.get("is_admin") is True
+    role_norm = str(user.get("role") or "").strip().lower()
+    if role_norm == "student":
+        return False
+    if role_norm in {"admin", "superadmin", "college_admin"}:
+        return True
+    if bool(user.get("is_admin")):
+        return True
+    extra_roles = _normalized_role_set(user.get("workflow_roles")) | _normalized_role_set(user.get("roles"))
+    return "admin" in extra_roles
+
+
+def evaluate_ack_bypass_permissions(
+    doc: Optional[Dict[str, Any]],
+    user: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """
+    Authoritative evaluator for FM-USeP-MID-07 two-step student acknowledgment bypass
+    permissions, current-cycle bypass state, and admin block reasons.
+    """
+    is_admin = is_valid_admin_for_ack_bypass(user)
+    doc_dict = doc if isinstance(doc, dict) else {}
+    wf = doc_dict.get("workflow") if isinstance(doc_dict.get("workflow"), dict) else {}
+    wf_status = str(wf.get("status") or "draft").strip().lower()
+
+    try:
+        wf_cycle = int(wf.get("cycle", 1) or 1)
+    except (TypeError, ValueError):
+        wf_cycle = 1
+
+    raw_stats = get_student_acknowledgment_stats(doc_dict)
+    ack_stats = dict(raw_stats) if isinstance(raw_stats, dict) else {
+        "total_students": 0,
+        "total_acknowledged": 0,
+        "percentage": 0.0,
+        "min_required": 0,
+        "meets_threshold": False,
+    }
+    ack_stats["percentage"] = float(ack_stats.get("percentage") or 0.0)
+    ack_stats["meets_threshold"] = bool(ack_stats.get("meets_threshold"))
+
+    raw_ab = wf.get("ack_bypass")
+    ack_bypass: Optional[Dict[str, Any]] = None
+    if isinstance(raw_ab, dict):
+        try:
+            ab_cycle = int(raw_ab.get("cycle") or 0)
+        except (TypeError, ValueError):
+            ab_cycle = 0
+        if ab_cycle == wf_cycle:
+            ack_bypass = copy.deepcopy(raw_ab)
+
+    approved_under_ack_bypass = bool(
+        doc_dict.get("approved_under_ack_bypass")
+        or wf.get("approved_under_ack_bypass")
+    )
+    bypass_status = str((ack_bypass or {}).get("bypass_status") or "none").strip().lower() or "none"
+
+    can_request_bypass = bool(
+        is_admin
+        and wf_status == "for_student_acknowledgment"
+        and not ack_stats["meets_threshold"]
+        and bypass_status in ("none", "rejected_by_program_head", "withdrawn")
+        and not approved_under_ack_bypass
+    )
+    can_withdraw_bypass = bool(
+        is_admin
+        and wf_status == "for_student_acknowledgment"
+        and bypass_status == "pending_program_head"
+    )
+
+    user_uname = str(user.get("username") or "").strip().lower() if isinstance(user, dict) else ""
+    req_uname = str((ack_bypass or {}).get("requested_by") or "").strip().lower()
+    distinct_user = bool(
+        user_uname != req_uname
+        and (
+            not user_uname
+            or not req_uname
+            or _canonical_username(user_uname) != _canonical_username(req_uname)
+        )
+    )
+    can_review_bypass = bool(
+        wf_status == "for_student_acknowledgment"
+        and bypass_status == "pending_program_head"
+        and is_assigned_program_head_for_course(user, doc_dict)
+        and distinct_user
+    )
+
+    bypass_block_reason = ""
+    if is_admin and not can_request_bypass:
+        if bypass_status == "pending_program_head":
+            bypass_block_reason = "Bypass request is currently Pending Program Head Authorization."
+        elif bypass_status == "authorized_by_program_head" or approved_under_ack_bypass:
+            bypass_block_reason = "Bypass already authorized by Program Head."
+        elif wf_status == "approved":
+            bypass_block_reason = "Syllabus is already Approved & Locked."
+        elif wf_status == "for_dean_approval":
+            bypass_block_reason = "Syllabus is already in the Dean's Approval queue."
+        elif wf_status != "for_student_acknowledgment":
+            bypass_block_reason = (
+                f"Bypass unavailable: syllabus is at '{status_label(wf_status)}' "
+                "(must reach Student Acknowledgment first)."
+            )
+        elif ack_stats["meets_threshold"]:
+            bypass_block_reason = (
+                f"Bypass not needed: {ack_stats['total_acknowledged']}/{ack_stats['total_students']} "
+                f"({ack_stats['percentage']}%) already meets the >= 80% threshold."
+            )
+        else:
+            bypass_block_reason = f"Bypass unavailable (status: {bypass_status})."
+
+    return {
+        "is_admin": is_admin,
+        "ack_stats": ack_stats,
+        "ack_bypass": ack_bypass,
+        "approved_under_ack_bypass": approved_under_ack_bypass,
+        "bypass_status": bypass_status,
+        "can_request_bypass": can_request_bypass,
+        "can_request_ack_bypass": can_request_bypass,
+        "can_withdraw_bypass": can_withdraw_bypass,
+        "can_review_bypass": can_review_bypass,
+        "can_review_ack_bypass": can_review_bypass,
+        "bypass_block_reason": bypass_block_reason,
+        "bypass_request": copy.deepcopy(ack_bypass) if isinstance(ack_bypass, dict) else None,
+    }
 
 
 def _course_program_code(doc: Optional[Dict[str, Any]]) -> str:
