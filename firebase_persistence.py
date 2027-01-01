@@ -491,6 +491,21 @@ def save_users_dict_to_db(users_dict: Dict[str, Dict[str, Any]], purge_missing: 
 # STUDENTS CRUD (Firestore collection: app_students)
 # ==============================================================================
 
+def _apply_legacy_student_defaults(data: Dict[str, Any]) -> Dict[str, Any]:
+    data.setdefault("status", "active")
+    if "is_active" not in data or data.get("is_active") is None:
+        st_low = str(data.get("status") or "active").strip().lower()
+        data["is_active"] = 0 if st_low in ("inactive", "disabled", "suspended") else 1
+    if "portal_access_enabled" not in data or data.get("portal_access_enabled") is None:
+        is_act = data.get("is_active", 1)
+        st_low = str(data.get("status") or "active").strip().lower()
+        data["portal_access_enabled"] = not (
+            is_act in (0, False, "0", "false") or st_low in ("inactive", "disabled", "suspended")
+        )
+    data.setdefault("role", "student")
+    return data
+
+
 def load_students_from_db() -> Dict[str, Dict[str, Any]]:
     global _STUDENTS_CACHE
     db = _get_db()
@@ -507,6 +522,8 @@ def load_students_from_db() -> Dict[str, Dict[str, Any]]:
         data = snap.to_dict() or {}
         sid = str(data.get("student_id") or snap.id).strip()
         if sid:
+            data["student_id"] = sid
+            _apply_legacy_student_defaults(data)
             out[sid] = data
     with _CACHE_LOCK:
         _STUDENTS_CACHE = (time.monotonic() + DEFAULT_CACHE_TTL_SECONDS, db_ident, copy.deepcopy(out))
@@ -528,6 +545,27 @@ def get_student_by_id(student_id: str) -> Optional[Dict[str, Any]]:
         if str(k).strip().lower() == sid_low or k_norm == sid_norm:
             return v
     return None
+
+
+def save_student_to_db(student: Dict[str, Any]) -> Dict[str, Any]:
+    """Saves/merges a single student document in Firestore `app_students` without purging others."""
+    if not isinstance(student, dict):
+        raise ValueError("student must be a dict")
+    sid = str(student.get("student_id") or "").strip()
+    if not sid:
+        raise ValueError("student_id is required")
+    db = _get_db()
+    now_iso = time_utils.now_iso()
+    payload = copy.deepcopy(student)
+    payload["student_id"] = sid
+    payload.setdefault("username", sid)
+    payload["updated_at"] = now_iso
+    payload.pop("profile_meta_json", None)
+
+    ref = db.collection("app_students").document(_safe_doc_id(sid))
+    ref.set(payload, merge=True)
+    invalidate_students_cache()
+    return _apply_legacy_student_defaults(payload)
 
 
 def delete_student_from_db(student_id: str) -> bool:
@@ -582,7 +620,8 @@ def save_students_dict_to_db(students_dict: Dict[str, Dict[str, Any]], purge_mis
         payload.setdefault("username", student_id)
         payload.setdefault("created_at", now_iso)
         payload["updated_at"] = now_iso
-        batch.set(col.document(_safe_doc_id(student_id)), payload)
+        payload.pop("profile_meta_json", None)
+        batch.set(col.document(_safe_doc_id(student_id)), payload, merge=True)
         ops += 1
         if ops >= 400:
             batch.commit()

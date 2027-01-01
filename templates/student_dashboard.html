@@ -515,6 +515,155 @@
       outline-offset: 2px;
     }
 
+    /* ---- Temporary Password Change Banner & Modal ---- */
+    .sp-pw-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      padding: 14px 18px;
+      margin-bottom: var(--usep-space-4);
+      border-radius: var(--usep-radius-lg);
+      background: var(--usep-warning-bg, #fffbeb);
+      border: 1.5px solid var(--usep-warning-border, #f59e0b);
+      border-left: 5px solid var(--usep-warning-dark, #b45309);
+      color: var(--usep-warning-dark, #78350f);
+      box-shadow: var(--usep-shadow-sm);
+    }
+    .sp-pw-banner-copy {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      flex: 1 1 320px;
+    }
+    .sp-pw-banner-icon {
+      font-size: 1.25rem;
+      line-height: 1.2;
+      flex-shrink: 0;
+    }
+    .sp-pw-banner-title {
+      font-weight: 700;
+      font-size: 0.92rem;
+      margin-bottom: 2px;
+      color: inherit;
+    }
+    .sp-pw-banner-desc {
+      font-size: 0.8rem;
+      line-height: 1.45;
+      color: var(--usep-slate-700, #334155);
+    }
+    .sp-pw-field {
+      margin-bottom: 14px;
+    }
+    .sp-pw-label {
+      display: block;
+      font-size: 0.82rem;
+      font-weight: 700;
+      color: var(--usep-navy-800, #1e293b);
+      margin-bottom: 5px;
+    }
+    .sp-pw-input-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .sp-pw-input {
+      width: 100%;
+      padding: 9px 62px 9px 12px;
+      border-radius: var(--usep-radius-md);
+      border: 1.5px solid var(--usep-border, #cbd5e1);
+      background: var(--usep-surface, #ffffff);
+      color: var(--usep-text, #0f172a);
+      font-size: 0.88rem;
+      outline: none;
+      transition: border-color var(--usep-transition-fast), box-shadow var(--usep-transition-fast);
+    }
+    .sp-pw-input:focus {
+      border-color: var(--usep-primary, #7f1d1d);
+      box-shadow: var(--usep-shadow-focus);
+    }
+    .sp-pw-toggle-btn {
+      position: absolute;
+      right: 8px;
+      background: transparent;
+      border: 1px solid var(--usep-border, #cbd5e1);
+      border-radius: var(--usep-radius-sm);
+      padding: 3px 8px;
+      font-size: 0.69rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      color: var(--usep-slate-600, #475569);
+      cursor: pointer;
+    }
+    .sp-pw-toggle-btn:hover {
+      background: var(--usep-slate-100, #f1f5f9);
+      color: var(--usep-text, #0f172a);
+    }
+    .sp-pw-hint {
+      font-size: 0.75rem;
+      color: var(--usep-slate-500, #64748b);
+      margin-top: 4px;
+    }
+    .sp-pw-alert {
+      display: none;
+      padding: 9px 12px;
+      border-radius: var(--usep-radius-sm);
+      font-size: 0.8rem;
+      font-weight: 600;
+      margin-bottom: 12px;
+    }
+    .sp-pw-alert.is-error {
+      display: block;
+      background: var(--usep-danger-bg, #fef2f2);
+      border: 1px solid var(--usep-danger-border, #fecaca);
+      color: var(--usep-danger-dark, #991b1b);
+    }
+    .sp-pw-alert.is-success {
+      display: block;
+      background: var(--usep-success-bg, #f0fdf4);
+      border: 1px solid var(--usep-success-border, #bbf7d0);
+      color: var(--usep-success-dark, #166534);
+    }
+    [data-theme="dark"] .sp-pw-banner {
+      background: rgba(180, 83, 9, 0.18);
+      border-color: rgba(245, 158, 11, 0.55);
+      border-left-color: #f59e0b;
+      color: #fde68a;
+    }
+    [data-theme="dark"] .sp-pw-banner-desc {
+      color: #e2e8f0;
+    }
+    [data-theme="dark"] .sp-pw-label {
+      color: #e2e8f0;
+    }
+    [data-theme="dark"] .sp-pw-input {
+      background: var(--usep-surface, #0f172a);
+      color: var(--usep-text, #f8fafc);
+      border-color: var(--usep-border, #334155);
+    }
+    [data-theme="dark"] .sp-pw-toggle-btn {
+      color: #cbd5e1;
+      border-color: #475569;
+    }
+    [data-theme="dark"] .sp-pw-toggle-btn:hover {
+      background: rgba(148, 163, 184, 0.18);
+      color: #f8fafc;
+    }
+    [data-theme="dark"] .sp-pw-hint {
+      color: #94a3b8;
+    }
+    [data-theme="dark"] .sp-pw-alert.is-error {
+      background: rgba(153, 27, 27, 0.28);
+      border-color: rgba(248, 113, 113, 0.5);
+      color: #fecaca;
+    }
+    [data-theme="dark"] .sp-pw-alert.is-success {
+      background: rgba(22, 101, 52, 0.28);
+      border-color: rgba(74, 222, 128, 0.45);
+      color: #bbf7d0;
+    }
+
     @media (max-width: 720px) {
       .sp-term-toolbar {
         padding: var(--usep-space-3) var(--usep-space-4);
@@ -574,6 +723,23 @@
   </header>
 
   <main class="sp-container">
+    {% if must_change_password or (student and student.must_change_password) %}
+      <div id="mustChangePasswordBanner" class="sp-pw-banner" role="region" aria-label="Temporary password notice">
+        <div class="sp-pw-banner-copy">
+          <span class="sp-pw-banner-icon" aria-hidden="true">🔐</span>
+          <div>
+            <div class="sp-pw-banner-title">Temporary Password Active — Update Your Password</div>
+            <div class="sp-pw-banner-desc">
+              You signed in using a one-time temporary password. Please set your own secure password to protect your Student Portal account.
+            </div>
+          </div>
+        </div>
+        <button type="button" class="btn-sp btn-sp-primary" onclick="openChangePasswordModal()" style="white-space:nowrap;">
+          Update Password
+        </button>
+      </div>
+    {% endif %}
+
     {% macro render_unlock_checklist(c, view_prefix) -%}
       {%- set _approved_bypass = (c.approved_under_ack_bypass is sameas true) or (c.approved_under_ack_bypass == true) -%}
       {%- set _reqs = c.missing_requirements if c.missing_requirements else [] -%}
@@ -3718,8 +3884,197 @@
     </div>
   </div>
 
+  <!-- Change Password Modal -->
+  <div class="sp-modal-backdrop" id="changePasswordBackdrop" style="z-index:12500;" role="dialog" aria-modal="true" aria-labelledby="changePasswordModalTitle" onclick="if(event.target===this) closeChangePasswordModal();">
+    <div class="sp-modal" style="max-width:460px;">
+      <div class="sp-modal-head sp-modal-head--maroon">
+        <div>
+          <h3 id="changePasswordModalTitle" style="margin:0; font-family:var(--usep-font-display); font-size:1.05rem; font-weight:700;">🔐 Update Portal Password</h3>
+          <div style="font-size:0.76rem; color:#f1f5f9; margin-top:2px;">Replace your temporary password with a personal password.</div>
+        </div>
+        <button type="button" class="sp-modal-close" onclick="closeChangePasswordModal()" aria-label="Close modal">&times;</button>
+      </div>
+      <form id="changePasswordForm" onsubmit="submitChangePassword(event)" autocomplete="off" style="padding:20px;">
+        <div id="changePasswordAlert" class="sp-pw-alert" role="alert" aria-live="polite"></div>
+
+        <div class="sp-pw-field">
+          <label for="cpCurrentPassword" class="sp-pw-label">Current / Temporary Password</label>
+          <div class="sp-pw-input-wrap">
+            <input type="password" id="cpCurrentPassword" class="sp-pw-input" required autocomplete="current-password" placeholder="Enter current or temporary password" />
+            <button type="button" class="sp-pw-toggle-btn" onclick="toggleChangePasswordVisibility('cpCurrentPassword', this)" aria-label="Show or hide current password">SHOW</button>
+          </div>
+        </div>
+
+        <div class="sp-pw-field">
+          <label for="cpNewPassword" class="sp-pw-label">New Password</label>
+          <div class="sp-pw-input-wrap">
+            <input type="password" id="cpNewPassword" class="sp-pw-input" required minlength="8" autocomplete="new-password" placeholder="Choose a new password" />
+            <button type="button" class="sp-pw-toggle-btn" onclick="toggleChangePasswordVisibility('cpNewPassword', this)" aria-label="Show or hide new password">SHOW</button>
+          </div>
+          <div class="sp-pw-hint">Use at least 8 characters. Do not reuse your temporary password.</div>
+        </div>
+
+        <div class="sp-pw-field" style="margin-bottom:6px;">
+          <label for="cpConfirmPassword" class="sp-pw-label">Confirm New Password</label>
+          <div class="sp-pw-input-wrap">
+            <input type="password" id="cpConfirmPassword" class="sp-pw-input" required minlength="8" autocomplete="new-password" placeholder="Re-enter new password" />
+            <button type="button" class="sp-pw-toggle-btn" onclick="toggleChangePasswordVisibility('cpConfirmPassword', this)" aria-label="Show or hide confirm password">SHOW</button>
+          </div>
+        </div>
+
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:18px; padding-top:14px; border-top:1px solid var(--usep-border-subtle);">
+          <button type="button" class="btn-sp btn-sp-outline" onclick="closeChangePasswordModal()">Cancel</button>
+          <button type="submit" id="cpSubmitBtn" class="btn-sp btn-sp-primary">Save New Password</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
 {% include "_firebase_web_sdk.html" %}
 <script>window.CSRF_TOKEN = "{{ csrf_token() }}";</script>
+<script>
+  (function () {
+    function clearChangePasswordFields() {
+      ["cpCurrentPassword", "cpNewPassword", "cpConfirmPassword"].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) {
+          el.value = "";
+          el.type = "password";
+        }
+      });
+      document.querySelectorAll("#changePasswordForm .sp-pw-toggle-btn").forEach(function (btn) {
+        btn.textContent = "SHOW";
+      });
+    }
+
+    function setChangePasswordAlert(kind, message) {
+      var box = document.getElementById("changePasswordAlert");
+      if (!box) return;
+      box.className = "sp-pw-alert";
+      if (!message) {
+        box.textContent = "";
+        return;
+      }
+      box.classList.add(kind === "success" ? "is-success" : "is-error");
+      box.textContent = message;
+    }
+
+    window.toggleChangePasswordVisibility = function (inputId, btn) {
+      var input = document.getElementById(inputId);
+      if (!input) return;
+      var reveal = input.type === "password";
+      input.type = reveal ? "text" : "password";
+      if (btn) btn.textContent = reveal ? "HIDE" : "SHOW";
+    };
+
+    window.openChangePasswordModal = function () {
+      var backdrop = document.getElementById("changePasswordBackdrop");
+      if (!backdrop) return;
+      clearChangePasswordFields();
+      setChangePasswordAlert("", "");
+      var submitBtn = document.getElementById("cpSubmitBtn");
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Save New Password";
+      }
+      backdrop.style.display = "flex";
+      setTimeout(function () {
+        var cur = document.getElementById("cpCurrentPassword");
+        if (cur) cur.focus();
+      }, 30);
+    };
+
+    window.closeChangePasswordModal = function () {
+      var backdrop = document.getElementById("changePasswordBackdrop");
+      if (backdrop) backdrop.style.display = "none";
+      clearChangePasswordFields();
+      setChangePasswordAlert("", "");
+    };
+
+    window.submitChangePassword = async function (event) {
+      if (event) event.preventDefault();
+      var curEl = document.getElementById("cpCurrentPassword");
+      var newEl = document.getElementById("cpNewPassword");
+      var cfmEl = document.getElementById("cpConfirmPassword");
+      var btn = document.getElementById("cpSubmitBtn");
+      var currentPassword = curEl ? curEl.value : "";
+      var newPassword = newEl ? newEl.value : "";
+      var confirmPassword = cfmEl ? cfmEl.value : "";
+
+      if (!currentPassword || !newPassword) {
+        setChangePasswordAlert("error", "Please enter your current password and a new password.");
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        setChangePasswordAlert("error", "New password and confirmation password do not match.");
+        return;
+      }
+
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Updating...";
+      }
+      setChangePasswordAlert("", "");
+
+      try {
+        var headers = { "Content-Type": "application/json" };
+        var metaCsrf = document.querySelector('meta[name="csrf-token"]');
+        var csrfTok = window.CSRF_TOKEN || (metaCsrf ? metaCsrf.getAttribute("content") : "");
+        if (csrfTok) {
+          headers["X-CSRF-Token"] = csrfTok;
+          headers["X-CSRFToken"] = csrfTok;
+        }
+        var resp = await fetch("/api/student/change-password", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: headers,
+          body: JSON.stringify({
+            current_password: currentPassword,
+            new_password: newPassword,
+            confirm_password: confirmPassword,
+          }),
+        });
+        var data = {};
+        try {
+          data = await resp.json();
+        } catch (_) {}
+
+        if (!resp.ok || !data.success) {
+          setChangePasswordAlert("error", data.error || "Unable to update password. Please try again.");
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = "Save New Password";
+          }
+          return;
+        }
+
+        clearChangePasswordFields();
+        setChangePasswordAlert("success", data.message || "Password updated successfully.");
+        var banner = document.getElementById("mustChangePasswordBanner");
+        if (banner) banner.style.display = "none";
+        if (btn) btn.textContent = "Updated";
+        setTimeout(function () {
+          window.closeChangePasswordModal();
+        }, 900);
+      } catch (_) {
+        setChangePasswordAlert("error", "Network error while updating password. Please try again.");
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "Save New Password";
+        }
+      }
+    };
+
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") {
+        var backdrop = document.getElementById("changePasswordBackdrop");
+        if (backdrop && backdrop.style.display === "flex") {
+          window.closeChangePasswordModal();
+        }
+      }
+    });
+  })();
+</script>
 <script src="/static/auth_session_cleanup.js?v=20270101c"></script>
 <script src="{{ url_for('static', filename='theme_toggle.js') }}" defer></script>
 <script src="{{ url_for('static', filename='idle_timeout.js') }}" defer></script>

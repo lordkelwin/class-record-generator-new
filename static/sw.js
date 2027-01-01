@@ -1,5 +1,5 @@
 /* USeP CoE OBE Studio — Auth-Safe Service Worker */
-const STATIC_CACHE = 'usep-obe-static-v14';
+const STATIC_CACHE = 'usep-obe-static-v15';
 
 const PRECACHE_ASSETS = [
   '/offline.html',

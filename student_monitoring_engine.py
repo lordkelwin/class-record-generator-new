@@ -173,7 +173,59 @@ _DISMISSED_TIER_ALIASES: Set[str] = {
     "dismissed from the academic unit",
 }
 
-STANDING_OPTIONS: List[str] = ["Regular", "Irregular"]
+STANDING_OPTIONS: List[str] = ["Regular", "Irregular", "New / No Grades Yet"]
+
+CANONICAL_COE_PROGRAMS: List[str] = [
+    "BSABE", "BSCE", "BSECE", "BSEE", "BSGE", "BSGeol", "BSME", "BSMine", "BSSE"
+]
+
+_COE_PROGRAM_ALIAS_MAP: Dict[str, str] = {
+    "ABE": "BSABE", "BSABE": "BSABE",
+    "CE": "BSCE", "BSCE": "BSCE",
+    "ECE": "BSECE", "BSECE": "BSECE",
+    "EE": "BSEE", "BSEE": "BSEE",
+    "GE": "BSGE", "BSGE": "BSGE",
+    "GEO": "BSGeol", "BSGEO": "BSGeol", "GEOL": "BSGeol", "BSGEOL": "BSGeol",
+    "ME": "BSME", "BSME": "BSME",
+    "MINE": "BSMine", "BSMINE": "BSMine", "BSEM": "BSMine",
+    "SE": "BSSE", "BSSE": "BSSE",
+}
+
+
+def _program_compare_key(code: Any) -> str:
+    s = re.sub(r"[^A-Za-z]", "", str(code or "").strip()).upper()
+    return _COE_PROGRAM_ALIAS_MAP.get(s, s).upper()
+
+
+def _programs_match_any(prog_code: str, allowed_programs: List[str]) -> bool:
+    target = _program_compare_key(prog_code)
+    allowed_keys = {_program_compare_key(p) for p in (allowed_programs or []) if str(p).strip()}
+    return bool(target and target in allowed_keys)
+
+
+def _available_programs_list(courses_list: List[Dict[str, Any]]) -> List[str]:
+    seen_keys: Set[str] = set()
+    out: List[str] = []
+    for p in CANONICAL_COE_PROGRAMS:
+        k = _program_compare_key(p)
+        if k and k not in seen_keys:
+            seen_keys.add(k)
+            out.append(p)
+    for p in _all_course_program_codes(courses_list):
+        k = _program_compare_key(p)
+        if k and k not in seen_keys:
+            seen_keys.add(k)
+            out.append(p)
+    return sorted(out)
+
+
+def _is_manual_monitoring_profile(profile: Optional[Dict[str, Any]]) -> bool:
+    if not isinstance(profile, dict):
+        return False
+    src = str(profile.get("source") or "").strip().lower()
+    if src == "manual_monitoring":
+        return True
+    return bool(str(profile.get("created_at_pst") or "").strip() and profile.get("created_by"))
 
 FINALIZED_STATUS_VALUES: Set[str] = {"approved", "locked", "finalized"}
 
@@ -261,6 +313,7 @@ def _build_student_remarks(
     is_on_approved_loa: bool = False,
     loa_excluded_years: float = 0.0,
     exceeds_loa_allowance: bool = False,
+    standing: str = "Regular",
 ) -> Tuple[List[str], str]:
     """
     Combines concise standing reasons, non-Good-Standing delinquency basis, LOA notes,
@@ -302,7 +355,12 @@ def _build_student_remarks(
         if res_txt not in seen:
             seen.add(res_txt)
             items.append(res_txt)
-    summary = "; ".join(items) if items else "Regular \u2022 Good Standing"
+    if items:
+        summary = "; ".join(items)
+    elif standing == "New / No Grades Yet":
+        summary = "New / No Grades Yet \u2022 Good Standing"
+    else:
+        summary = "Regular \u2022 Good Standing"
     return items, summary
 
 
@@ -565,6 +623,7 @@ def resolve_monitoring_scope(
             "can_export_summary": True,
             "can_edit_policy": (not pure_staff) and can_edit_delinquency_policy(user),
             "can_manage_manual_grades": not pure_staff,
+            "can_manage_students": True,
             "can_issue_delinquency_notice": True,
         }
 
@@ -592,6 +651,7 @@ def resolve_monitoring_scope(
             "can_export_summary": True,
             "can_edit_policy": True,
             "can_manage_manual_grades": True,
+            "can_manage_students": True,
             "can_issue_delinquency_notice": True,
         }
 
@@ -622,6 +682,7 @@ def resolve_monitoring_scope(
         "can_export_summary": False,
         "can_edit_policy": False,
         "can_manage_manual_grades": True,
+        "can_manage_students": True,
         "can_issue_delinquency_notice": True,
     }
 
@@ -1399,7 +1460,26 @@ def _term_sort_key(academic_year: str, semester: str) -> Tuple[int, int, str]:
     return (ay_yr, sem_ord, f"{academic_year}__{semester}")
 
 
-def _extract_year_level_label(raw_py: Any, section: Any = "") -> str:
+def _extract_year_level_label(raw_py: Any, section: Any = "", explicit_year_level: Any = "") -> str:
+    # Prefer explicit year_level from student profile if provided
+    exp_str = " ".join(str(explicit_year_level or "").strip().split())
+    if exp_str:
+        m_exp = re.search(r"\b([1-5])(?:st|nd|rd|th)?\b", exp_str, re.I)
+        mapping = {1: "1st Year", 2: "2nd Year", 3: "3rd Year", 4: "4th Year", 5: "5th Year"}
+        if m_exp:
+            return mapping.get(int(m_exp.group(1)), f"{int(m_exp.group(1))}th Year")
+        low_exp = exp_str.lower()
+        if "first" in low_exp:
+            return "1st Year"
+        if "second" in low_exp:
+            return "2nd Year"
+        if "third" in low_exp:
+            return "3rd Year"
+        if "fourth" in low_exp:
+            return "4th Year"
+        if "fifth" in low_exp:
+            return "5th Year"
+
     combined = f"{raw_py or ''} {section or ''}".strip()
     m_yr = re.search(r"\b([1-5])(?:st|nd|rd|th)?\s*(?:year|yr)?\b", combined, re.I)
     if not m_yr:
@@ -1418,6 +1498,8 @@ def _extract_year_level_label(raw_py: Any, section: Any = "") -> str:
         return "3rd Year"
     if "fourth" in low:
         return "4th Year"
+    if "fifth" in low:
+        return "5th Year"
     return "Unspecified"
 
 
@@ -1425,12 +1507,25 @@ def _infer_student_program(
     profile: Optional[Dict[str, Any]],
     enrollments: List[Dict[str, Any]],
 ) -> str:
+    # Prefer explicit program_code from student profile
+    explicit_pc = str((profile or {}).get("program_code") or "").strip()
+    if explicit_pc and explicit_pc.upper() != "ALL":
+        alias_key = re.sub(r"[^A-Za-z]", "", explicit_pc).upper()
+        if alias_key in _COE_PROGRAM_ALIAS_MAP:
+            return _COE_PROGRAM_ALIAS_MAP[alias_key]
+        norm = cdio_iga_engine.normalize_program_bs(explicit_pc)
+        if norm and norm != "ALL":
+            return norm
     py = str((profile or {}).get("program_year") or "").strip()
     if py:
         # Check for BS program code prefix (e.g. "BSEE 2A", "BSCE-3B", "EE 2A")
         m = re.match(r"^\s*(BS[A-Za-z]+|EE|CE|ECE|ME|SE|ABE|GEOL|GEO|GE|MINE)\b", py, re.I)
         if m:
-            norm = cdio_iga_engine.normalize_program_bs(m.group(1))
+            tok = m.group(1)
+            tok_key = re.sub(r"[^A-Za-z]", "", tok).upper()
+            if tok_key in _COE_PROGRAM_ALIAS_MAP:
+                return _COE_PROGRAM_ALIAS_MAP[tok_key]
+            norm = cdio_iga_engine.normalize_program_bs(tok)
             if norm and norm != "ALL":
                 return norm
     # Fallback: most frequent program_code across enrollments
@@ -2218,7 +2313,11 @@ def _evaluate_student_tor(
     student_name = _format_student_name(roster_entry, profile, student_id)
     program_code = _infer_student_program(profile, enrollments)
     latest_section = enrollments[-1].get("section", "") if enrollments else ""
-    year_level = _extract_year_level_label((profile or {}).get("program_year") or roster_entry.get("program_year"), latest_section)
+    year_level = _extract_year_level_label(
+        (profile or {}).get("program_year") or roster_entry.get("program_year"),
+        latest_section,
+        explicit_year_level=(profile or {}).get("year_level") or roster_entry.get("year_level") or "",
+    )
     email = str((profile or {}).get("email") or roster_entry.get("email") or f"{student_id.lower()}@usep.edu.ph").strip()
 
     graph = _load_curriculum_graph_safe(program_code, graph_cache)
@@ -2679,41 +2778,73 @@ def _evaluate_student_tor(
     residency_alert = res_summary["residency_alert"]
 
     latest_term = terms_out[-1] if terms_out else None
+    is_zero_grade_entry = (len(enrollments) == 0 and len(active_loas) == 0)
+    max_res_years_val = float(policy.get("max_residency_years") or 6.0)
     is_on_approved_loa = bool(
         latest_term
         and latest_term.get("is_loa_term")
         and latest_term.get("loa_status") == "Approved LOA"
     )
-    current_standing = latest_term["standing"] if latest_term else "Regular"
-    current_standing_reasons = (
-        list(prev_active_term_obj["standing_reasons"])
-        if (is_on_approved_loa or (latest_term and latest_term.get("is_loa_term"))) and prev_active_term_obj is not None
-        else (list(latest_term["standing_reasons"]) if latest_term else [])
-    )
-    current_delinquency = latest_term["delinquency_tier"] if latest_term else "Good Standing"
-    current_sub_bases = list(latest_term["delinquency_sub_bases"]) if latest_term else []
-    current_advisory_code = latest_term["advisory_code"] if latest_term else None
-    current_advisory_label = latest_term["advisory_label"] if latest_term else ""
-    current_failed_subjects_count = (
-        int(prev_active_term_obj["failed_subjects_count"])
-        if (latest_term and latest_term.get("is_loa_term") and prev_active_term_obj is not None)
-        else (int(latest_term["failed_subjects_count"]) if latest_term else 0)
-    )
-    current_passed_pct = (
-        float(prev_active_term_obj["passed_pct"])
-        if (latest_term and latest_term.get("is_loa_term") and prev_active_term_obj is not None)
-        else (float(latest_term["passed_pct"]) if latest_term else 100.0)
-    )
-    current_delinquency_basis = (
-        latest_term["delinquency_basis"]
-        if latest_term
-        else "No enrolled terms recorded yet."
-    )
-    if residency_alert and current_delinquency == "Good Standing":
-        current_delinquency_basis += f" Residency alert: {residency_label} (>= {alert_res_years:.1f} yrs)."
+    if is_zero_grade_entry:
+        current_standing = "New / No Grades Yet"
+        current_standing_reasons = []
+        current_delinquency = "Good Standing"
+        current_sub_bases = []
+        current_advisory_code = None
+        current_advisory_label = ""
+        current_failed_subjects_count = 0
+        current_passed_pct = 100.0
+        current_delinquency_basis = "No graded terms recorded yet."
+        cgwa = None
+        total_units_earned = 0.0
+        completion_pct = 0.0
+        residency_years = 0.0
+        res_summary["counted_residency_years"] = 0.0
+        residency_alert = False
+        residency_label = f"New Entry (0.0 / {max_res_years_val:.1f} yrs)"
+    else:
+        current_standing = latest_term["standing"] if latest_term else "Regular"
+        current_standing_reasons = (
+            list(prev_active_term_obj["standing_reasons"])
+            if (is_on_approved_loa or (latest_term and latest_term.get("is_loa_term"))) and prev_active_term_obj is not None
+            else (list(latest_term["standing_reasons"]) if latest_term else [])
+        )
+        current_delinquency = latest_term["delinquency_tier"] if latest_term else "Good Standing"
+        current_sub_bases = list(latest_term["delinquency_sub_bases"]) if latest_term else []
+        current_advisory_code = latest_term["advisory_code"] if latest_term else None
+        current_advisory_label = latest_term["advisory_label"] if latest_term else ""
+        current_failed_subjects_count = (
+            int(prev_active_term_obj["failed_subjects_count"])
+            if (latest_term and latest_term.get("is_loa_term") and prev_active_term_obj is not None)
+            else (int(latest_term["failed_subjects_count"]) if latest_term else 0)
+        )
+        current_passed_pct = (
+            float(prev_active_term_obj["passed_pct"])
+            if (latest_term and latest_term.get("is_loa_term") and prev_active_term_obj is not None)
+            else (float(latest_term["passed_pct"]) if latest_term else 100.0)
+        )
+        current_delinquency_basis = (
+            latest_term["delinquency_basis"]
+            if latest_term
+            else "No enrolled terms recorded yet."
+        )
+        if residency_alert and current_delinquency == "Good Standing":
+            current_delinquency_basis += f" Residency alert: {residency_label} (>= {alert_res_years:.1f} yrs)."
+
+    prof_dict = profile if isinstance(profile, dict) else {}
+    pa_info = student_store.derive_portal_access_status(prof_dict if prof_dict else None) if prof_dict else {
+        "portal_access_enabled": True,
+        "portal_access_status": "Active",
+    }
+    entry_ay = str(prof_dict.get("entry_academic_year") or roster_entry.get("entry_academic_year") or "").strip()
+    entry_sem = str(prof_dict.get("entry_semester") or roster_entry.get("entry_semester") or "").strip()
+    if entry_sem and entry_ay:
+        entry_term = f"{entry_sem}, A.Y. {entry_ay}"
+    else:
+        entry_term = entry_sem or entry_ay or (terms_out[0]["term_label"] if terms_out else "")
 
     # Plan-of-Study handoff payload
-    last_sem = latest_term["semester"] if latest_term else "1st Semester"
+    last_sem = latest_term["semester"] if latest_term else (entry_sem or "1st Semester")
     starting_year_num = min(4, max(1, residency_year_num))
     handoff = {
         "student_id": student_id,
@@ -2736,9 +2867,22 @@ def _evaluate_student_tor(
     return {
         "student_id": student_id,
         "student_name": student_name,
+        "first_name": str(prof_dict.get("first_name") or roster_entry.get("first_name") or "").strip(),
+        "last_name": str(prof_dict.get("last_name") or roster_entry.get("last_name") or "").strip(),
+        "middle_name": str(prof_dict.get("middle_name") or roster_entry.get("middle_name") or "").strip(),
+        "suffix": str(prof_dict.get("suffix") or roster_entry.get("suffix") or "").strip(),
         "email": email,
         "program_code": program_code,
         "year_level": year_level,
+        "entry_academic_year": entry_ay,
+        "entry_semester": entry_sem,
+        "entry_term": entry_term,
+        "curriculum_version": str(prof_dict.get("curriculum_version") or "").strip(),
+        "source": str(prof_dict.get("source") or "").strip(),
+        "created_at_pst": str(prof_dict.get("created_at_pst") or "").strip(),
+        "created_by": prof_dict.get("created_by"),
+        "portal_access_enabled": pa_info["portal_access_enabled"],
+        "portal_access_status": pa_info["portal_access_status"],
         "is_self_view": bool(apply_survey_gate),
         "manual_grades_count": manual_grades_count,
         "standing": current_standing,
@@ -2751,7 +2895,7 @@ def _evaluate_student_tor(
         "delinquency_sub_bases": current_sub_bases,
         "advisory_code": current_advisory_code,
         "advisory_label": current_advisory_label,
-        "is_delinquent": (current_delinquency != "Good Standing"),
+        "is_delinquent": (False if is_zero_grade_entry else (current_delinquency != "Good Standing")),
         "failed_subjects_count": current_failed_subjects_count,
         "passed_pct": current_passed_pct,
         "delinquency_basis": current_delinquency_basis,
@@ -3100,15 +3244,16 @@ def _profile_has_program_match(
 ) -> bool:
     if not isinstance(profile, dict):
         return False
-    py = str(profile.get("program_year") or profile.get("program_code") or "").strip()
+    explicit_pc = str(profile.get("program_code") or "").strip()
+    if explicit_pc:
+        return _programs_match_any(explicit_pc, allowed_programs)
+    py = str(profile.get("program_year") or "").strip()
     if not py:
         return False
     m = re.match(r"^\s*(BS[A-Za-z]+|EE|CE|ECE|ME|SE|ABE|GEOL|GEO|GE|MINE)\b", py, re.I)
     if not m:
         return False
-    norm = cdio_iga_engine.normalize_program_bs(m.group(1))
-    allowed_set = {cdio_iga_engine.normalize_program_bs(p) for p in (allowed_programs or []) if p}
-    return bool(norm and norm in allowed_set)
+    return _programs_match_any(m.group(1), allowed_programs)
 
 
 def _assert_student_accessible_for_manual_grades(
@@ -4356,12 +4501,7 @@ def get_student_monitoring_directory(
     q_prog_raw = str(flt.get("program") or "").strip()
     q_prog_norm_guard = cdio_iga_engine.normalize_program_bs(q_prog_raw) if (q_prog_raw and q_prog_raw.upper() != "ALL") else ""
     if q_prog_norm_guard and scope_info["scope"] in ("program_head", "enrollment_adviser"):
-        allowed_guard_set = {
-            cdio_iga_engine.normalize_program_bs(p)
-            for p in (scope_info.get("allowed_programs") or [])
-            if p and str(p).upper() != "ALL"
-        }
-        if q_prog_norm_guard not in allowed_guard_set:
+        if not _programs_match_any(q_prog_raw, scope_info.get("allowed_programs") or []):
             raise PermissionError(
                 "Forbidden: Requested program is outside your assigned degree program scope."
             )
@@ -4394,6 +4534,21 @@ def get_student_monitoring_directory(
         allow_new_students_for_scope=scope_info["scope"],
         allowed_programs=scope_info.get("allowed_programs"),
     )
+
+    # Merge zero-grade manually provisioned students (automatically merges once enrolled in any Class Record)
+    existing_sids_lower = {k.lower() for k in enr_by_sid.keys()}
+    for p_sid, p_rec in profiles.items():
+        if not _is_manual_monitoring_profile(p_rec):
+            continue
+        if p_sid.lower() in existing_sids_lower:
+            continue
+        p_prog = _infer_student_program(p_rec, [])
+        if scope_info["scope"] in ("program_head", "enrollment_adviser"):
+            if not _programs_match_any(p_prog, scope_info.get("allowed_programs") or []):
+                continue
+        enr_by_sid[p_sid] = []
+        roster_by_sid[p_sid] = dict(p_rec)
+        existing_sids_lower.add(p_sid.lower())
 
     all_overrides = _load_transcript_overrides_readonly(overrides_override=overrides_override)
     overrides_by_sid = _group_by_student_id(all_overrides)
@@ -4454,14 +4609,28 @@ def get_student_monitoring_directory(
             is_on_approved_loa=bool(tor.get("is_on_approved_loa")),
             loa_excluded_years=float(tor.get("loa_excluded_years") or 0.0),
             exceeds_loa_allowance=bool(tor.get("exceeds_loa_allowance")),
+            standing=str(tor.get("standing") or "Regular"),
         )
 
         all_records.append({
             "student_id": tor["student_id"],
             "student_name": tor["student_name"],
+            "first_name": tor.get("first_name", ""),
+            "last_name": tor.get("last_name", ""),
+            "middle_name": tor.get("middle_name", ""),
+            "suffix": tor.get("suffix", ""),
             "email": tor["email"],
             "program_code": tor["program_code"],
             "year_level": tor["year_level"],
+            "entry_academic_year": tor.get("entry_academic_year", ""),
+            "entry_semester": tor.get("entry_semester", ""),
+            "entry_term": tor.get("entry_term", ""),
+            "curriculum_version": tor.get("curriculum_version", ""),
+            "source": tor.get("source", ""),
+            "created_at_pst": tor.get("created_at_pst", ""),
+            "created_by": tor.get("created_by"),
+            "portal_access_enabled": bool(tor.get("portal_access_enabled", True)),
+            "portal_access_status": str(tor.get("portal_access_status") or "Active"),
             "cohort_year": cohort["cohort_year"],
             "cohort_key": cohort["cohort_key"],
             "cohort_label": cohort["cohort_label"],
@@ -4572,7 +4741,7 @@ def get_student_monitoring_directory(
                 continue
         if q_batch and rec["cohort_key"].lower() != q_batch.lower():
             continue
-        if q_prog_norm and rec["program_code"] != q_prog_norm:
+        if q_prog_norm and _program_compare_key(rec["program_code"]) != _program_compare_key(q_prog_raw):
             continue
         if q_yr and q_yr.upper() != "ALL" and rec["year_level"].lower() != q_yr.lower():
             continue
@@ -4658,14 +4827,25 @@ def get_student_monitoring_directory(
         "on_loa": sum(1 for r in flattened_students if r.get("is_on_approved_loa")),
     }
 
+    avail_progs = _available_programs_list(all_courses)
+    allowed_progs_out = list(scope_info.get("allowed_programs") or [])
+    is_prog_locked = bool(
+        scope_info["scope"] in ("program_head", "enrollment_adviser")
+        and len(allowed_progs_out) == 1
+    )
+
     return {
         "scope": scope_info["scope"],
         "scope_label": scope_info["scope_label"],
         "can_export_summary": scope_info["can_export_summary"],
         "can_edit_policy": scope_info["can_edit_policy"],
         "can_manage_manual_grades": bool(scope_info.get("can_manage_manual_grades")),
+        "can_manage_students": bool(scope_info.get("can_manage_students", True)),
         "can_manage_loa": bool(scope_info.get("can_manage_manual_grades")),
         "can_issue_delinquency_notice": bool(scope_info.get("can_issue_delinquency_notice")),
+        "allowed_programs": allowed_progs_out,
+        "available_programs": avail_progs,
+        "is_program_locked": is_prog_locked,
         "policy": policy,
         "filters_options": {
             "batches": batches_opts,
@@ -4738,21 +4918,24 @@ def get_student_tor_record(
             raise PermissionError(
                 f"Forbidden: Student '{norm_sid}' is outside your assigned degree program scope."
             )
-        # Allow college oversight / program head / enrollment adviser to view known students with manual-only entries
-        if manual_entries and profile_key and scope_info["scope"] in ("college", "program_head", "enrollment_adviser"):
+        # Allow college oversight / program head / enrollment adviser to view known students
+        # with manual-only entries OR manually provisioned zero-grade monitoring records.
+        prof_cand = profiles.get(profile_key) if profile_key else None
+        is_manual_profile = _is_manual_monitoring_profile(prof_cand)
+        if profile_key and (manual_entries or is_manual_profile) and scope_info["scope"] in ("college", "program_head", "enrollment_adviser"):
             if scope_info["scope"] in ("program_head", "enrollment_adviser"):
-                allowed_set = {cdio_iga_engine.normalize_program_bs(p) for p in scope_info.get("allowed_programs") or []}
+                allowed_progs_list = list(scope_info.get("allowed_programs") or [])
                 has_in_prog = any(
-                    cdio_iga_engine.normalize_program_bs(str(e.get("program_code") or "")) in allowed_set
+                    _programs_match_any(str(e.get("program_code") or ""), allowed_progs_list)
                     for e in manual_entries
                 )
-                if not has_in_prog and not _profile_has_program_match(profiles.get(profile_key), scope_info.get("allowed_programs") or []):
+                if not has_in_prog and not _profile_has_program_match(prof_cand, allowed_progs_list):
                     raise PermissionError(
                         f"Forbidden: Student '{norm_sid}' is outside your assigned degree program scope."
                     )
             matched_sid = profile_key
             scoped_enrs[matched_sid] = []
-            scoped_rosters[matched_sid] = dict(profiles.get(profile_key) or {})
+            scoped_rosters[matched_sid] = dict(prof_cand or {})
         else:
             raise KeyError(f"Student '{norm_sid}' was not found.")
 
@@ -4810,6 +4993,13 @@ def get_student_tor_record(
         offered_canon_codes=offered_canon_codes,
         loa_records=loa_records,
     )
+    avail_progs = _available_programs_list(all_courses)
+    allowed_progs_out = list(scope_info.get("allowed_programs") or [])
+    is_prog_locked = bool(
+        scope_info["scope"] in ("program_head", "enrollment_adviser")
+        and len(allowed_progs_out) == 1
+    )
+
     tor["removed_courses"] = removed_courses
     tor["removed_courses_count"] = len(removed_courses)
     tor["delinquency_notices"] = notices
@@ -4817,8 +5007,12 @@ def get_student_tor_record(
     tor["scope"] = scope_info["scope"]
     tor["scope_label"] = scope_info["scope_label"]
     tor["can_manage_manual_grades"] = can_manage
+    tor["can_manage_students"] = bool(scope_info.get("can_manage_students", True))
     tor["can_manage_loa"] = can_manage
     tor["can_issue_delinquency_notice"] = bool(scope_info.get("can_issue_delinquency_notice"))
+    tor["allowed_programs"] = allowed_progs_out
+    tor["available_programs"] = avail_progs
+    tor["is_program_locked"] = is_prog_locked
     return tor
 
 

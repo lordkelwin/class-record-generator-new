@@ -586,6 +586,10 @@ def init_db() -> None:
             cur.execute("ALTER TABLE app_students ADD COLUMN syllabus_acknowledgments TEXT;")
         except sqlite3.OperationalError:
             pass
+        try:
+            cur.execute("ALTER TABLE app_students ADD COLUMN profile_meta_json TEXT;")
+        except sqlite3.OperationalError:
+            pass
         for alter_sql in (
             "ALTER TABLE survey_responses ADD COLUMN cqi_anchors_json TEXT;",
             "ALTER TABLE survey_responses ADD COLUMN challenging_topics TEXT;",
@@ -806,6 +810,102 @@ def save_users_dict_to_db(users_dict: Dict[str, Dict[str, Any]], purge_missing: 
 # STUDENT CRUD OPERATIONS
 # ==============================================================================
 
+STUDENT_EXTENDED_META_KEYS = (
+    "middle_name",
+    "suffix",
+    "program_code",
+    "year_level",
+    "entry_academic_year",
+    "entry_semester",
+    "curriculum_version",
+    "status",
+    "is_active",
+    "portal_access_enabled",
+    "portal_access_status",
+    "must_change_password",
+    "credential_mode",
+    "has_custom_password",
+    "source",
+    "created_by",
+    "created_at_pst",
+    "last_updated_at_pst",
+    "updated_by",
+    "last_login",
+    "portal_access_updated_at_pst",
+    "portal_access_updated_by",
+    "password_set_at_pst",
+    "role",
+)
+
+
+def _parse_profile_meta_json(raw_meta: Any) -> Dict[str, Any]:
+    if isinstance(raw_meta, dict):
+        return copy.deepcopy(raw_meta)
+    if isinstance(raw_meta, str) and raw_meta.strip():
+        try:
+            parsed = json.loads(raw_meta)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+    return {}
+
+
+def _merge_student_profile_meta(student: Dict[str, Any], existing_meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    meta = copy.deepcopy(existing_meta) if isinstance(existing_meta, dict) else {}
+    raw_in_meta = student.get("profile_meta_json")
+    if raw_in_meta:
+        for k, v in _parse_profile_meta_json(raw_in_meta).items():
+            meta[k] = v
+    for k in STUDENT_EXTENDED_META_KEYS:
+        if k in student and student[k] is not None:
+            meta[k] = copy.deepcopy(student[k])
+    return meta
+
+
+def _apply_legacy_student_defaults(s: Dict[str, Any]) -> Dict[str, Any]:
+    s.setdefault("status", "active")
+    if "is_active" not in s or s.get("is_active") is None:
+        s["is_active"] = 0 if str(s.get("status") or "").strip().lower() in ("inactive", "disabled", "suspended") else 1
+    if "portal_access_enabled" not in s or s.get("portal_access_enabled") is None:
+        is_act = s.get("is_active", 1)
+        st_low = str(s.get("status") or "active").strip().lower()
+        s["portal_access_enabled"] = not (
+            is_act in (0, False, "0", "false") or st_low in ("inactive", "disabled", "suspended")
+        )
+    s.setdefault("role", "student")
+    return s
+
+
+def _hydrate_student_row(r: sqlite3.Row) -> Dict[str, Any]:
+    keys = r.keys()
+    sid = r["student_id"]
+    s: Dict[str, Any] = {
+        "student_id": sid,
+        "username": r["username"] or sid,
+        "password_hash": r["password_hash"],
+        "full_name": r["full_name"],
+        "name": r["full_name"],
+        "first_name": r["first_name"],
+        "last_name": r["last_name"],
+        "email": r["email"],
+        "program_year": r["program_year"],
+        "signature_data": r["signature_data"],
+        "signature_updated_at": r["signature_updated_at"],
+        "enrolled_courses": json.loads(r["enrolled_courses"] or "[]"),
+        "assessment_acknowledgments": json.loads(r["assessment_acknowledgments"] or "{}"),
+        "syllabus_acknowledgments": json.loads(r["syllabus_acknowledgments"] or "{}") if ("syllabus_acknowledgments" in keys and r["syllabus_acknowledgments"]) else {},
+        "created_at": r["created_at"],
+        "updated_at": r["updated_at"],
+    }
+    if "profile_meta_json" in keys and r["profile_meta_json"]:
+        meta = _parse_profile_meta_json(r["profile_meta_json"])
+        for mk, mv in meta.items():
+            if mk in STUDENT_EXTENDED_META_KEYS or mk not in s:
+                s[mk] = mv
+    return _apply_legacy_student_defaults(s)
+
+
 def load_students_from_db() -> Dict[str, Dict[str, Any]]:
     """Loads all students from app_students table (or Firestore)."""
     if _use_firebase():
@@ -818,26 +918,8 @@ def load_students_from_db() -> Dict[str, Dict[str, Any]]:
         rows = cur.execute("SELECT * FROM app_students").fetchall()
         result = {}
         for r in rows:
-            sid = r["student_id"]
-            s = {
-                "student_id": sid,
-                "username": r["username"] or sid,
-                "password_hash": r["password_hash"],
-                "full_name": r["full_name"],
-                "name": r["full_name"],
-                "first_name": r["first_name"],
-                "last_name": r["last_name"],
-                "email": r["email"],
-                "program_year": r["program_year"],
-                "signature_data": r["signature_data"],
-                "signature_updated_at": r["signature_updated_at"],
-                "enrolled_courses": json.loads(r["enrolled_courses"] or "[]"),
-                "assessment_acknowledgments": json.loads(r["assessment_acknowledgments"] or "{}"),
-                "syllabus_acknowledgments": json.loads(r["syllabus_acknowledgments"] or "{}") if ("syllabus_acknowledgments" in r.keys() and r["syllabus_acknowledgments"]) else {},
-                "created_at": r["created_at"],
-                "updated_at": r["updated_at"],
-            }
-            result[sid] = s
+            s = _hydrate_student_row(r)
+            result[s["student_id"]] = s
         return result
     finally:
         conn.close()
@@ -868,24 +950,133 @@ def get_student_by_id(student_id: str) -> Optional[Dict[str, Any]]:
                     break
         if not row:
             return None
-        return {
-            "student_id": row["student_id"],
-            "username": row["username"] or row["student_id"],
-            "password_hash": row["password_hash"],
-            "full_name": row["full_name"],
-            "name": row["full_name"],
-            "first_name": row["first_name"],
-            "last_name": row["last_name"],
-            "email": row["email"],
-            "program_year": row["program_year"],
-            "signature_data": row["signature_data"],
-            "signature_updated_at": row["signature_updated_at"],
-            "enrolled_courses": json.loads(row["enrolled_courses"] or "[]"),
-            "assessment_acknowledgments": json.loads(row["assessment_acknowledgments"] or "{}"),
-            "syllabus_acknowledgments": json.loads(row["syllabus_acknowledgments"] or "{}") if ("syllabus_acknowledgments" in row.keys() and row["syllabus_acknowledgments"]) else {},
-            "created_at": row["created_at"],
-            "updated_at": row["updated_at"],
-        }
+        return _hydrate_student_row(row)
+    finally:
+        conn.close()
+
+
+def save_student_to_db(student: Dict[str, Any]) -> Dict[str, Any]:
+    """Inserts or updates a single student record into app_students (or Firestore) without purging others."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.save_student_to_db(student)
+    if not isinstance(student, dict):
+        raise ValueError("student must be a dict")
+    student_id = str(student.get("student_id") or "").strip()
+    if not student_id:
+        raise ValueError("student_id is required")
+
+    init_db()
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        now_iso = time_utils.now_iso()
+        existing_row = cur.execute(
+            "SELECT * FROM app_students WHERE student_id = ? OR LOWER(student_id) = ?",
+            (student_id, student_id.lower()),
+        ).fetchone()
+
+        existing_meta: Dict[str, Any] = {}
+        if existing_row is not None:
+            student_id = existing_row["student_id"]
+            if "profile_meta_json" in existing_row.keys() and existing_row["profile_meta_json"]:
+                existing_meta = _parse_profile_meta_json(existing_row["profile_meta_json"])
+
+        merged_meta = _merge_student_profile_meta(student, existing_meta)
+        meta_json = json.dumps(merged_meta, ensure_ascii=False) if merged_meta else None
+
+        def _pick(col: str, default: Any = None) -> Any:
+            if col in student and student[col] is not None:
+                return student[col]
+            if existing_row is not None and col in existing_row.keys() and existing_row[col] is not None:
+                return existing_row[col]
+            return default
+
+        username = str(_pick("username", student_id) or student_id).strip()
+        password_hash = _pick("password_hash", None)
+        full_name = (
+            student.get("full_name")
+            if student.get("full_name") is not None
+            else (
+                student.get("name")
+                if student.get("name") is not None
+                else (existing_row["full_name"] if existing_row is not None else student_id)
+            )
+        ) or student_id
+        first_name = _pick("first_name", None)
+        last_name = _pick("last_name", None)
+        email = _pick("email", None)
+        program_year = _pick("program_year", None)
+        signature_data = _pick("signature_data", None)
+        signature_updated_at = _pick("signature_updated_at", None)
+
+        if "enrolled_courses" in student and student["enrolled_courses"] is not None:
+            enrolled_json = json.dumps(student["enrolled_courses"])
+        elif existing_row is not None and existing_row["enrolled_courses"]:
+            enrolled_json = existing_row["enrolled_courses"]
+        else:
+            enrolled_json = "[]"
+
+        if "assessment_acknowledgments" in student and student["assessment_acknowledgments"] is not None:
+            assess_acks_json = json.dumps(student["assessment_acknowledgments"])
+        elif existing_row is not None and existing_row["assessment_acknowledgments"]:
+            assess_acks_json = existing_row["assessment_acknowledgments"]
+        else:
+            assess_acks_json = "{}"
+
+        if "syllabus_acknowledgments" in student and student["syllabus_acknowledgments"] is not None:
+            syl_acks_json = json.dumps(student["syllabus_acknowledgments"])
+        elif existing_row is not None and "syllabus_acknowledgments" in existing_row.keys() and existing_row["syllabus_acknowledgments"]:
+            syl_acks_json = existing_row["syllabus_acknowledgments"]
+        else:
+            syl_acks_json = "{}"
+
+        created_at = _pick("created_at", now_iso) or now_iso
+
+        cur.execute("""
+            INSERT INTO app_students (
+                student_id, username, password_hash, full_name,
+                first_name, last_name, email, program_year,
+                signature_data, signature_updated_at, enrolled_courses,
+                assessment_acknowledgments, syllabus_acknowledgments,
+                profile_meta_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(student_id) DO UPDATE SET
+                username = excluded.username,
+                password_hash = excluded.password_hash,
+                full_name = excluded.full_name,
+                first_name = excluded.first_name,
+                last_name = excluded.last_name,
+                email = excluded.email,
+                program_year = excluded.program_year,
+                signature_data = excluded.signature_data,
+                signature_updated_at = excluded.signature_updated_at,
+                enrolled_courses = excluded.enrolled_courses,
+                assessment_acknowledgments = excluded.assessment_acknowledgments,
+                syllabus_acknowledgments = excluded.syllabus_acknowledgments,
+                profile_meta_json = excluded.profile_meta_json,
+                updated_at = excluded.updated_at
+        """, (
+            student_id,
+            username,
+            password_hash,
+            full_name,
+            first_name,
+            last_name,
+            email,
+            program_year,
+            signature_data,
+            signature_updated_at,
+            enrolled_json,
+            assess_acks_json,
+            syl_acks_json,
+            meta_json,
+            created_at,
+            now_iso,
+        ))
+        conn.commit()
+        saved_row = cur.execute("SELECT * FROM app_students WHERE student_id = ?", (student_id,)).fetchone()
+        return _hydrate_student_row(saved_row)
     finally:
         conn.close()
 
@@ -965,17 +1156,28 @@ def save_students_dict_to_db(students_dict: Dict[str, Dict[str, Any]], purge_mis
             placeholders = ",".join("?" for _ in valid_sids)
             cur.execute(f"DELETE FROM app_students WHERE student_id NOT IN ({placeholders})", valid_sids)
 
+        existing_meta_by_sid: Dict[str, Dict[str, Any]] = {}
+        try:
+            for mr in cur.execute("SELECT student_id, profile_meta_json FROM app_students").fetchall():
+                if mr["profile_meta_json"]:
+                    existing_meta_by_sid[str(mr["student_id"]).strip()] = _parse_profile_meta_json(mr["profile_meta_json"])
+        except Exception:
+            pass
+
         for sid, s in students_dict.items():
             student_id = str(s.get("student_id") or sid).strip()
             if not student_id:
                 continue
+            merged_meta = _merge_student_profile_meta(s, existing_meta_by_sid.get(student_id))
+            meta_json = json.dumps(merged_meta, ensure_ascii=False) if merged_meta else None
             cur.execute("""
                 INSERT INTO app_students (
                     student_id, username, password_hash, full_name,
                     first_name, last_name, email, program_year,
                     signature_data, signature_updated_at, enrolled_courses,
-                    assessment_acknowledgments, syllabus_acknowledgments, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    assessment_acknowledgments, syllabus_acknowledgments,
+                    profile_meta_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(student_id) DO UPDATE SET
                     username = excluded.username,
                     password_hash = excluded.password_hash,
@@ -989,6 +1191,7 @@ def save_students_dict_to_db(students_dict: Dict[str, Dict[str, Any]], purge_mis
                     enrolled_courses = excluded.enrolled_courses,
                     assessment_acknowledgments = excluded.assessment_acknowledgments,
                     syllabus_acknowledgments = excluded.syllabus_acknowledgments,
+                    profile_meta_json = excluded.profile_meta_json,
                     updated_at = excluded.updated_at
             """, (
                 student_id,
@@ -1004,6 +1207,7 @@ def save_students_dict_to_db(students_dict: Dict[str, Dict[str, Any]], purge_mis
                 json.dumps(s.get("enrolled_courses") or []),
                 json.dumps(s.get("assessment_acknowledgments") or {}),
                 json.dumps(s.get("syllabus_acknowledgments") or {}),
+                meta_json,
                 s.get("created_at") or now_iso,
                 now_iso
             ))

@@ -37,8 +37,24 @@
   const POLICY_BACKDROP_ID = "smPolicyModalBackdrop";
   const NOTICE_BACKDROP_ID = "smNoticeModalBackdrop";
   const LOA_BACKDROP_ID = "smLoaModalBackdrop";
+  const STUDENT_BACKDROP_ID = "smStudentModalBackdrop";
+  const CREDENTIALS_BACKDROP_ID = "smCredentialsModalBackdrop";
+  const SM_MGMT_STYLE_ID = "smStudentMgmtStyles";
   const BASIS_POPOVER_ID = "smBasisPopover";
   const BODY_LOCK_CLASS = "sm-body-scroll-lock";
+  const STUDENT_ID_STD_RE = /^\d{4}-\d{5}$/;
+  const STUDENT_YEAR_LEVEL_OPTIONS = [
+    "1st Year",
+    "2nd Year",
+    "3rd Year",
+    "4th Year",
+    "5th Year",
+  ];
+  const STUDENT_ENTRY_SEM_OPTIONS = [
+    "1st Semester",
+    "2nd Semester",
+    "Midyear",
+  ];
   const UNOFFICIAL_BANNER_TEXT =
     "UNOFFICIAL TRANSCRIPT — FOR INTERNAL ACADEMIC MONITORING ONLY (NOT FOR OFFICIAL REGISTRAR ISSUANCE)";
   const OFFICIAL_DISMISSED_TIER = "Dismissed from the Academic Unit";
@@ -101,6 +117,10 @@
     scopeLabel: "",
     canExportSummary: false,
     canEditPolicy: false,
+    canManageStudents: false,
+    allowedPrograms: [],
+    availablePrograms: [],
+    isProgramLocked: false,
     generatedAtPst: "",
     filters: Object.assign({}, DEFAULT_FILTERS),
     collapsedCohorts: {}, // { [cohort_key]: boolean }
@@ -117,6 +137,25 @@
     torRemovedCoursesExpanded: false,
     torRevokedLoaExpanded: false,
     selectedTorTermKey: "",
+    torPortalConfirmAction: "", // "" | "disable" | "enable" | "reset"
+    torPortalBusy: false,
+
+    // Add / Edit Student modal state (portal-mounted on document.body)
+    studentModalEl: null,
+    studentModalMode: "add", // "add" | "edit"
+    studentEditId: "",
+    studentSaving: false,
+    studentError: "",
+    studentForceShowNonstandard: false,
+    studentDraft: null,
+    studentProgramScope: null, // { allowedPrograms, availablePrograms, isProgramLocked }
+
+    // One-Time Portal Credentials modal state (portal-mounted on document.body; NEVER persisted)
+    credModalEl: null,
+    credData: null,
+    credPasswordVisible: false,
+    credCopied: false,
+    credCopyTimer: null,
 
     // Leave of Absence (LOA) modal state (portal-mounted on document.body)
     loaModalEl: null,
@@ -255,11 +294,16 @@
     if (Object.prototype.hasOwnProperty.call(ordinals, s)) {
       return ordinals[s];
     }
+    const yearNum = /^year\s+([1-6])$/i.exec(s);
+    if (yearNum && ordinals[yearNum[1]]) {
+      return ordinals[yearNum[1]];
+    }
     return s;
   }
 
   function standingPillClass(standing) {
     const s = String(standing || "").trim().toLowerCase();
+    if (s === "new / no grades yet" || s.includes("no grades yet")) return "sm-pill is-new-student";
     if (s === "regular") return "sm-pill is-regular";
     if (s.includes("irregular")) return "sm-pill is-irregular";
     return "sm-pill is-neutral";
@@ -267,11 +311,503 @@
 
   function delinquencyPillClass(tier) {
     const s = String(tier || "").trim().toLowerCase();
+    if (s === "new / no grades yet" || s.includes("no grades yet")) return "sm-pill is-new-student";
     if (s.includes("dismiss") || s.includes("advisement")) return "sm-pill is-dismissal";
     if (s.includes("probation")) return "sm-pill is-probation";
     if (s.includes("warning")) return "sm-pill is-warning";
     if (s.includes("good")) return "sm-pill is-good";
     return "sm-pill is-neutral";
+  }
+
+  function getPortalBadgeInfo(rec) {
+    if (!rec || typeof rec !== "object") return null;
+    const rawStatus = rec.portal_access_status != null ? String(rec.portal_access_status).trim() : "";
+    const hasEnabledBool = typeof rec.portal_access_enabled === "boolean";
+    if (!rawStatus && !hasEnabledBool) return null;
+
+    const stLow = rawStatus.toLowerCase();
+    if (rec.portal_access_enabled === false || stLow === "disabled") {
+      return { label: "Disabled", cls: "sm-portal-badge is-disabled", title: "Student Portal access is disabled" };
+    }
+    if (stLow === "active") {
+      return { label: "Portal Active", cls: "sm-portal-badge is-active", title: "Student Portal access is active" };
+    }
+    if (stLow === "pending first sign-in" || stLow === "password setup sent" || stLow.includes("pending")) {
+      return { label: "Pending Setup", cls: "sm-portal-badge is-pending", title: rawStatus || "Pending first sign-in" };
+    }
+    if (rec.portal_access_enabled === true) {
+      return { label: "Portal Active", cls: "sm-portal-badge is-active", title: rawStatus || "Student Portal access is active" };
+    }
+    return { label: "Disabled", cls: "sm-portal-badge is-disabled", title: rawStatus || "Disabled" };
+  }
+
+  function renderPortalBadge(rec) {
+    const info = getPortalBadgeInfo(rec);
+    if (!info) return "";
+    return `<span class="${info.cls}" title="${esc(info.title)}">${esc(info.label)}</span>`;
+  }
+
+  function isStandardStudentId(sid) {
+    return STUDENT_ID_STD_RE.test(String(sid || "").trim());
+  }
+
+  function normalizeProgramEntry(entry) {
+    if (entry && typeof entry === "object") {
+      const code = String(entry.code || entry.program_code || entry.value || "").trim();
+      const name = String(entry.name || entry.program_name || entry.label || code).trim();
+      if (!code) return null;
+      return { value: code, label: name && name !== code ? `${code} — ${name}` : code };
+    }
+    const code = String(entry == null ? "" : entry).trim();
+    if (!code) return null;
+    return { value: code, label: code };
+  }
+
+  function normalizeProgramList(arr) {
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set();
+    const out = [];
+    arr.forEach((item) => {
+      const norm = normalizeProgramEntry(item);
+      if (!norm || seen.has(norm.value)) return;
+      seen.add(norm.value);
+      out.push(norm);
+    });
+    return out;
+  }
+
+  function getActiveProgramScope(sourceObj) {
+    const src = sourceObj && typeof sourceObj === "object" ? sourceObj : null;
+    const allowedRaw = src && Array.isArray(src.allowed_programs)
+      ? src.allowed_programs
+      : state.allowedPrograms;
+    const availRaw = src && Array.isArray(src.available_programs)
+      ? src.available_programs
+      : state.availablePrograms;
+    const locked = src && typeof src.is_program_locked === "boolean"
+      ? src.is_program_locked
+      : Boolean(state.isProgramLocked);
+    return {
+      allowedPrograms: normalizeProgramList(allowedRaw),
+      availablePrograms: normalizeProgramList(availRaw),
+      isProgramLocked: locked,
+    };
+  }
+
+  function buildJsonHeaders(includeContentType) {
+    const csrf = getCsrfToken();
+    const headers = {
+      Accept: "application/json",
+      "X-CSRF-Token": csrf || "",
+      "X-CSRFToken": csrf || "",
+    };
+    if (includeContentType) {
+      headers["Content-Type"] = "application/json";
+    }
+    return headers;
+  }
+
+  function ensureStudentMgmtStyles() {
+    const doc = getDoc();
+    if (!doc || !doc.head || doc.getElementById(SM_MGMT_STYLE_ID)) return;
+    const style = doc.createElement("style");
+    style.id = SM_MGMT_STYLE_ID;
+    style.textContent = `
+      .sm-btn-add-student {
+        background: #15803d;
+        color: #ffffff;
+        border: 1px solid #166534;
+        font-weight: 700;
+        box-shadow: 0 1px 2px rgba(21, 128, 61, 0.25);
+      }
+      .sm-btn-add-student:hover:not(:disabled) {
+        background: #166534;
+        border-color: #14532d;
+      }
+      .sm-btn-edit-student {
+        background: rgba(255, 255, 255, 0.16);
+        color: #ffffff;
+        border: 1px solid rgba(255, 255, 255, 0.34);
+      }
+      .sm-btn-edit-student:hover:not(:disabled) {
+        background: rgba(255, 255, 255, 0.26);
+      }
+      .sm-btn-portal-disable {
+        background: #b91c1c;
+        color: #ffffff;
+        border: 1px solid #991b1b;
+      }
+      .sm-btn-portal-disable:hover:not(:disabled) {
+        background: #991b1b;
+      }
+      .sm-btn-portal-enable {
+        background: #15803d;
+        color: #ffffff;
+        border: 1px solid #166534;
+      }
+      .sm-btn-portal-enable:hover:not(:disabled) {
+        background: #166534;
+      }
+      .sm-btn-portal-reset {
+        background: #b45309;
+        color: #ffffff;
+        border: 1px solid #92400e;
+      }
+      .sm-btn-portal-reset:hover:not(:disabled) {
+        background: #92400e;
+      }
+      .sm-roster-id-cell {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 3px;
+      }
+      .sm-portal-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 7px;
+        border-radius: 999px;
+        font-size: 0.65rem;
+        font-weight: 700;
+        line-height: 1.4;
+        letter-spacing: 0.01em;
+        border: 1px solid transparent;
+        white-space: nowrap;
+      }
+      .sm-portal-badge.is-active {
+        background: #dcfce7;
+        color: #166534;
+        border-color: #86efac;
+      }
+      .sm-portal-badge.is-pending {
+        background: #fef3c7;
+        color: #92400e;
+        border-color: #fcd34d;
+      }
+      .sm-portal-badge.is-disabled {
+        background: #f1f5f9;
+        color: #475569;
+        border-color: #cbd5e1;
+      }
+      .sm-modal-header .sm-portal-badge.is-active {
+        background: rgba(22, 163, 74, 0.9);
+        color: #ffffff;
+        border-color: rgba(187, 247, 208, 0.6);
+      }
+      .sm-modal-header .sm-portal-badge.is-pending {
+        background: rgba(217, 119, 6, 0.92);
+        color: #ffffff;
+        border-color: rgba(254, 243, 199, 0.55);
+      }
+      .sm-modal-header .sm-portal-badge.is-disabled {
+        background: rgba(15, 23, 42, 0.45);
+        color: #e2e8f0;
+        border-color: rgba(226, 232, 240, 0.35);
+      }
+      .sm-pill.is-new-student {
+        background: #eff6ff;
+        color: #1e40af;
+        border-color: #bfdbfe;
+      }
+      #smStudentModalBackdrop {
+        z-index: 10075;
+      }
+      #smCredentialsModalBackdrop {
+        z-index: 10090;
+      }
+      .sm-student-dialog {
+        width: min(760px, 95vw);
+        max-height: 90dvh;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      .sm-cred-dialog {
+        width: min(560px, 95vw);
+        max-height: 90dvh;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      .sm-form-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+      }
+      @media (max-width: 640px) {
+        .sm-form-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+      .sm-form-field {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        min-width: 0;
+      }
+      .sm-form-field-full {
+        grid-column: 1 / -1;
+      }
+      .sm-form-field .sm-input,
+      .sm-form-field .sm-select {
+        width: 100%;
+      }
+      .sm-form-field .sm-input[readonly],
+      .sm-form-field .sm-select:disabled {
+        background: #f1f5f9;
+        color: #475569;
+        cursor: not-allowed;
+      }
+      .sm-form-help {
+        font-size: 0.72rem;
+        color: #64748b;
+        line-height: 1.35;
+      }
+      .sm-form-lock-note {
+        font-size: 0.72rem;
+        font-weight: 600;
+        color: #1d4ed8;
+      }
+      .sm-inline-warning {
+        margin-top: 6px;
+        padding: 10px 12px;
+        border-radius: 8px;
+        background: #fffbeb;
+        border: 1px solid #fcd34d;
+        color: #92400e;
+        font-size: 0.78rem;
+        line-height: 1.4;
+      }
+      .sm-inline-warning-check {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        margin-top: 8px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .sm-inline-warning-check input[type="checkbox"] {
+        margin-top: 2px;
+        flex-shrink: 0;
+      }
+      .sm-portal-consent-box {
+        padding: 12px 14px;
+        border-radius: 10px;
+        background: #eff6ff;
+        border: 1px solid #bfdbfe;
+        color: #1e3a8a;
+        font-size: 0.8rem;
+        line-height: 1.45;
+      }
+      .sm-portal-consent-check {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-weight: 700;
+        cursor: pointer;
+        margin-bottom: 4px;
+      }
+      .sm-portal-readonly-box {
+        padding: 10px 12px;
+        border-radius: 8px;
+        background: #f8fafc;
+        border: 1px solid #cbd5e1;
+        color: #334155;
+        font-size: 0.78rem;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .sm-inline-confirm-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        padding: 11px 14px;
+        border-radius: 9px;
+        background: #fffbeb;
+        border: 1px solid #f59e0b;
+        color: #78350f;
+        font-size: 0.8rem;
+        line-height: 1.4;
+      }
+      .sm-inline-confirm-bar.is-danger {
+        background: #fef2f2;
+        border-color: #f87171;
+        color: #7f1d1d;
+      }
+      .sm-inline-confirm-bar.is-enable {
+        background: #f0fdf4;
+        border-color: #4ade80;
+        color: #14532d;
+      }
+      .sm-inline-confirm-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+      .sm-cred-security-notice {
+        padding: 10px 12px;
+        border-radius: 8px;
+        background: #fef2f2;
+        border: 1px solid #fca5a5;
+        color: #991b1b;
+        font-size: 0.79rem;
+        font-weight: 600;
+        line-height: 1.4;
+      }
+      .sm-cred-grid {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .sm-cred-row {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        padding: 9px 12px;
+        border-radius: 8px;
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+      }
+      .sm-cred-lbl {
+        font-size: 0.69rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: #64748b;
+      }
+      .sm-cred-val {
+        font-size: 0.9rem;
+        font-weight: 700;
+        color: #0f172a;
+        word-break: break-all;
+      }
+      .sm-cred-val a {
+        color: #1d4ed8;
+        text-decoration: underline;
+      }
+      .sm-cred-pw-wrap {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 2px;
+      }
+      .sm-cred-pw-input {
+        flex: 1 1 auto;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.96rem;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        padding: 7px 10px;
+        border-radius: 6px;
+        border: 1px solid #94a3b8;
+        background: #ffffff;
+        color: #0f172a;
+      }
+      [data-theme="dark"] .sm-modal-dialog,
+      [data-theme="dark"] .sm-student-dialog,
+      [data-theme="dark"] .sm-cred-dialog {
+        background: #0f172a;
+        color: #f8fafc;
+        border-color: #334155;
+      }
+      [data-theme="dark"] .sm-modal-footer {
+        background: #1e293b;
+        border-top-color: #334155;
+        color: #cbd5e1;
+      }
+      [data-theme="dark"] .sm-portal-badge.is-active {
+        background: rgba(22, 163, 74, 0.22);
+        color: #86efac;
+        border-color: rgba(74, 222, 128, 0.42);
+      }
+      [data-theme="dark"] .sm-portal-badge.is-pending {
+        background: rgba(245, 158, 11, 0.2);
+        color: #fde68a;
+        border-color: rgba(251, 191, 36, 0.45);
+      }
+      [data-theme="dark"] .sm-portal-badge.is-disabled {
+        background: rgba(148, 163, 184, 0.16);
+        color: #cbd5e1;
+        border-color: rgba(148, 163, 184, 0.35);
+      }
+      [data-theme="dark"] .sm-pill.is-new-student {
+        background: rgba(59, 130, 246, 0.18);
+        color: #bfdbfe;
+        border-color: rgba(96, 165, 250, 0.4);
+      }
+      [data-theme="dark"] .sm-form-field .sm-input[readonly],
+      [data-theme="dark"] .sm-form-field .sm-select:disabled {
+        background: #1e293b;
+        color: #94a3b8;
+        border-color: #334155;
+      }
+      [data-theme="dark"] .sm-form-help {
+        color: #94a3b8;
+      }
+      [data-theme="dark"] .sm-form-lock-note {
+        color: #93c5fd;
+      }
+      [data-theme="dark"] .sm-inline-warning {
+        background: rgba(245, 158, 11, 0.14);
+        border-color: rgba(251, 191, 36, 0.45);
+        color: #fde68a;
+      }
+      [data-theme="dark"] .sm-portal-consent-box {
+        background: rgba(59, 130, 246, 0.14);
+        border-color: rgba(96, 165, 250, 0.4);
+        color: #dbeafe;
+      }
+      [data-theme="dark"] .sm-portal-readonly-box {
+        background: #1e293b;
+        border-color: #334155;
+        color: #e2e8f0;
+      }
+      [data-theme="dark"] .sm-inline-confirm-bar {
+        background: rgba(245, 158, 11, 0.15);
+        border-color: rgba(251, 191, 36, 0.5);
+        color: #fef3c7;
+      }
+      [data-theme="dark"] .sm-inline-confirm-bar.is-danger {
+        background: rgba(239, 68, 68, 0.16);
+        border-color: rgba(248, 113, 113, 0.5);
+        color: #fee2e2;
+      }
+      [data-theme="dark"] .sm-inline-confirm-bar.is-enable {
+        background: rgba(34, 197, 94, 0.15);
+        border-color: rgba(74, 222, 128, 0.5);
+        color: #dcfce7;
+      }
+      [data-theme="dark"] .sm-cred-security-notice {
+        background: rgba(239, 68, 68, 0.18);
+        border-color: rgba(248, 113, 113, 0.45);
+        color: #fecaca;
+      }
+      [data-theme="dark"] .sm-cred-row {
+        background: #1e293b;
+        border-color: #334155;
+      }
+      [data-theme="dark"] .sm-cred-lbl {
+        color: #94a3b8;
+      }
+      [data-theme="dark"] .sm-cred-val {
+        color: #f8fafc;
+      }
+      [data-theme="dark"] .sm-cred-val a {
+        color: #93c5fd;
+      }
+      [data-theme="dark"] .sm-cred-pw-input {
+        background: #0f172a;
+        border-color: #475569;
+        color: #f8fafc;
+      }
+    `;
+    doc.head.appendChild(style);
   }
 
   function isStudentDelinquent(rec) {
@@ -375,7 +911,14 @@
      Body Scroll Lock & Global Dismissal Listeners
      ========================================================================== */
   function hasOpenModal() {
-    return Boolean(state.torModalEl || state.policyModalEl || state.noticeModalEl || state.loaModalEl);
+    return Boolean(
+      state.credModalEl ||
+        state.studentModalEl ||
+        state.torModalEl ||
+        state.policyModalEl ||
+        state.noticeModalEl ||
+        state.loaModalEl
+    );
   }
 
   function lockBodyScroll() {
@@ -403,7 +946,13 @@
 
   function handleGlobalKeydown(e) {
     if (!e || e.key !== "Escape") return;
-    if (state.loaModalEl) {
+    if (state.credModalEl) {
+      e.preventDefault();
+      closeCredentialsModal();
+    } else if (state.studentModalEl) {
+      e.preventDefault();
+      closeStudentModal();
+    } else if (state.loaModalEl) {
       e.preventDefault();
       closeLoaModal();
     } else if (state.noticeModalEl) {
@@ -419,6 +968,8 @@
   }
 
   function handleGlobalNavigation() {
+    if (state.credModalEl) closeCredentialsModal();
+    if (state.studentModalEl) closeStudentModal();
     if (state.loaModalEl) closeLoaModal();
     if (state.noticeModalEl) closeNoticeModal();
     if (state.policyModalEl) closePolicyModal();
@@ -845,6 +1396,10 @@
       state.scopeLabel = String(data.scope_label || data.scope || "Monitoring Scope");
       state.canExportSummary = Boolean(data.can_export_summary);
       state.canEditPolicy = Boolean(data.can_edit_policy);
+      state.canManageStudents = Boolean(data.can_manage_students);
+      state.allowedPrograms = Array.isArray(data.allowed_programs) ? data.allowed_programs : [];
+      state.availablePrograms = Array.isArray(data.available_programs) ? data.available_programs : [];
+      state.isProgramLocked = Boolean(data.is_program_locked);
       state.generatedAtPst = String(data.generated_at_pst || "");
     } catch (err) {
       state.error = err && err.message ? err.message : "Unable to load student monitoring directory.";
@@ -1434,7 +1989,11 @@
     const earned = st.total_units_earned != null ? st.total_units_earned : st.units_earned;
     const required = st.curriculum_required_units != null ? st.curriculum_required_units : st.required_units;
     const unitsText = required ? `${fmtUnits(earned)} / ${fmtUnits(required)}` : fmtUnits(earned);
-    const cgwaText = st.cgwa != null ? fmtNum(st.cgwa, 2) : "—";
+    const cgwaText =
+      st.cgwa != null && st.cgwa !== "" && Number.isFinite(Number(st.cgwa))
+        ? fmtNum(st.cgwa, 2)
+        : "—";
+    const portalBadgeHtml = renderPortalBadge(st);
     const showPos = isIrregularOrDelinquent(st);
     const showNoticeBtn = isStudentDelinquent(st);
     const noticeCount = Number(st.delinquency_notices_count || 0);
@@ -1495,7 +2054,12 @@
     }
 
     return `<tr>
-      <td class="sm-cell-nowrap"><strong>${esc(sid)}</strong></td>
+      <td class="sm-cell-nowrap">
+        <div class="sm-roster-id-cell">
+          <strong>${esc(sid)}</strong>
+          ${portalBadgeHtml}
+        </div>
+      </td>
       <td>${esc(fullName)}${loaRowBadge}</td>
       <td>
         <div class="sm-cell-main">${esc(prog)}</div>
@@ -1597,6 +2161,7 @@
     const root = doc.getElementById(ROOT_ID);
     if (!root) return;
 
+    ensureStudentMgmtStyles();
     hideBasisPopover();
 
     const activeEl = doc.activeElement;
@@ -1617,6 +2182,7 @@
           ${state.generatedAtPst ? `<div class="sm-header-sub">Last updated: ${esc(state.generatedAtPst)}</div>` : `<div class="sm-header-sub">Internal academic standing, delinquency monitoring, and unofficial transcript review.</div>`}
         </div>
         <div class="sm-header-actions">
+          ${state.canManageStudents ? `<button type="button" class="sm-btn sm-btn-add-student" data-sm-action="open-add-student">+ Add Student</button>` : ""}
           <button type="button" class="sm-btn sm-btn-secondary" data-sm-action="refresh"${state.loading ? " disabled" : ""}>Refresh</button>
           <button type="button" class="sm-btn sm-btn-secondary" data-sm-action="open-policy">${esc(policyLabel)}</button>
           ${state.canExportSummary ? `<button type="button" class="sm-btn sm-btn-xlsx" data-sm-action="export-summary">Export Summary (.xlsx)</button><button type="button" class="sm-btn sm-btn-pdf" data-sm-action="export-summary-pdf">Export Summary (.pdf)</button>` : ""}
@@ -1671,6 +2237,8 @@
         showBasisPopover(target, { pinned: true });
       }
       return;
+    } else if (action === "open-add-student") {
+      openAddStudentModal();
     } else if (action === "refresh") {
       refresh();
     } else if (action === "open-policy") {
@@ -2480,6 +3048,7 @@
   function ensureTorBackdrop() {
     const doc = getDoc();
     if (!doc || !doc.body) return null;
+    ensureStudentMgmtStyles();
     if (state.torModalEl && state.torModalEl.parentNode) return state.torModalEl;
 
     const existing = doc.getElementById(TOR_BACKDROP_ID);
@@ -2538,6 +3107,35 @@
         if (rowKey) {
           state.torExpandedClos[rowKey] = !state.torExpandedClos[rowKey];
           renderTorModal();
+        }
+      } else if (action === "open-edit-student") {
+        openEditStudentModal(state.torData);
+      } else if (action === "prompt-disable-portal") {
+        state.torPortalConfirmAction = "disable";
+        renderTorModal();
+        const bodyEl = backdrop.querySelector(".sm-modal-body");
+        if (bodyEl) bodyEl.scrollTop = 0;
+      } else if (action === "prompt-enable-portal") {
+        state.torPortalConfirmAction = "enable";
+        renderTorModal();
+        const bodyEl = backdrop.querySelector(".sm-modal-body");
+        if (bodyEl) bodyEl.scrollTop = 0;
+      } else if (action === "prompt-reset-portal") {
+        state.torPortalConfirmAction = "reset";
+        renderTorModal();
+        const bodyEl = backdrop.querySelector(".sm-modal-body");
+        if (bodyEl) bodyEl.scrollTop = 0;
+      } else if (action === "cancel-portal-confirm") {
+        state.torPortalConfirmAction = "";
+        renderTorModal();
+      } else if (action === "confirm-portal-action") {
+        const confirmKind = state.torPortalConfirmAction;
+        if (confirmKind === "disable") {
+          toggleStudentPortalAccess(false);
+        } else if (confirmKind === "enable") {
+          toggleStudentPortalAccess(true);
+        } else if (confirmKind === "reset") {
+          resetStudentPortalPassword();
         }
       } else if (action === "open-add-grade") {
         openAddGradeForm();
@@ -3279,6 +3877,9 @@
     const canHandoff = Boolean(tor && isIrregularOrDelinquent(tor));
     const canManageManual = Boolean(tor && tor.can_manage_manual_grades);
     const canManageLoa = Boolean(tor && tor.can_manage_loa);
+    const canManageStudent = Boolean(tor && tor.can_manage_students);
+    const portalEnabled = tor ? tor.portal_access_enabled !== false : false;
+    const torPortalBadgeHtml = tor ? renderPortalBadge(tor) : "";
     const canIssueNotice = Boolean(tor && isStudentDelinquent(tor));
     const isOnApprovedLoa = Boolean(tor && tor.is_on_approved_loa);
     const torNotices = tor && Array.isArray(tor.delinquency_notices) ? tor.delinquency_notices : [];
@@ -3326,8 +3927,41 @@
         residencyLines.push(`Pending LOA (not deducted): ${pendingLoaSems} ${pendingLoaSems === 1 ? "sem" : "sems"}`);
       }
 
+      let portalConfirmHtml = "";
+      if (canManageStudent && state.torPortalConfirmAction) {
+        const cAct = state.torPortalConfirmAction;
+        const busyAttr = state.torPortalBusy ? " disabled" : "";
+        let barCls = "sm-inline-confirm-bar";
+        let msg = "";
+        let confirmLabel = "Confirm";
+        let confirmBtnCls = "sm-btn sm-btn-primary sm-btn-sm";
+        if (cAct === "disable") {
+          barCls += " is-danger";
+          msg = "Disable Student Portal access for this student? Active student sessions will be revoked immediately. Grades, standings, and audit history remain untouched.";
+          confirmLabel = state.torPortalBusy ? "Disabling..." : "Yes, Disable Access";
+          confirmBtnCls = "sm-btn sm-btn-portal-disable sm-btn-sm";
+        } else if (cAct === "enable") {
+          barCls += " is-enable";
+          msg = "Re-enable Student Portal access for this student? Grades, standings, and audit history remain untouched.";
+          confirmLabel = state.torPortalBusy ? "Enabling..." : "Yes, Enable Access";
+          confirmBtnCls = "sm-btn sm-btn-portal-enable sm-btn-sm";
+        } else if (cAct === "reset") {
+          msg = "Reset Student Portal password? A new one-time temporary password will be generated and shown once. Grades, standings, and audit history remain untouched.";
+          confirmLabel = state.torPortalBusy ? "Resetting..." : "Yes, Reset Password";
+          confirmBtnCls = "sm-btn sm-btn-portal-reset sm-btn-sm";
+        }
+        portalConfirmHtml = `<div class="${barCls}" role="alertdialog" aria-label="Confirm portal access change">
+          <div>${esc(msg)}</div>
+          <div class="sm-inline-confirm-actions">
+            <button type="button" class="sm-btn sm-btn-secondary sm-btn-sm" data-sm-tor-action="cancel-portal-confirm"${busyAttr}>Cancel</button>
+            <button type="button" class="${confirmBtnCls}" data-sm-tor-action="confirm-portal-action"${busyAttr}>${esc(confirmLabel)}</button>
+          </div>
+        </div>`;
+      }
+
       bodyHtml = `
         <div class="sm-unofficial-banner" role="note">${esc(UNOFFICIAL_BANNER_TEXT)}</div>
+        ${portalConfirmHtml}
 
         <div class="sm-student-header-grid">
           <div class="sm-meta-box">
@@ -3338,6 +3972,10 @@
             <span class="sm-meta-lbl">Full Name</span>
             <span class="sm-meta-val">${esc(fullName)}</span>
           </div>
+          ${tor.email ? `<div class="sm-meta-box">
+            <span class="sm-meta-lbl">Institutional Email</span>
+            <span class="sm-meta-val">${esc(tor.email)}</span>
+          </div>` : ""}
           <div class="sm-meta-box">
             <span class="sm-meta-lbl">Degree Program</span>
             <span class="sm-meta-val">${esc(tor.program_name || tor.program_code || "—")}</span>
@@ -3404,11 +4042,17 @@
       <div class="sm-modal-header">
         <div class="sm-modal-title-wrap">
           <h3 id="smTorModalTitle" class="sm-modal-title">Unofficial Transcript of Records — ${esc(fullName)}</h3>
-          ${sid ? `<span class="sm-meta-badge">${esc(sid)}</span>` : ""}
-          ${isOnApprovedLoa ? `<span class="sm-tor-loa-badge sm-pill">On Approved LOA</span>` : ""}
-          ${torNoticeCount > 0 ? `<span class="sm-notice-count-pill">Issued (${esc(torNoticeCount)})</span>` : ""}
+          <div class="sm-modal-meta-badges">
+            ${sid ? `<span class="sm-meta-badge">${esc(sid)}</span>` : ""}
+            ${torPortalBadgeHtml}
+            ${isOnApprovedLoa ? `<span class="sm-tor-loa-badge sm-pill">On Approved LOA</span>` : ""}
+            ${torNoticeCount > 0 ? `<span class="sm-notice-count-pill">Issued (${esc(torNoticeCount)})</span>` : ""}
+          </div>
         </div>
         <div class="sm-modal-actions">
+          ${canManageStudent && sid ? `<button type="button" class="sm-btn sm-btn-edit-student sm-btn-sm" data-sm-tor-action="open-edit-student"${state.torPortalBusy ? " disabled" : ""}>Edit Student</button>` : ""}
+          ${canManageStudent && sid ? (portalEnabled ? `<button type="button" class="sm-btn sm-btn-portal-disable sm-btn-sm" data-sm-tor-action="prompt-disable-portal"${state.torPortalBusy ? " disabled" : ""}>Disable Portal Access</button>` : `<button type="button" class="sm-btn sm-btn-portal-enable sm-btn-sm" data-sm-tor-action="prompt-enable-portal"${state.torPortalBusy ? " disabled" : ""}>Enable Portal Access</button>`) : ""}
+          ${canManageStudent && sid ? `<button type="button" class="sm-btn sm-btn-portal-reset sm-btn-sm" data-sm-tor-action="prompt-reset-portal"${state.torPortalBusy ? " disabled" : ""}>Reset Portal Password</button>` : ""}
           ${sid ? `<button type="button" class="sm-btn sm-btn-primary sm-btn-sm" data-sm-tor-action="open-semester-report" data-sm-student-id="${esc(sid)}">&#128202; Generate Semester Report</button>` : ""}
           ${canManageLoa ? `<button type="button" class="sm-btn sm-btn-loa sm-btn-sm" data-sm-tor-action="open-record-loa">+ Record Leave of Absence</button>` : ""}
           ${canManageManual ? `<button type="button" class="sm-btn sm-btn-primary sm-btn-sm" data-sm-tor-action="open-add-grade">+ Add Semester / Term</button>` : ""}
@@ -3449,6 +4093,8 @@
     state.torRemovedCoursesExpanded = false;
     state.torRevokedLoaExpanded = false;
     state.selectedTorTermKey = "";
+    state.torPortalConfirmAction = "";
+    state.torPortalBusy = false;
     resetManualFormState();
     ensureTorBackdrop();
     renderTorModal();
@@ -3476,6 +4122,7 @@
   }
 
   function closeTorModal() {
+    if (state.studentModalEl && state.studentModalMode === "edit") closeStudentModal();
     if (state.loaModalEl) closeLoaModal();
     if (state.torModalEl && state.torModalEl.parentNode) {
       state.torModalEl.parentNode.removeChild(state.torModalEl);
@@ -3488,7 +4135,916 @@
     state.torRemovedCoursesExpanded = false;
     state.torRevokedLoaExpanded = false;
     state.selectedTorTermKey = "";
+    state.torPortalConfirmAction = "";
+    state.torPortalBusy = false;
     resetManualFormState();
+    unlockBodyScrollIfNoneOpen();
+    unbindGlobalListenersIfNoneOpen();
+  }
+
+  async function refreshTorData(studentId) {
+    const sid = String(studentId || (state.torData && state.torData.student_id) || "").trim();
+    if (!sid || !state.torModalEl) return;
+    try {
+      const res = await fetch(`/api/student-monitoring/students/${encodeURIComponent(sid)}/tor`, {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data) {
+        state.torData = data;
+        if (!state.selectedTorTermKey) {
+          state.selectedTorTermKey = resolveSelectedOrLatestTorTermKey(data);
+        }
+        renderTorModal();
+      }
+    } catch (_) {}
+  }
+
+  async function toggleStudentPortalAccess(enabled) {
+    const tor = state.torData;
+    const sid = tor && tor.student_id ? String(tor.student_id).trim() : "";
+    if (!tor || !tor.can_manage_students || !sid || state.torPortalBusy) return;
+
+    state.torPortalBusy = true;
+    renderTorModal();
+    try {
+      const res = await fetch(
+        `/api/student-monitoring/students/${encodeURIComponent(sid)}/portal-access`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: buildJsonHeaders(true),
+          body: JSON.stringify({ enabled: Boolean(enabled) }),
+        }
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || data.success === false) {
+        throw new Error(
+          (data && (data.error || data.message)) ||
+            `Failed to update portal access (HTTP ${res.status})`
+        );
+      }
+      state.torPortalConfirmAction = "";
+      state.torPortalBusy = false;
+      const revoked = Number(data.revoked_sessions || 0);
+      const msg = enabled
+        ? "Student Portal access enabled."
+        : revoked > 0
+          ? `Student Portal access disabled (${revoked} active ${revoked === 1 ? "session" : "sessions"} revoked).`
+          : "Student Portal access disabled.";
+      toast(msg, "success");
+      await refreshTorData(sid);
+      refresh();
+    } catch (err) {
+      state.torPortalBusy = false;
+      toast(
+        err && err.message ? err.message : "Unable to update Student Portal access.",
+        "error"
+      );
+      renderTorModal();
+    }
+  }
+
+  async function resetStudentPortalPassword() {
+    const tor = state.torData;
+    const sid = tor && tor.student_id ? String(tor.student_id).trim() : "";
+    if (!tor || !tor.can_manage_students || !sid || state.torPortalBusy) return;
+
+    state.torPortalBusy = true;
+    renderTorModal();
+    try {
+      const res = await fetch(
+        `/api/student-monitoring/students/${encodeURIComponent(sid)}/reset-portal-access`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: buildJsonHeaders(true),
+          body: JSON.stringify({}),
+        }
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || data.success === false) {
+        throw new Error(
+          (data && (data.error || data.message)) ||
+            `Failed to reset portal password (HTTP ${res.status})`
+        );
+      }
+      state.torPortalConfirmAction = "";
+      state.torPortalBusy = false;
+      await refreshTorData(sid);
+      refresh();
+      if (data.provisioning && data.provisioning.temporary_password) {
+        openCredentialsModal(data.student || tor, data.provisioning);
+      } else {
+        toast("Student Portal access reset successfully.", "success");
+      }
+    } catch (err) {
+      state.torPortalBusy = false;
+      toast(
+        err && err.message ? err.message : "Unable to reset Student Portal password.",
+        "error"
+      );
+      renderTorModal();
+    }
+  }
+
+  /* ==========================================================================
+     Add / Edit Student Modal (Portal-mounted on document.body)
+     ========================================================================== */
+  function createDefaultStudentDraft(mode, existing) {
+    const scope = getActiveProgramScope(existing);
+    const defaultProg = scope.isProgramLocked
+      ? (scope.allowedPrograms[0] ? scope.allowedPrograms[0].value : "")
+      : (scope.allowedPrograms.length === 1
+          ? scope.allowedPrograms[0].value
+          : (state.filters.program || (scope.allowedPrograms[0] && scope.allowedPrograms[0].value) || (scope.availablePrograms[0] && scope.availablePrograms[0].value) || ""));
+
+    if (mode === "edit" && existing && typeof existing === "object") {
+      const normYear = formatYearLevel(
+        existing.current_year_level_label || existing.current_year_level || existing.year_level || "1st Year"
+      );
+      const rawSem = String(existing.entry_semester || "1st Semester").trim();
+      const normSem = rawSem === "Midyear Term" ? "Midyear" : (rawSem || "1st Semester");
+      return {
+        student_id: String(existing.student_id || "").trim(),
+        confirm_nonstandard_id: false,
+        last_name: String(existing.last_name || "").trim(),
+        first_name: String(existing.first_name || "").trim(),
+        middle_name: String(existing.middle_name || "").trim(),
+        suffix: String(existing.suffix || "").trim(),
+        email: String(existing.email || "").trim(),
+        program_code: String(existing.program_code || existing.program || defaultProg).trim(),
+        year_level: STUDENT_YEAR_LEVEL_OPTIONS.includes(normYear) ? normYear : "1st Year",
+        entry_academic_year: String(existing.entry_academic_year || "").trim(),
+        entry_semester: STUDENT_ENTRY_SEM_OPTIONS.includes(normSem) ? normSem : "1st Semester",
+        curriculum_version: String(existing.curriculum_version || "").trim(),
+        grant_portal_access: existing.portal_access_enabled !== false,
+      };
+    }
+
+    const defaultAy =
+      (state.filters && state.filters.academic_year) ||
+      (Array.isArray(state.filtersOptions && state.filtersOptions.academic_years) && state.filtersOptions.academic_years[0]) ||
+      "2026-2027";
+    return {
+      student_id: "",
+      confirm_nonstandard_id: false,
+      last_name: "",
+      first_name: "",
+      middle_name: "",
+      suffix: "",
+      email: "",
+      program_code: defaultProg,
+      year_level: "1st Year",
+      entry_academic_year: String(defaultAy || "2026-2027").trim(),
+      entry_semester: "1st Semester",
+      curriculum_version: "",
+      grant_portal_access: true,
+    };
+  }
+
+  function syncStudentDraftFromDom() {
+    const doc = getDoc();
+    if (!doc) return;
+    if (!state.studentDraft) {
+      state.studentDraft = createDefaultStudentDraft(state.studentModalMode, null);
+    }
+    const d = state.studentDraft;
+    const textMap = {
+      smStuStudentId: "student_id",
+      smStuLastName: "last_name",
+      smStuFirstName: "first_name",
+      smStuMiddleName: "middle_name",
+      smStuSuffix: "suffix",
+      smStuEmail: "email",
+      smStuProgram: "program_code",
+      smStuYearLevel: "year_level",
+      smStuEntryAy: "entry_academic_year",
+      smStuEntrySem: "entry_semester",
+      smStuCurriculumVersion: "curriculum_version",
+    };
+    Object.keys(textMap).forEach((id) => {
+      const el = doc.getElementById(id);
+      if (el && !el.disabled) {
+        d[textMap[id]] = el.value != null ? String(el.value) : "";
+      }
+    });
+    const confirmEl = doc.getElementById("smStuConfirmNonstandard");
+    if (confirmEl) {
+      d.confirm_nonstandard_id = Boolean(confirmEl.checked);
+    }
+    const portalEl = doc.getElementById("smStuGrantPortal");
+    if (portalEl) {
+      d.grant_portal_access = Boolean(portalEl.checked);
+    }
+  }
+
+  function updateNonstandardIdNoticeDom() {
+    const doc = getDoc();
+    if (!doc) return;
+    const container = doc.getElementById("smStuIdWarningWrap");
+    if (!container || state.studentModalMode === "edit") return;
+    const d = state.studentDraft || {};
+    const rawId = String(d.student_id || "").trim();
+    const showWarn =
+      (rawId.length > 0 && !isStandardStudentId(rawId)) ||
+      state.studentForceShowNonstandard;
+    if (!showWarn) {
+      container.innerHTML = "";
+      return;
+    }
+    const dis = state.studentSaving ? " disabled" : "";
+    container.innerHTML = `<div class="sm-inline-warning" role="alert">
+      <div><strong>Non-standard / Legacy Student ID detected:</strong> Standard USeP format is <code>YYYY-NNNNN</code> (e.g., <code>2026-00123</code>).</div>
+      <label class="sm-inline-warning-check">
+        <input id="smStuConfirmNonstandard" type="checkbox"${d.confirm_nonstandard_id ? " checked" : ""}${dis} />
+        <span>Confirm legacy / non-standard Student ID (groups under Other / Unclassified IDs)</span>
+      </label>
+    </div>`;
+  }
+
+  function ensureStudentBackdrop() {
+    const doc = getDoc();
+    if (!doc || !doc.body) return null;
+    ensureStudentMgmtStyles();
+    if (state.studentModalEl && state.studentModalEl.parentNode) return state.studentModalEl;
+
+    const existing = doc.getElementById(STUDENT_BACKDROP_ID);
+    if (existing && existing.parentNode) {
+      existing.parentNode.removeChild(existing);
+    }
+
+    const backdrop = doc.createElement("div");
+    backdrop.id = STUDENT_BACKDROP_ID;
+    backdrop.className = "sm-modal-backdrop";
+    backdrop.setAttribute("role", "dialog");
+    backdrop.setAttribute("aria-modal", "true");
+    backdrop.setAttribute("aria-labelledby", "smStudentModalTitle");
+
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) {
+        closeStudentModal();
+        return;
+      }
+      const btn = findClosest(e && e.target, "[data-sm-student-action]");
+      if (!btn) return;
+      const action = btn.getAttribute("data-sm-student-action");
+      if (action === "close") {
+        closeStudentModal();
+      } else if (action === "submit") {
+        submitStudentForm();
+      }
+    });
+
+    backdrop.addEventListener("input", (e) => {
+      const el = e && e.target;
+      if (!el || !el.id || !el.id.startsWith("smStu")) return;
+      syncStudentDraftFromDom();
+      if (el.id === "smStuStudentId") {
+        const raw = String(el.value || "").trim();
+        if (isStandardStudentId(raw) || raw === "") {
+          state.studentForceShowNonstandard = false;
+          if (state.studentDraft) state.studentDraft.confirm_nonstandard_id = false;
+        }
+        updateNonstandardIdNoticeDom();
+      }
+    });
+
+    backdrop.addEventListener("change", (e) => {
+      const el = e && e.target;
+      if (!el || !el.id || !el.id.startsWith("smStu")) return;
+      syncStudentDraftFromDom();
+      if (el.id === "smStuGrantPortal") {
+        const reqMark = doc.getElementById("smStuEmailReqMark");
+        if (reqMark) {
+          reqMark.textContent = el.checked ? " *" : " (Optional)";
+        }
+      }
+    });
+
+    backdrop.addEventListener("submit", (e) => {
+      e.preventDefault();
+      submitStudentForm();
+    });
+
+    doc.body.appendChild(backdrop);
+    state.studentModalEl = backdrop;
+    lockBodyScroll();
+    bindGlobalListeners();
+    return backdrop;
+  }
+
+  function renderStudentModal() {
+    const backdrop = state.studentModalEl;
+    if (!backdrop) return;
+
+    const isEdit = state.studentModalMode === "edit";
+    const d = state.studentDraft || createDefaultStudentDraft(state.studentModalMode, null);
+    const scope = state.studentProgramScope || getActiveProgramScope(null);
+    const dis = state.studentSaving ? " disabled" : "";
+    const title = isEdit ? "Edit Student Details" : "Add Student";
+    const submitLabel = state.studentSaving
+      ? (isEdit ? "Saving..." : "Creating...")
+      : (isEdit ? "Save Changes" : "Create Student");
+
+    const isProgLocked = Boolean(scope.isProgramLocked);
+    let progOptions = isProgLocked
+      ? (scope.allowedPrograms.length ? scope.allowedPrograms : scope.availablePrograms)
+      : (scope.allowedPrograms.length ? scope.allowedPrograms : scope.availablePrograms);
+    if (!progOptions.length && d.program_code) {
+      progOptions = [{ value: d.program_code, label: d.program_code }];
+    }
+    const selectedProg = isProgLocked && scope.allowedPrograms[0]
+      ? scope.allowedPrograms[0].value
+      : (d.program_code || (progOptions[0] ? progOptions[0].value : ""));
+    if (d.program_code !== selectedProg) {
+      d.program_code = selectedProg;
+    }
+
+    const progSelectOpts = progOptions
+      .map(
+        (opt) =>
+          `<option value="${esc(opt.value)}"${selectedProg === opt.value ? " selected" : ""}>${esc(opt.label)}</option>`
+      )
+      .join("");
+
+    const yearOpts = STUDENT_YEAR_LEVEL_OPTIONS.map(
+      (yl) => `<option value="${esc(yl)}"${d.year_level === yl ? " selected" : ""}>${esc(yl)}</option>`
+    ).join("");
+
+    const semOpts = STUDENT_ENTRY_SEM_OPTIONS.map(
+      (s) => `<option value="${esc(s)}"${d.entry_semester === s ? " selected" : ""}>${esc(s)}</option>`
+    ).join("");
+
+    const ayOptionsSet = new Set(MANUAL_AY_OPTIONS);
+    if (Array.isArray(state.filtersOptions && state.filtersOptions.academic_years)) {
+      state.filtersOptions.academic_years.forEach((y) => {
+        if (y) ayOptionsSet.add(String(y));
+      });
+    }
+    if (d.entry_academic_year) ayOptionsSet.add(String(d.entry_academic_year));
+    const ayDatalist = Array.from(ayOptionsSet)
+      .sort()
+      .map((y) => `<option value="${esc(y)}"></option>`)
+      .join("");
+
+    const rawId = String(d.student_id || "").trim();
+    const showNonstdWarn =
+      !isEdit &&
+      ((rawId.length > 0 && !isStandardStudentId(rawId)) ||
+        state.studentForceShowNonstandard);
+
+    const emailReqText = !isEdit && d.grant_portal_access ? " *" : (!isEdit ? " (Optional)" : "");
+
+    const portalSectionHtml = isEdit
+      ? `<div class="sm-form-field sm-form-field-full">
+          <div class="sm-portal-readonly-box">
+            <span><strong>Student Portal Access:</strong> Managed from the Unofficial TOR header (Disable / Enable / Reset Password).</span>
+            ${renderPortalBadge(state.torData || { portal_access_enabled: d.grant_portal_access })}
+          </div>
+        </div>`
+      : `<div class="sm-form-field sm-form-field-full">
+          <div class="sm-portal-consent-box">
+            <label class="sm-portal-consent-check">
+              <input id="smStuGrantPortal" type="checkbox"${d.grant_portal_access ? " checked" : ""}${dis} />
+              <span>Grant Student Portal Access</span>
+            </label>
+            <div>Enables live Student Portal sign-in via <strong>@usep.edu.ph Google Sign-In</strong> and generates a <strong>one-time temporary password</strong> that the student must change on first sign-in.</div>
+          </div>
+        </div>`;
+
+    backdrop.innerHTML = `<div class="sm-modal-dialog sm-student-dialog" role="document">
+      <div class="sm-modal-header">
+        <div class="sm-modal-title-wrap">
+          <h3 id="smStudentModalTitle" class="sm-modal-title">${esc(title)}</h3>
+          ${isEdit && state.studentEditId ? `<div class="sm-modal-meta-badges"><span class="sm-meta-badge">${esc(state.studentEditId)}</span></div>` : `<div class="sm-modal-meta-badges"><span class="sm-meta-badge sm-meta-badge-muted">Manual Monitoring Entry</span></div>`}
+        </div>
+        <div class="sm-modal-actions">
+          <button type="button" class="sm-btn-icon-close" data-sm-student-action="close" aria-label="Close student modal"${dis}>&times;</button>
+        </div>
+      </div>
+
+      <form id="smStudentForm" class="sm-modal-body" novalidate>
+        ${state.studentError ? `<div class="sm-manual-error" role="alert">${esc(state.studentError)}</div>` : ""}
+
+        <div class="sm-form-grid">
+          <div class="sm-form-field sm-form-field-full">
+            <label class="sm-filter-label" for="smStuStudentId">Student ID *</label>
+            <input id="smStuStudentId" type="text" class="sm-input" placeholder="e.g. 2026-00123" value="${esc(d.student_id)}" autocomplete="off"${isEdit ? " readonly" : ""}${dis} />
+            <div class="sm-form-help">${isEdit ? "Student ID is locked and cannot be changed after creation." : "Standard format: YYYY-NNNNN (e.g., 2026-00123)."}</div>
+            <div id="smStuIdWarningWrap">${showNonstdWarn ? `<div class="sm-inline-warning" role="alert">
+              <div><strong>Non-standard / Legacy Student ID detected:</strong> Standard USeP format is <code>YYYY-NNNNN</code> (e.g., <code>2026-00123</code>).</div>
+              <label class="sm-inline-warning-check">
+                <input id="smStuConfirmNonstandard" type="checkbox"${d.confirm_nonstandard_id ? " checked" : ""}${dis} />
+                <span>Confirm legacy / non-standard Student ID (groups under Other / Unclassified IDs)</span>
+              </label>
+            </div>` : ""}</div>
+          </div>
+
+          <div class="sm-form-field">
+            <label class="sm-filter-label" for="smStuLastName">Last Name *</label>
+            <input id="smStuLastName" type="text" class="sm-input" placeholder="e.g. Dela Cruz" value="${esc(d.last_name)}" autocomplete="off"${dis} />
+          </div>
+          <div class="sm-form-field">
+            <label class="sm-filter-label" for="smStuFirstName">First Name *</label>
+            <input id="smStuFirstName" type="text" class="sm-input" placeholder="e.g. Juan" value="${esc(d.first_name)}" autocomplete="off"${dis} />
+          </div>
+          <div class="sm-form-field">
+            <label class="sm-filter-label" for="smStuMiddleName">Middle Name</label>
+            <input id="smStuMiddleName" type="text" class="sm-input" placeholder="Optional" value="${esc(d.middle_name)}" autocomplete="off"${dis} />
+          </div>
+          <div class="sm-form-field">
+            <label class="sm-filter-label" for="smStuSuffix">Suffix</label>
+            <input id="smStuSuffix" type="text" class="sm-input" placeholder="e.g. Jr., III (Optional)" value="${esc(d.suffix)}" autocomplete="off"${dis} />
+          </div>
+
+          <div class="sm-form-field sm-form-field-full">
+            <label class="sm-filter-label" for="smStuEmail">Institutional Email<span id="smStuEmailReqMark">${esc(emailReqText)}</span></label>
+            <input id="smStuEmail" type="email" class="sm-input" placeholder="student@usep.edu.ph" value="${esc(d.email)}" autocomplete="off"${dis} />
+            <div class="sm-form-help">Must be a valid <strong>@usep.edu.ph</strong> email address when Student Portal Access is enabled.</div>
+          </div>
+
+          <div class="sm-form-field">
+            <label class="sm-filter-label" for="smStuProgram">Degree Program *</label>
+            <select id="smStuProgram" class="sm-select"${isProgLocked ? " disabled" : ""}${dis}>
+              ${progSelectOpts || '<option value="">No programs available</option>'}
+            </select>
+            ${isProgLocked ? `<div class="sm-form-lock-note">Locked to your assigned program</div>` : ""}
+          </div>
+          <div class="sm-form-field">
+            <label class="sm-filter-label" for="smStuYearLevel">Year Level *</label>
+            <select id="smStuYearLevel" class="sm-select"${dis}>${yearOpts}</select>
+          </div>
+
+          <div class="sm-form-field">
+            <label class="sm-filter-label" for="smStuEntryAy">Entry Academic Year *</label>
+            <input id="smStuEntryAy" type="text" list="smStuAyList" class="sm-input" placeholder="e.g. 2026-2027" value="${esc(d.entry_academic_year)}" autocomplete="off"${dis} />
+            <datalist id="smStuAyList">${ayDatalist}</datalist>
+          </div>
+          <div class="sm-form-field">
+            <label class="sm-filter-label" for="smStuEntrySem">Entry Semester *</label>
+            <select id="smStuEntrySem" class="sm-select"${dis}>${semOpts}</select>
+          </div>
+
+          <div class="sm-form-field sm-form-field-full">
+            <label class="sm-filter-label" for="smStuCurriculumVersion">Curriculum Version (Optional)</label>
+            <input id="smStuCurriculumVersion" type="text" class="sm-input" placeholder="e.g. 2024 Curriculum" value="${esc(d.curriculum_version)}" autocomplete="off"${dis} />
+          </div>
+
+          ${portalSectionHtml}
+        </div>
+      </form>
+
+      <div class="sm-modal-footer">
+        <div class="sm-footer-note">${isEdit ? "Changes update the student's monitoring profile immediately." : "New students start with standing \"New / No Grades Yet\" until grades are encoded."}</div>
+        <div class="sm-modal-actions">
+          <button type="button" class="sm-btn sm-btn-close sm-btn-sm" data-sm-student-action="close"${dis}>Cancel</button>
+          <button type="button" class="sm-btn sm-btn-primary sm-btn-sm" data-sm-student-action="submit"${dis}>${esc(submitLabel)}</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function openAddStudentModal() {
+    if (!state.canManageStudents) {
+      toast("You do not have permission to add students.", "warning");
+      return;
+    }
+    hideBasisPopover();
+    state.studentModalMode = "add";
+    state.studentEditId = "";
+    state.studentSaving = false;
+    state.studentError = "";
+    state.studentForceShowNonstandard = false;
+    state.studentProgramScope = getActiveProgramScope(null);
+    state.studentDraft = createDefaultStudentDraft("add", null);
+    ensureStudentBackdrop();
+    renderStudentModal();
+  }
+
+  function openEditStudentModal(record) {
+    const rec = record && typeof record === "object" ? record : state.torData;
+    const canManage = Boolean((rec && rec.can_manage_students) || state.canManageStudents);
+    if (!canManage || !rec || !rec.student_id) {
+      toast("You do not have permission to edit this student.", "warning");
+      return;
+    }
+    hideBasisPopover();
+    state.studentModalMode = "edit";
+    state.studentEditId = String(rec.student_id).trim();
+    state.studentSaving = false;
+    state.studentError = "";
+    state.studentForceShowNonstandard = false;
+    state.studentProgramScope = getActiveProgramScope(rec);
+    state.studentDraft = createDefaultStudentDraft("edit", rec);
+    ensureStudentBackdrop();
+    renderStudentModal();
+  }
+
+  function closeStudentModal() {
+    if (state.studentModalEl && state.studentModalEl.parentNode) {
+      state.studentModalEl.parentNode.removeChild(state.studentModalEl);
+    }
+    state.studentModalEl = null;
+    state.studentModalMode = "add";
+    state.studentEditId = "";
+    state.studentSaving = false;
+    state.studentError = "";
+    state.studentForceShowNonstandard = false;
+    state.studentDraft = null;
+    state.studentProgramScope = null;
+    unlockBodyScrollIfNoneOpen();
+    unbindGlobalListenersIfNoneOpen();
+  }
+
+  async function submitStudentForm() {
+    if (state.studentSaving) return;
+    syncStudentDraftFromDom();
+    const isEdit = state.studentModalMode === "edit";
+    const d = state.studentDraft || {};
+    const scope = state.studentProgramScope || getActiveProgramScope(null);
+
+    const studentId = String(isEdit ? state.studentEditId : d.student_id || "").trim();
+    const lastName = String(d.last_name || "").trim();
+    const firstName = String(d.first_name || "").trim();
+    const middleName = String(d.middle_name || "").trim();
+    const suffix = String(d.suffix || "").trim();
+    const email = String(d.email || "").trim().toLowerCase();
+    const programCode = scope.isProgramLocked && scope.allowedPrograms[0]
+      ? scope.allowedPrograms[0].value
+      : String(d.program_code || "").trim();
+    const yearLevel = String(d.year_level || "1st Year").trim();
+    const entryAy = String(d.entry_academic_year || "").trim();
+    const entrySem = String(d.entry_semester || "1st Semester").trim();
+    const curriculumVersion = String(d.curriculum_version || "").trim();
+    const grantPortal = Boolean(d.grant_portal_access);
+
+    if (!isEdit && !studentId) {
+      state.studentError = "Student ID is required.";
+      renderStudentModal();
+      return;
+    }
+    if (!isEdit && !isStandardStudentId(studentId) && !d.confirm_nonstandard_id) {
+      state.studentForceShowNonstandard = true;
+      state.studentError = "Please confirm the legacy / non-standard Student ID checkbox to continue.";
+      renderStudentModal();
+      return;
+    }
+    if (!lastName || !firstName) {
+      state.studentError = "Last Name and First Name are required.";
+      renderStudentModal();
+      return;
+    }
+    if (!isEdit && grantPortal) {
+      if (!email) {
+        state.studentError = "Institutional Email (@usep.edu.ph) is required when Student Portal Access is enabled.";
+        renderStudentModal();
+        return;
+      }
+      if (!/@usep\.edu\.ph$/i.test(email)) {
+        state.studentError = "Institutional Email must end with @usep.edu.ph.";
+        renderStudentModal();
+        return;
+      }
+    } else if (email && !/@usep\.edu\.ph$/i.test(email)) {
+      state.studentError = "Institutional Email must end with @usep.edu.ph.";
+      renderStudentModal();
+      return;
+    }
+    if (!programCode) {
+      state.studentError = "Degree Program is required.";
+      renderStudentModal();
+      return;
+    }
+    if (!entryAy) {
+      state.studentError = "Entry Academic Year is required (e.g., 2026-2027).";
+      renderStudentModal();
+      return;
+    }
+
+    const payload = isEdit
+      ? {
+          last_name: lastName,
+          first_name: firstName,
+          middle_name: middleName,
+          suffix,
+          email,
+          program_code: programCode,
+          year_level: yearLevel,
+          entry_academic_year: entryAy,
+          entry_semester: entrySem,
+          curriculum_version: curriculumVersion,
+        }
+      : {
+          student_id: studentId,
+          confirm_nonstandard_id: Boolean(d.confirm_nonstandard_id),
+          last_name: lastName,
+          first_name: firstName,
+          middle_name: middleName,
+          suffix,
+          email,
+          program_code: programCode,
+          year_level: yearLevel,
+          entry_academic_year: entryAy,
+          entry_semester: entrySem,
+          curriculum_version: curriculumVersion,
+          grant_portal_access: grantPortal,
+        };
+
+    const url = isEdit
+      ? `/api/student-monitoring/students/${encodeURIComponent(studentId)}`
+      : "/api/student-monitoring/students";
+    const method = isEdit ? "PUT" : "POST";
+
+    state.studentSaving = true;
+    state.studentError = "";
+    renderStudentModal();
+
+    try {
+      const res = await fetch(url, {
+        method,
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: buildJsonHeaders(true),
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || data.success === false) {
+        if (data && data.error_code === "nonstandard_id_confirmation_required") {
+          state.studentForceShowNonstandard = true;
+        }
+        state.studentSaving = false;
+        state.studentError =
+          (data && (data.error || data.message)) ||
+          `Failed to ${isEdit ? "update" : "create"} student (HTTP ${res.status})`;
+        renderStudentModal();
+        return;
+      }
+
+      const savedStudent = data.student || null;
+      const provisioning = data.provisioning || null;
+      closeStudentModal();
+
+      if (isEdit) {
+        toast("Student details updated.", "success");
+        if (state.torModalEl && state.torData && String(state.torData.student_id || "") === studentId) {
+          await refreshTorData(studentId);
+        }
+        refresh();
+      } else {
+        refresh();
+        if (provisioning && provisioning.temporary_password) {
+          openCredentialsModal(savedStudent || payload, provisioning);
+        } else {
+          toast("Student added to monitoring directory.", "success");
+        }
+      }
+    } catch (err) {
+      state.studentSaving = false;
+      state.studentError =
+        err && err.message
+          ? err.message
+          : `Network error while ${isEdit ? "updating" : "creating"} student.`;
+      renderStudentModal();
+    }
+  }
+
+  /* ==========================================================================
+     One-Time Portal Credentials Modal (Portal-mounted on document.body)
+     SECURITY: Temporary password exists ONLY in memory while modal is open and
+     is explicitly wiped immediately on close. NEVER stored in Web Storage or logs.
+     ========================================================================== */
+  function ensureCredentialsBackdrop() {
+    const doc = getDoc();
+    if (!doc || !doc.body) return null;
+    ensureStudentMgmtStyles();
+    if (state.credModalEl && state.credModalEl.parentNode) return state.credModalEl;
+
+    const existing = doc.getElementById(CREDENTIALS_BACKDROP_ID);
+    if (existing && existing.parentNode) {
+      existing.parentNode.removeChild(existing);
+    }
+
+    const backdrop = doc.createElement("div");
+    backdrop.id = CREDENTIALS_BACKDROP_ID;
+    backdrop.className = "sm-modal-backdrop";
+    backdrop.setAttribute("role", "dialog");
+    backdrop.setAttribute("aria-modal", "true");
+    backdrop.setAttribute("aria-labelledby", "smCredModalTitle");
+
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) {
+        closeCredentialsModal();
+        return;
+      }
+      const btn = findClosest(e && e.target, "[data-sm-cred-action]");
+      if (!btn) return;
+      const action = btn.getAttribute("data-sm-cred-action");
+      if (action === "close") {
+        closeCredentialsModal();
+      } else if (action === "toggle-pw") {
+        state.credPasswordVisible = !state.credPasswordVisible;
+        renderCredentialsModal();
+      } else if (action === "copy") {
+        copyCredentialsToClipboard();
+      }
+    });
+
+    doc.body.appendChild(backdrop);
+    state.credModalEl = backdrop;
+    lockBodyScroll();
+    bindGlobalListeners();
+    return backdrop;
+  }
+
+  function renderCredentialsModal() {
+    const backdrop = state.credModalEl;
+    if (!backdrop || !state.credData) return;
+    const c = state.credData;
+    const loginUrl = String(c.portal_login_url || "/student/login");
+    const safeLoginUrl = /^(https?:\/\/|\/)/i.test(loginUrl) ? loginUrl : "/student/login";
+    const pwType = state.credPasswordVisible ? "text" : "password";
+    const toggleLbl = state.credPasswordVisible ? "Hide" : "Show";
+    const copyLbl = state.credCopied ? "Copied!" : "Copy Credentials";
+
+    backdrop.innerHTML = `<div class="sm-modal-dialog sm-cred-dialog" role="document">
+      <div class="sm-modal-header">
+        <div class="sm-modal-title-wrap">
+          <h3 id="smCredModalTitle" class="sm-modal-title">One-Time Student Portal Credentials</h3>
+          <div class="sm-modal-meta-badges">
+            <span class="sm-meta-badge">${esc(c.student_id || "—")}</span>
+            ${c.full_name ? `<span class="sm-meta-badge sm-meta-badge-muted">${esc(c.full_name)}</span>` : ""}
+          </div>
+        </div>
+        <div class="sm-modal-actions">
+          <button type="button" class="sm-btn-icon-close" data-sm-cred-action="close" aria-label="Close credentials modal">&times;</button>
+        </div>
+      </div>
+
+      <div class="sm-modal-body">
+        <div class="sm-cred-security-notice" role="alert">
+          Shown once only — share securely with the student. Password change is required on first sign-in.
+        </div>
+
+        <div class="sm-cred-grid">
+          <div class="sm-cred-row">
+            <span class="sm-cred-lbl">Student ID</span>
+            <span class="sm-cred-val">${esc(c.student_id || "—")}</span>
+          </div>
+          <div class="sm-cred-row">
+            <span class="sm-cred-lbl">Institutional Email</span>
+            <span class="sm-cred-val">${esc(c.email || "—")}</span>
+          </div>
+          <div class="sm-cred-row">
+            <span class="sm-cred-lbl">Student Portal Sign-In URL</span>
+            <span class="sm-cred-val"><a href="${esc(safeLoginUrl)}" target="_blank" rel="noopener noreferrer">${esc(safeLoginUrl)}</a></span>
+          </div>
+          <div class="sm-cred-row">
+            <span class="sm-cred-lbl">Temporary Password</span>
+            <div class="sm-cred-pw-wrap">
+              <input id="smCredTempPasswordField" type="${pwType}" class="sm-cred-pw-input" value="${esc(c.temporary_password || "")}" readonly autocomplete="off" spellcheck="false" aria-label="One-time temporary password" />
+              <button type="button" class="sm-btn sm-btn-secondary sm-btn-sm" data-sm-cred-action="toggle-pw">${esc(toggleLbl)}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="sm-modal-footer">
+        <div class="sm-footer-note">Closing this window clears the temporary password immediately.</div>
+        <div class="sm-modal-actions">
+          <button type="button" class="sm-btn sm-btn-primary sm-btn-sm" data-sm-cred-action="copy">${esc(copyLbl)}</button>
+          <button type="button" class="sm-btn sm-btn-close sm-btn-sm" data-sm-cred-action="close">Close &amp; Clear</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function openCredentialsModal(student, provisioning) {
+    if (!provisioning || !provisioning.temporary_password) return;
+    const stu = student && typeof student === "object" ? student : {};
+    const fullName =
+      String(stu.full_name || "").trim() ||
+      [stu.first_name, stu.middle_name, stu.last_name, stu.suffix].filter(Boolean).join(" ").trim();
+    const loginPath = String(provisioning.portal_login_url || "/student/login").trim() || "/student/login";
+
+    state.credData = {
+      student_id: String(stu.student_id || "").trim(),
+      full_name: fullName,
+      email: String(provisioning.google_oauth_email || stu.email || "").trim(),
+      portal_login_url: loginPath,
+      temporary_password: String(provisioning.temporary_password),
+    };
+    state.credPasswordVisible = false;
+    state.credCopied = false;
+    if (state.credCopyTimer) {
+      clearTimeout(state.credCopyTimer);
+      state.credCopyTimer = null;
+    }
+    ensureCredentialsBackdrop();
+    renderCredentialsModal();
+  }
+
+  function copyCredentialsToClipboard() {
+    if (!state.credData) return;
+    const c = state.credData;
+    const origin =
+      globalScope.location && globalScope.location.origin ? globalScope.location.origin : "";
+    const fullUrl =
+      /^https?:\/\//i.test(c.portal_login_url) || !origin
+        ? c.portal_login_url
+        : `${origin}${c.portal_login_url.startsWith("/") ? "" : "/"}${c.portal_login_url}`;
+    const text = [
+      "USeP College of Engineering — Student Portal Credentials",
+      `Student ID: ${c.student_id}`,
+      `Email: ${c.email}`,
+      `Portal URL: ${fullUrl}`,
+      `Temporary Password: ${c.temporary_password}`,
+      "",
+      "Note: Password change is required on first sign-in.",
+    ].join("\n");
+
+    const markCopied = () => {
+      state.credCopied = true;
+      toast("Credentials copied to clipboard.", "success");
+      renderCredentialsModal();
+      if (state.credCopyTimer) clearTimeout(state.credCopyTimer);
+      state.credCopyTimer = setTimeout(() => {
+        state.credCopyTimer = null;
+        if (state.credData) {
+          state.credCopied = false;
+          renderCredentialsModal();
+        }
+      }, 2500);
+    };
+
+    const nav = globalScope.navigator;
+    if (nav && nav.clipboard && typeof nav.clipboard.writeText === "function") {
+      nav.clipboard.writeText(text).then(markCopied).catch(() => {
+        fallbackCopyText(text, markCopied);
+      });
+    } else {
+      fallbackCopyText(text, markCopied);
+    }
+  }
+
+  function fallbackCopyText(text, onSuccess) {
+    const doc = getDoc();
+    if (!doc || !doc.body) return;
+    const ta = doc.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "readonly");
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    ta.style.opacity = "0";
+    doc.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = Boolean(doc.execCommand("copy"));
+    } catch (_) {
+      ok = false;
+    }
+    ta.value = "";
+    if (ta.parentNode) ta.parentNode.removeChild(ta);
+    if (ok && typeof onSuccess === "function") {
+      onSuccess();
+    } else {
+      toast("Unable to copy automatically. Please reveal and copy the password manually.", "warning");
+    }
+  }
+
+  function closeCredentialsModal() {
+    if (state.credCopyTimer) {
+      clearTimeout(state.credCopyTimer);
+      state.credCopyTimer = null;
+    }
+    const doc = getDoc();
+    if (doc) {
+      const pwEl = doc.getElementById("smCredTempPasswordField");
+      if (pwEl) pwEl.value = "";
+    }
+    if (state.credModalEl) {
+      state.credModalEl.innerHTML = "";
+      if (state.credModalEl.parentNode) {
+        state.credModalEl.parentNode.removeChild(state.credModalEl);
+      }
+    }
+    if (state.credData) {
+      state.credData.temporary_password = "";
+      state.credData.email = "";
+      state.credData.student_id = "";
+      state.credData.full_name = "";
+      state.credData.portal_login_url = "";
+    }
+    state.credModalEl = null;
+    state.credData = null;
+    state.credPasswordVisible = false;
+    state.credCopied = false;
     unlockBodyScrollIfNoneOpen();
     unbindGlobalListenersIfNoneOpen();
   }
@@ -4788,6 +6344,7 @@
   function init() {
     const doc = getDoc();
     if (!doc || !doc.getElementById(ROOT_ID)) return;
+    ensureStudentMgmtStyles();
     bindRootEvents();
     if (!state.initialized) {
       state.initialized = true;
@@ -4810,6 +6367,10 @@
     closeNoticeModal,
     openLoaModal,
     closeLoaModal,
+    openAddStudentModal,
+    openEditStudentModal,
+    closeStudentModal,
+    closeCredentialsModal,
     handoffToPlanOfStudy,
     exportTor,
     exportSummaryXlsx,

@@ -162,11 +162,177 @@ def _load_students() -> Dict[str, Dict[str, Any]]:
         rec.setdefault("username", sid)
         rec.setdefault("status", "active")
         rec.setdefault("is_active", 1)
+        if "portal_access_enabled" not in rec or rec.get("portal_access_enabled") is None:
+            is_act = rec.get("is_active", 1)
+            st_low = str(rec.get("status", "active") or "active").strip().lower()
+            rec["portal_access_enabled"] = not (
+                is_act in (0, False, "0", "false") or st_low in ("inactive", "disabled", "suspended")
+            )
         rec.setdefault("email", f"{sid.lower()}@usep.edu.ph")
         if not rec.get("password_hash"):
             rec["password_hash"] = generate_password_hash(DEFAULT_STUDENT_PASSWORD)
 
     return merged
+
+
+def is_student_portal_active(st: Optional[Dict[str, Any]]) -> bool:
+    """
+    Returns False if the student account is inactive, disabled, suspended,
+    or has `portal_access_enabled` explicitly set to False.
+    """
+    if not isinstance(st, dict):
+        return False
+    pa_enabled = st.get("portal_access_enabled")
+    if pa_enabled in (False, 0, "0", "false", "False"):
+        return False
+    is_active = st.get("is_active", 1)
+    if is_active in (0, False, "0", "false", "False"):
+        return False
+    status_str = str(st.get("status", "active") or "active").strip().lower()
+    if status_str in ("inactive", "disabled", "suspended"):
+        return False
+    return True
+
+
+def derive_portal_access_status(st: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Derives normalized portal access flags for UI/API responses.
+    `portal_access_status` is one of:
+      - "Active"
+      - "Pending First Sign-In"
+      - "Password Setup Sent"
+      - "Disabled"
+    """
+    if not is_student_portal_active(st):
+        return {"portal_access_enabled": False, "portal_access_status": "Disabled"}
+    stored_status = str((st or {}).get("portal_access_status") or "").strip()
+    if stored_status == "Password Setup Sent":
+        return {"portal_access_enabled": True, "portal_access_status": "Password Setup Sent"}
+    if bool((st or {}).get("must_change_password")) or stored_status == "Pending First Sign-In":
+        return {"portal_access_enabled": True, "portal_access_status": "Pending First Sign-In"}
+    return {"portal_access_enabled": True, "portal_access_status": "Active"}
+
+
+def save_single_student_record(st: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Persists a single student record via `db_persistence.save_student_to_db`
+    and updates local `students.json` ONLY when not `USE_FIREBASE`, never purging other students.
+    """
+    if not isinstance(st, dict):
+        raise ValueError("Student record must be a dict.")
+    sid = normalize_student_id(str(st.get("student_id") or "").strip())
+    if not sid:
+        raise ValueError("Student record requires a valid student_id.")
+
+    rec = dict(st)
+    rec["student_id"] = sid
+    rec.setdefault("username", sid)
+    rec["updated_at"] = time_utils.now_iso()
+
+    import db_persistence
+    saved = db_persistence.save_student_to_db(rec)
+    result = dict(saved) if isinstance(saved, dict) else rec
+
+    if not _is_firebase_enabled():
+        with _lock:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            local_data: Dict[str, Dict[str, Any]] = {}
+            if os.path.exists(STUDENTS_FILE):
+                try:
+                    with open(STUDENTS_FILE, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                        if isinstance(loaded, dict):
+                            local_data = loaded
+                except Exception:
+                    local_data = {}
+            existing_local = local_data.get(sid)
+            if isinstance(existing_local, dict):
+                merged_local = dict(existing_local)
+                for k, v in result.items():
+                    if v is not None:
+                        merged_local[k] = v
+                local_data[sid] = merged_local
+            else:
+                local_data[sid] = result
+
+            import time
+            for attempt in range(5):
+                try:
+                    temp_file = f"{STUDENTS_FILE}.tmp.{os.getpid()}"
+                    with open(temp_file, "w", encoding="utf-8") as f:
+                        json.dump(local_data, f, indent=2, ensure_ascii=False)
+                    os.replace(temp_file, STUDENTS_FILE)
+                    break
+                except Exception as ex:
+                    if attempt == 4:
+                        try:
+                            with open(STUDENTS_FILE, "w", encoding="utf-8") as f:
+                                json.dump(local_data, f, indent=2, ensure_ascii=False)
+                        except Exception as fatal_ex:
+                            logger.warning("Could not write students file: %s", fatal_ex)
+                    else:
+                        time.sleep(0.05 * (attempt + 1))
+
+    return result
+
+
+def change_student_password(
+    student_id: str,
+    current_password: str,
+    new_password: str,
+) -> Tuple[bool, str]:
+    """
+    Validates the student's current password hash, enforces `len(new_password) >= 8`,
+    updates credentials to `custom_password`, clears `must_change_password`,
+    sets `portal_access_status="Active"` and `password_set_at_pst`, and persists single record.
+    """
+    sid = normalize_student_id(str(student_id or "").strip())
+    if not sid:
+        return False, "Student ID is required."
+    curr_pw = current_password if isinstance(current_password, str) else ""
+    new_pw = new_password if isinstance(new_password, str) else ""
+
+    if not curr_pw:
+        return False, "Current password is required."
+    if len(new_pw) < 8:
+        return False, "New password must be at least 8 characters long."
+
+    with _lock:
+        students = _load_students()
+        matched_key = None
+        for k, rec in students.items():
+            k_norm = normalize_student_id(str(rec.get("student_id") or k))
+            if k == sid or k_norm.lower() == sid.lower():
+                matched_key = k
+                break
+        if matched_key is None:
+            return False, "Student account was not found."
+
+        st = dict(students[matched_key])
+        if not is_student_portal_active(st):
+            return False, "Your student account is currently deactivated. Please contact your department administrator."
+
+        pw_hash = st.get("password_hash") or ""
+        pw_ok = False
+        if pw_hash:
+            try:
+                pw_ok = bool(check_password_hash(pw_hash, curr_pw))
+            except Exception:
+                pw_ok = False
+        if not pw_ok:
+            return False, "Current password is incorrect."
+
+        now_pst = time_utils.format_pst(time_utils.now_manila())
+        st["password_hash"] = generate_password_hash(new_pw)
+        st["must_change_password"] = False
+        st["has_custom_password"] = True
+        st["credential_mode"] = "custom_password"
+        st["portal_access_enabled"] = True
+        st["portal_access_status"] = "Active"
+        st["password_set_at_pst"] = now_pst
+        st["last_updated_at_pst"] = now_pst
+        save_single_student_record(st)
+        return True, "Password updated successfully."
 
 
 def _save_students(data: Dict[str, Dict[str, Any]]) -> None:
@@ -649,48 +815,68 @@ def verify_student_login(student_id: str, secret_or_lastname: str) -> Tuple[bool
             "Please verify your Student ID or check with your instructor.",
         )
 
-    # Check account active status (ensure never falsely locked)
-    is_active = st.get("is_active", 1)
-    status_str = str(st.get("status", "active")).lower()
-    if is_active in (0, False, "0", "false") or status_str in ("inactive", "disabled", "suspended"):
+    # Check account active / portal access status FIRST
+    if not is_student_portal_active(st):
         return False, None, "Your student account is currently deactivated. Please contact your department administrator."
 
     actual_sid = st["student_id"]
     pw_hash = st.get("password_hash") or ""
 
+    # Hardened auth mode for provisioned temp passwords or custom passwords:
+    # ONLY accept a matching password hash (NO blank secret, NO default password, NO last-name fallback).
+    is_hardened = (
+        st.get("credential_mode") in ("provisioned_temp_password", "custom_password")
+        or bool(st.get("has_custom_password"))
+        or bool(st.get("must_change_password"))
+    )
+    if is_hardened:
+        if not secret or not pw_hash:
+            return False, None, "Invalid Student ID or password."
+        try:
+            if check_password_hash(pw_hash, secret):
+                updated = _record_student_login(actual_sid)
+                return True, (updated or st), ""
+        except Exception:
+            pass
+        return (
+            False,
+            None,
+            "Invalid Student ID or password. Please enter your assigned temporary password or custom password.",
+        )
+
     # Case 1: Stored password verification (hashed or legacy plain text)
     if pw_hash and secret:
         try:
             if check_password_hash(pw_hash, secret):
-                _record_student_login(actual_sid)
-                return True, st, ""
+                updated = _record_student_login(actual_sid)
+                return True, (updated or st), ""
         except Exception:
             pass
         if pw_hash == secret:
             st["password_hash"] = generate_password_hash(secret)
-            _save_students({actual_sid: st})
-            _record_student_login(actual_sid)
-            return True, st, ""
+            save_single_student_record(st)
+            updated = _record_student_login(actual_sid)
+            return True, (updated or st), ""
 
-    # Case 2: Blank secret (allowed for initial portal entry if last name/password not required)
+    # Case 2: Blank secret (allowed for legacy unprovisioned portal entry only)
     if not secret:
         if not pw_hash:
             st["password_hash"] = generate_password_hash(DEFAULT_STUDENT_PASSWORD)
-            _save_students({actual_sid: st})
-        _record_student_login(actual_sid)
-        return True, st, ""
+            save_single_student_record(st)
+        updated = _record_student_login(actual_sid)
+        return True, (updated or st), ""
 
-    # Case 3: Default universal passwords
+    # Case 3: Default universal passwords (legacy unprovisioned accounts only)
     sec_lower = secret.strip().lower()
     sec_clean = _clean(secret)
     if sec_lower in DEFAULT_PASSWORDS or sec_clean in DEFAULT_PASSWORDS:
         if not pw_hash:
             st["password_hash"] = generate_password_hash(DEFAULT_STUDENT_PASSWORD)
-            _save_students({actual_sid: st})
-        _record_student_login(actual_sid)
-        return True, st, ""
+            save_single_student_record(st)
+        updated = _record_student_login(actual_sid)
+        return True, (updated or st), ""
 
-    # Case 4: Resilient name / ID matching
+    # Case 4: Resilient name / ID matching (legacy unprovisioned accounts only)
     st_last = _clean(st.get("last_name"))
     st_first = _clean(st.get("first_name"))
     full_name_clean = _clean(st.get("full_name"))
@@ -712,21 +898,18 @@ def verify_student_login(student_id: str, secret_or_lastname: str) -> Tuple[bool
     if is_match:
         if not pw_hash:
             st["password_hash"] = generate_password_hash(DEFAULT_STUDENT_PASSWORD)
-            _save_students({actual_sid: st})
-        _record_student_login(actual_sid)
-        return True, st, ""
+            save_single_student_record(st)
+        updated = _record_student_login(actual_sid)
+        return True, (updated or st), ""
 
     # If last name wasn't set on roster, accept secret as last name
     if not st_last and secret:
-        with _lock:
-            students = _load_students()
-            if actual_sid in students:
-                students[actual_sid]["last_name"] = secret
-                if not students[actual_sid].get("password_hash"):
-                    students[actual_sid]["password_hash"] = generate_password_hash(DEFAULT_STUDENT_PASSWORD)
-                _save_students(students)
-        _record_student_login(actual_sid)
-        return True, st, ""
+        st["last_name"] = secret
+        if not st.get("password_hash"):
+            st["password_hash"] = generate_password_hash(DEFAULT_STUDENT_PASSWORD)
+        save_single_student_record(st)
+        updated = _record_student_login(actual_sid)
+        return True, (updated or st), ""
 
     return (
         False,
@@ -735,12 +918,28 @@ def verify_student_login(student_id: str, secret_or_lastname: str) -> Tuple[bool
     )
 
 
-def _record_student_login(sid: str) -> None:
+def _record_student_login(sid: str, via_google: bool = False) -> Optional[Dict[str, Any]]:
     with _lock:
         students = _load_students()
+        matched_key = None
         if sid in students:
-            students[sid]["last_login"] = time_utils.now_iso()
-            _save_students(students)
+            matched_key = sid
+        else:
+            norm = normalize_student_id(sid).lower()
+            for k in students:
+                if normalize_student_id(k).lower() == norm:
+                    matched_key = k
+                    break
+        if matched_key is None:
+            return None
+        rec = dict(students[matched_key])
+        rec["last_login"] = time_utils.now_iso()
+        if via_google and rec.get("must_change_password"):
+            rec["must_change_password"] = False
+            rec["portal_access_status"] = "Active"
+        elif not rec.get("must_change_password"):
+            rec["portal_access_status"] = "Active"
+        return save_single_student_record(rec)
 
 
 def save_student_signature(student_id: str, signature_data: str) -> bool:

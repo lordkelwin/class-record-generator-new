@@ -203,6 +203,38 @@ def faculty_tools_required(fn):
 @app.before_request
 def _block_student_grade_outcomes_dashboard():
     path = request.path
+    user = current_user()
+    if user and not auth.is_session_idle_expired() and str(user.get("role") or "").strip().lower() == "student":
+        exempt_paths = (
+            "/student/login",
+            "/student/logout",
+            "/student/google-login",
+            "/login",
+            "/logout",
+            "/health",
+            "/healthz",
+            "/api/health",
+            "/sw.js",
+            "/manifest.json",
+        )
+        if path not in exempt_paths and not path.startswith("/static/"):
+            sid = user.get("student_id") or user.get("username")
+            try:
+                import student_store as _ss_guard
+                prof = _ss_guard.get_student_profile(sid)
+                portal_active = True if prof is None else _ss_guard.is_student_portal_active(prof)
+            except Exception:
+                portal_active = True
+            if not portal_active:
+                _revoke_existing_session_record()
+                session.clear()
+                if path.startswith("/api/"):
+                    return _apply_no_store_headers(jsonify({
+                        "error": "Your Student Portal access has been disabled.",
+                        "error_code": "account_disabled",
+                    })), 403
+                return _apply_no_store_headers(make_response(redirect(url_for("student_login", reason="account_disabled"))))
+
     if path in ("/api/student-monitoring/me", "/api/student-monitoring/me/export"):
         return None
     is_restricted_student_monitoring = (
@@ -210,7 +242,6 @@ def _block_student_grade_outcomes_dashboard():
         or path.startswith("/api/student-monitoring/")
     )
     if is_restricted_student_monitoring:
-        user = current_user()
         if user and not auth.is_session_idle_expired():
             if not auth.can_access_student_transcript(user):
                 return _apply_no_store_headers(jsonify({
@@ -222,7 +253,6 @@ def _block_student_grade_outcomes_dashboard():
         or path.startswith("/api/cqi/archives")
         or path.startswith("/api/reports/semestral-program")
     ):
-        user = current_user()
         if user and str(user.get("role") or "").strip().lower() == "student":
             if not auth.is_session_idle_expired():
                 return jsonify({
@@ -5856,24 +5886,30 @@ def student_login():
     reason = (request.args.get("reason") or "").strip()
     is_idle_timeout = (reason == "idle_timeout")
     is_signed_out_elsewhere = (reason == "signed_out_elsewhere")
+    is_account_disabled = (reason == "account_disabled")
     is_signed_out = bool(request.args.get("signed_out"))
-    if request.method == "GET" and (is_signed_out or is_idle_timeout or is_signed_out_elsewhere):
+    if request.method == "GET" and (is_signed_out or is_idle_timeout or is_signed_out_elsewhere or is_account_disabled):
         _revoke_existing_session_record()
         session.clear()
         auth.get_csrf_token()
         session.modified = True
 
     user = current_user()
-    if request.method == "GET" and user and user.get("role") == "student" and not (is_signed_out or is_idle_timeout or is_signed_out_elsewhere):
+    if request.method == "GET" and user and user.get("role") == "student" and not (is_signed_out or is_idle_timeout or is_signed_out_elsewhere or is_account_disabled):
         return _apply_no_store_headers(make_response(redirect(url_for("student_dashboard"))))
 
     if request.method == "GET":
         auth.get_csrf_token()
         session.modified = True
 
-    error = "Your session timed out after 5 minutes of inactivity. Please sign in again." if is_idle_timeout else None
+    if is_account_disabled:
+        error = "Your Student Portal access has been disabled. Please contact your Enrollment Adviser or Program Head."
+    elif is_idle_timeout:
+        error = "Your session timed out after 5 minutes of inactivity. Please sign in again."
+    else:
+        error = None
     info = "You were signed out because you signed out other devices or signed in elsewhere." if is_signed_out_elsewhere else None
-    success = "You have been signed out from the Student Portal." if (is_signed_out and not is_idle_timeout and not is_signed_out_elsewhere) else None
+    success = "You have been signed out from the Student Portal." if (is_signed_out and not is_idle_timeout and not is_signed_out_elsewhere and not is_account_disabled) else None
     student_id = ""
     next_url = (request.form.get("next") or request.args.get("next") or "").strip() if request.method == "POST" else (request.args.get("next") or "")
 
@@ -5940,6 +5976,8 @@ def student_login():
                         session["session_id"] = secrets.token_urlsafe(24)
                         auth.touch_session_activity(force=True)
                         auth.get_csrf_token()
+                    session["must_change_password"] = bool(st.get("must_change_password"))
+                    session.modified = True
 
                     redirect_url = (
                         next_url
@@ -5953,7 +5991,7 @@ def student_login():
                 else:
                     if key:
                         auth._register_failure(key)
-                    error = err_msg or "Authentication failed. Please verify your Student ID and Last Name."
+                    error = err_msg or "Authentication failed. Please verify your Student ID and password."
                     if auth._wants_json_response():
                         resp = make_response(jsonify({
                             "success": False,
@@ -6085,10 +6123,11 @@ def student_google_login():
             )
         }), 403))
 
-    is_active = profile.get("is_active", 1)
-    status_str = str(profile.get("status", "active")).lower()
-    if is_active in (0, False, "0", "false") or status_str in ("inactive", "disabled", "suspended"):
-        return _apply_no_store_headers(make_response(jsonify({"error": "Your student account is currently deactivated. Please contact your department administrator."}), 403))
+    if not student_store.is_student_portal_active(profile):
+        return _apply_no_store_headers(make_response(jsonify({
+            "error": "Your Student Portal access has been disabled. Please contact your Enrollment Adviser or Program Head.",
+            "error_code": "account_disabled",
+        }), 403))
 
     if not profile.get("email"):
         profile["email"] = email
@@ -6110,9 +6149,11 @@ def student_google_login():
         session["session_id"] = secrets.token_urlsafe(24)
         auth.touch_session_activity(force=True)
         auth.get_csrf_token()
+    session["must_change_password"] = False
+    session.modified = True
 
     try:
-        student_store._record_student_login(profile["student_id"])
+        student_store._record_student_login(profile["student_id"], via_google=True)
     except Exception:
         pass
 
@@ -6157,8 +6198,24 @@ def student_dashboard():
     # If user has no courses under username, but is faculty/admin, check if any student exists to demonstrate
     if cdata["stats"]["total"] == 0 and user.get("role") != "student":
         # Faculty preview mode
-        preview_st = {"student_id": "Faculty Preview", "full_name": user.get("full_name"), "program_year": "Faculty Studio Oversight", "signature_data": user.get("signature_data", "")}
-        return render_template("student_dashboard.html", student=preview_st, pending=[], acknowledged=[], in_review=[], stats={"total": 0, "pending_count": 0, "acknowledged_count": 0, "in_review_count": 0, "terms_count": 0}, groups=[], terms=[])
+        preview_st = {
+            "student_id": "Faculty Preview",
+            "full_name": user.get("full_name"),
+            "program_year": "Faculty Studio Oversight",
+            "signature_data": user.get("signature_data", ""),
+            "must_change_password": False,
+        }
+        return render_template(
+            "student_dashboard.html",
+            student=preview_st,
+            must_change_password=False,
+            pending=[],
+            acknowledged=[],
+            in_review=[],
+            stats={"total": 0, "pending_count": 0, "acknowledged_count": 0, "in_review_count": 0, "terms_count": 0},
+            groups=[],
+            terms=[],
+        )
 
     st_obj = dict(cdata.get("student") or {})
     if user.get("full_name") and user.get("full_name") != sid:
@@ -6168,9 +6225,26 @@ def student_dashboard():
     st_obj.setdefault("student_id", sid)
     st_obj.setdefault("signature_data", user.get("signature_data", ""))
 
+    if session.get("auth_provider") == "google":
+        must_change_password = bool(session.get("must_change_password") or user.get("must_change_password"))
+    else:
+        prof = None
+        try:
+            prof = student_store.get_student_profile(sid)
+        except Exception:
+            prof = None
+        must_change_password = bool(
+            st_obj.get("must_change_password")
+            or (isinstance(prof, dict) and prof.get("must_change_password"))
+            or session.get("must_change_password")
+            or user.get("must_change_password")
+        )
+    st_obj["must_change_password"] = must_change_password
+
     return render_template(
         "student_dashboard.html",
         student=st_obj,
+        must_change_password=must_change_password,
         pending=cdata["pending"],
         acknowledged=cdata["acknowledged"],
         in_review=cdata["in_review"],
@@ -6279,6 +6353,65 @@ def api_student_save_signature():
         return jsonify({"success": True, "message": "Electronic signature saved successfully!"})
 
     return jsonify({"error": "Failed to save signature."}), 500
+
+
+@app.route("/api/student/change-password", methods=["POST"])
+def api_student_change_password():
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if str(user.get("role") or "").strip().lower() != "student":
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: Student account required."})), 403
+    csrf_err = _verify_student_monitoring_csrf()
+    if csrf_err:
+        return csrf_err
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _apply_no_store_headers(jsonify({"error": "Invalid JSON object payload."})), 400
+
+    current_password = str(data.get("current_password") or "")
+    new_password = str(data.get("new_password") or "")
+    confirm_password = data.get("confirm_password")
+
+    if not current_password:
+        return _apply_no_store_headers(jsonify({
+            "error": "Current password is required.",
+            "error_code": "current_password_required",
+        })), 400
+    if not new_password:
+        return _apply_no_store_headers(jsonify({
+            "error": "New password is required.",
+            "error_code": "new_password_required",
+        })), 400
+    if confirm_password is not None and new_password != str(confirm_password):
+        return _apply_no_store_headers(jsonify({
+            "error": "New password and confirmation password do not match.",
+            "error_code": "password_mismatch",
+        })), 400
+
+    sid = user.get("student_id") or user.get("username")
+    try:
+        ok, msg = student_store.change_student_password(sid, current_password, new_password)
+    except Exception as exc:
+        app.logger.error("Student password change failed for %s: %s", sid, type(exc).__name__)
+        return _apply_no_store_headers(jsonify({
+            "error": "Unable to update password at this time. Please try again.",
+            "error_code": "password_change_error",
+        })), 500
+
+    if not ok:
+        return _apply_no_store_headers(jsonify({
+            "error": msg or "Unable to update password.",
+            "error_code": "password_change_failed",
+        })), 400
+
+    session["must_change_password"] = False
+    session.modified = True
+    return _apply_no_store_headers(jsonify({
+        "success": True,
+        "message": "Password updated successfully.",
+    })), 200
 
 
 @app.route("/api/courses/<course_id>/export-acknowledgment-pdf", methods=["GET"])
@@ -8195,6 +8328,130 @@ def api_student_monitoring_directory():
     except Exception as exc:
         app.logger.exception("Failed to load student monitoring directory: %s", exc)
         return _apply_no_store_headers(jsonify({"error": f"Failed to load student monitoring directory: {exc}"})), 500
+
+
+def _handle_student_provisioning_exception(exc: Exception, action_label: str, sp_mod: Any):
+    val_cls = getattr(sp_mod, "StudentValidationError", None)
+    conflict_cls = getattr(sp_mod, "StudentConflictError", None)
+    prov_cls = getattr(sp_mod, "StudentProvisioningError", None)
+    if val_cls and isinstance(exc, val_cls):
+        return _apply_no_store_headers(jsonify({
+            "error": str(exc),
+            "error_code": getattr(exc, "error_code", "validation_error"),
+            "details": getattr(exc, "details", None) or {},
+        })), 400
+    if isinstance(exc, PermissionError):
+        return _apply_no_store_headers(jsonify({"error": str(exc)})), 403
+    if isinstance(exc, KeyError):
+        return _apply_no_store_headers(jsonify({"error": str(exc)})), 404
+    if conflict_cls and isinstance(exc, conflict_cls):
+        return _apply_no_store_headers(jsonify({
+            "error": str(exc),
+            "error_code": getattr(exc, "error_code", "conflict"),
+        })), 409
+    if prov_cls and isinstance(exc, prov_cls):
+        app.logger.error("Student provisioning failure during %s: %s", action_label, type(exc).__name__)
+        return _apply_no_store_headers(jsonify({
+            "error": f"Failed to {action_label}. Please try again or contact the system administrator.",
+            "error_code": "provisioning_error",
+        })), 500
+    app.logger.error("Unexpected error during %s: %s", action_label, type(exc).__name__)
+    return _apply_no_store_headers(jsonify({
+        "error": f"Failed to {action_label}.",
+    })), 500
+
+
+@app.route("/api/student-monitoring/students", methods=["POST"])
+def api_student_monitoring_create_student():
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to add students."})), 403
+    csrf_err = _verify_student_monitoring_csrf()
+    if csrf_err:
+        return csrf_err
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _apply_no_store_headers(jsonify({
+            "error": "Invalid JSON object payload.",
+            "error_code": "invalid_payload",
+            "details": {},
+        })), 400
+    import student_provisioning
+    try:
+        result = student_provisioning.create_monitoring_student(user, data)
+        return _apply_no_store_headers(jsonify(result)), 201
+    except Exception as exc:
+        return _handle_student_provisioning_exception(exc, "create student record", student_provisioning)
+
+
+@app.route("/api/student-monitoring/students/<path:student_id>", methods=["PUT"])
+def api_student_monitoring_update_student(student_id: str):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to update student records."})), 403
+    csrf_err = _verify_student_monitoring_csrf()
+    if csrf_err:
+        return csrf_err
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _apply_no_store_headers(jsonify({
+            "error": "Invalid JSON object payload.",
+            "error_code": "invalid_payload",
+            "details": {},
+        })), 400
+    import student_provisioning
+    try:
+        result = student_provisioning.update_monitoring_student(user, student_id, data)
+        return _apply_no_store_headers(jsonify(result)), 200
+    except Exception as exc:
+        return _handle_student_provisioning_exception(exc, "update student record", student_provisioning)
+
+
+@app.route("/api/student-monitoring/students/<path:student_id>/portal-access", methods=["POST"])
+def api_student_monitoring_set_portal_access(student_id: str):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to manage student portal access."})), 403
+    csrf_err = _verify_student_monitoring_csrf()
+    if csrf_err:
+        return csrf_err
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("enabled"), bool):
+        return _apply_no_store_headers(jsonify({
+            "error": "Field 'enabled' is required and must be an explicit boolean (true or false).",
+            "error_code": "invalid_enabled_flag",
+            "details": {},
+        })), 400
+    import student_provisioning
+    try:
+        result = student_provisioning.set_student_portal_access(user, student_id, data["enabled"])
+        return _apply_no_store_headers(jsonify(result)), 200
+    except Exception as exc:
+        return _handle_student_provisioning_exception(exc, "update student portal access", student_provisioning)
+
+
+@app.route("/api/student-monitoring/students/<path:student_id>/reset-portal-access", methods=["POST"])
+def api_student_monitoring_reset_portal_access(student_id: str):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+    if not auth.can_access_student_transcript(user):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: You are not authorized to reset student portal access."})), 403
+    csrf_err = _verify_student_monitoring_csrf()
+    if csrf_err:
+        return csrf_err
+    import student_provisioning
+    try:
+        result = student_provisioning.reset_student_portal_access(user, student_id)
+        return _apply_no_store_headers(jsonify(result)), 200
+    except Exception as exc:
+        return _handle_student_provisioning_exception(exc, "reset student portal access", student_provisioning)
 
 
 @app.route("/api/student-monitoring/students/<student_id>/tor", methods=["GET"])
