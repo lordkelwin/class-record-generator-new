@@ -586,8 +586,8 @@ class TestMetadataSignatoriesAndCoercion(unittest.TestCase):
         )
         xlsx_bytes = excel_generator.generate_class_record_workbook(bp)
         wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
-        # Legacy Setup sheet intentionally removed per exact samples/class record.xlsx replication
-        self.assertEqual(wb.sheetnames, ["EE 211_EE 2A"])
+        # Sheet 1 matches samples/class record.xlsx; Sheet 2 is official FM-USeP-MID-10 CLO Evaluation
+        self.assertEqual(wb.sheetnames, ["EE 211_EE 2A", "CLO Evaluation (FM-USeP-MID-10)"])
         ws = wb.active
         self.assertEqual(ws["A7"].value, "EE 211")
         self.assertEqual(ws["A12"].value, "PROGRAM")
@@ -678,7 +678,7 @@ class TestMetadataSignatoriesAndCoercion(unittest.TestCase):
 
                 sig_texts = []
                 for r in range(nf_row + 1, co_tool_row):
-                    for c in range(1, cols["rem_col"] + 1):
+                    for c in range(1, max(cols["rem_col"], 20) + 1):
                         val = ws.cell(row=r, column=c).value
                         if val is not None and str(val).strip():
                             sig_texts.append(str(val).strip())
@@ -691,21 +691,29 @@ class TestMetadataSignatoriesAndCoercion(unittest.TestCase):
                 )
                 self.assertIn("CHARITO O. CLARO", joined)
                 self.assertIn("Program Head", sig_texts)
-                self.assertIn("JOIE D. CATAYTAY", joined)
-                self.assertTrue(
+                self.assertIn("Date", sig_texts)
+                # Ordinary Faculty course: strictly omit Associate Dean, Dean, and APPROVED BY
+                self.assertNotIn("JOIE D. CATAYTAY", joined)
+                self.assertNotIn("APPROVED BY:", joined)
+                self.assertFalse(
                     any("Dean" in t for t in sig_texts),
-                    f"Expected 'Dean' label in {sig_texts}",
+                    f"Ordinary Faculty Class Record must omit Dean/Associate Dean, got {sig_texts}",
                 )
 
     def test_04_sheet3_clo_cqi_report_includes_ph_dean_and_outcome_summary(self):
-        # Legacy Sheet 3 (CLO & CQI Report) intentionally removed per samples/class record.xlsx replication.
+        # Export now includes Sheet 1 (Class Record replica) + Sheet 2 (FM-USeP-MID-10 CLO Evaluation).
         bp = _make_narrow_blueprint(students=[_make_student(i) for i in range(1, 5)])
         xlsx_bytes = excel_generator.generate_class_record_workbook(bp)
         wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
-        self.assertEqual(wb.sheetnames, ["EE 211_EE 2A"])
+        self.assertEqual(wb.sheetnames, ["EE 211_EE 2A", "CLO Evaluation (FM-USeP-MID-10)"])
         ws_text = "\n".join(_collect_sheet_text(wb.active))
-        for lbl in ("Passed", "Failed", "Dropped", "Incomplete", "TOTAL", "CHARITO O. CLARO", "JOIE D. CATAYTAY"):
+        for lbl in ("Passed", "Failed", "Dropped", "Incomplete", "TOTAL", "CHARITO O. CLARO"):
             self.assertIn(lbl, ws_text, f"Expected '{lbl}' in replicated Class Record sheet")
+        self.assertNotIn("JOIE D. CATAYTAY", ws_text)
+        ws2 = wb["CLO Evaluation (FM-USeP-MID-10)"]
+        ws2_text = "\n".join(_collect_sheet_text(ws2))
+        self.assertIn("FM-USeP-MID-10", ws2_text)
+        self.assertIn("'EE 211_EE 2A'!", ws2_text)
         return  # skip legacy Sheet 3 assertions below
         ws_rep = wb.active
 
@@ -1149,8 +1157,10 @@ class TestApiMetadataHydration(unittest.TestCase):
         self.assertIn("Bachelor of Science in Civil Engineering", all_text)
         self.assertIn("ENGR. HYDRATED FACULTY", all_text)
         self.assertIn("Assistant Professor IV", all_text)
-        self.assertIn("ENGR. HYDRATED PROGRAM HEAD", all_text)
-        self.assertIn("ENGR. HYDRATED COLLEGE DEAN", all_text)
+        # Single immediate superior (Program Head) resolved authoritatively; Dean omitted for Ordinary Faculty
+        self.assertIn("Program Head", all_text)
+        self.assertNotIn("ENGR. HYDRATED COLLEGE DEAN", all_text)
+        self.assertNotIn("Dean, College of Engineering", all_text)
 
         # Verify doc and stores were never mutated/saved
         self.assertEqual(course_doc, doc_snapshot)

@@ -89,7 +89,8 @@ class TestClassRecordExcelAndCloSigGate(unittest.TestCase):
         xlsx_bytes = excel_generator.generate_class_record_workbook(bp)
         wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
 
-        self.assertEqual(wb.sheetnames, ["EE 211_EE 2A"])
+        self.assertEqual(wb.sheetnames, ["EE 211_EE 2A", "CLO Evaluation (FM-USeP-MID-10)"])
+        self.assertEqual(wb.active.title, "EE 211_EE 2A")
         ws = wb["EE 211_EE 2A"]
 
         # Gridlines off, Portrait A4 fit-to-1-page-wide, and exact sample margins

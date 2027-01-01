@@ -2,27 +2,22 @@
 Official University of Southeastern Philippines (USeP)
 Course Learning Outcome Evaluation Result Excel Generator (FM-USeP-MID-10).
 
-Strictly conforms to 'FM-USeP-MID-10 Course Learning Outcome Evaluation Result.xlsx'.
-Features:
-  - Official Document Control Box (FM-USeP-MID-10, Issue 01, Rev 00, Date Effective, Approved by President)
-  - Embedded USeP seal logo
-  - University address block
-  - Basic details retrieved automatically from syllabus creation / metadata
-  - Table 1: Course Assessment Plan (As declared in the Syllabus) with gold OBTL styling
-  - Table 2: Course Learning Outcome Evaluation Result (Based on Class Record) with green styling
-  - Excel weighted average formula (=C27*(20/70) + C29*(50/70))
-  - Signatory block (Prepared by Faculty, Reviewed and Noted by Program Head)
-  - Actions Needed block
-  - Dynamic table height & text wrap optimization to maximize space and avoid wastage
+Supports two modes:
+  1. Standalone workbook export via `generate_clo_evaluation_excel_bytes(blueprint, doc=None)`
+     (Portrait A4, single sheet, 100% backward-compatible).
+  2. Embedded Sheet 2 builder via `append_clo_evaluation_worksheet(...)` appended into
+     the exported Class Record workbook (Landscape A4, dynamic cross-sheet Excel formulas
+     pointing to Sheet 1, Table 3 Dynamic CLO Attainment & CQI Summary, strict approval gating,
+     and unmapped-CLO graceful fallback).
 """
 
 import base64
+import datetime
 import io
+import math
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
-
-import time_utils
 
 import openpyxl
 from openpyxl.drawing.image import Image
@@ -35,7 +30,6 @@ from clo_report_pdf_generator import (
     _format_program_short,
     _format_units_short,
     _resolve_clo_signatories,
-    _short_sa_component_label,
     DEFAULT_ASSESSMENT_PLAN_CELL_TEXT,
 )
 
@@ -49,13 +43,104 @@ THIN_BOX_BORDER = Border(
 )
 
 FILL_WHITE = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
-FILL_CAP_HDR_DARK = PatternFill(start_color="F1C232", end_color="F1C232", fill_type="solid")  # Gold dark
+FILL_CAP_HDR_DARK = PatternFill(start_color="F1C232", end_color="F1C232", fill_type="solid")   # Gold dark
 FILL_CAP_HDR_LIGHT = PatternFill(start_color="FFD966", end_color="FFD966", fill_type="solid")  # Gold light
-FILL_CAP_DATA = PatternFill(start_color="FFF2CC", end_color="FFF2CC", fill_type="solid")  # Cream
+FILL_CAP_DATA = PatternFill(start_color="FFF2CC", end_color="FFF2CC", fill_type="solid")       # Cream
 
 FILL_EVAL_HDR_DARK = PatternFill(start_color="6AA84F", end_color="6AA84F", fill_type="solid")  # Green dark
-FILL_EVAL_HDR_LIGHT = PatternFill(start_color="93C47D", end_color="93C47D", fill_type="solid")  # Green light
-FILL_EVAL_DATA = PatternFill(start_color="D9EAD3", end_color="D9EAD3", fill_type="solid")  # Light green
+FILL_EVAL_HDR_LIGHT = PatternFill(start_color="93C47D", end_color="93C47D", fill_type="solid") # Green light
+FILL_EVAL_DATA = PatternFill(start_color="D9EAD3", end_color="D9EAD3", fill_type="solid")      # Light green
+
+FILL_SUMMARY_HDR_DARK = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")   # Navy dark
+FILL_SUMMARY_HDR_LIGHT = PatternFill(start_color="D9E2F3", end_color="D9E2F3", fill_type="solid")  # Soft blue
+FILL_SUMMARY_ROW_ALT = PatternFill(start_color="F7F9FC", end_color="F7F9FC", fill_type="solid")    # Subtle alt row
+FILL_NOTICE = PatternFill(start_color="FCE5CD", end_color="FCE5CD", fill_type="solid")             # Highlight amber notice
+
+UNMAPPED_CLO_NOTICE_TEXT = (
+    "No CLO-mapped assessments recorded yet. Map formative/summative assessment items to "
+    "Course Learning Outcomes in the Syllabus & Class Record to populate live attainment formulas."
+)
+
+_ILLEGAL_XML_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_INVALID_SHEET_CHARS_RE = re.compile(r"[:\\/?*\[\]\x00-\x1f]")
+
+
+def _quote_sheet_name(name: str) -> str:
+    """Quotes an Excel sheet name for cross-sheet references, doubling embedded single quotes."""
+    return f"'{str(name).replace(chr(39), chr(39) * 2)}'"
+
+
+def _safe_sheet_title(
+    title: str,
+    wb: Optional[openpyxl.Workbook] = None,
+    fallback: str = "CLO Evaluation (FM-USeP-MID-10)",
+) -> str:
+    """Strips invalid Excel worksheet characters, truncates to <= 31 chars, and ensures uniqueness."""
+    cleaned = _INVALID_SHEET_CHARS_RE.sub("", str(title or "")).strip().strip("'")
+    if not cleaned:
+        cleaned = fallback
+    cleaned = cleaned[:31]
+    if wb is None:
+        return cleaned
+    existing = set(wb.sheetnames)
+    if cleaned not in existing:
+        return cleaned
+    for idx in range(2, 100):
+        suffix = f" ({idx})"
+        candidate = f"{cleaned[: 31 - len(suffix)]}{suffix}"
+        if candidate not in existing:
+            return candidate
+    return cleaned[:31]
+
+
+def _safe_excel_text(val: Any, escape_formula: bool = True) -> str:
+    """
+    Sanitizes user-supplied text for safe Excel writing:
+      - Removes illegal XML control characters.
+      - Safely converts None, numbers, dates, and containers.
+      - Escapes leading '=', '+', '-', '@' with a leading apostrophe to prevent formula injection.
+    NEVER call on genuine Excel formulas.
+    """
+    if val is None:
+        return ""
+    if isinstance(val, bool):
+        return "TRUE" if val else "FALSE"
+    if isinstance(val, (int, float)):
+        if isinstance(val, float) and not math.isfinite(val):
+            return ""
+        return str(val)
+    if isinstance(val, datetime.datetime):
+        return val.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(val, datetime.date):
+        return val.isoformat()
+    if isinstance(val, (list, tuple, set)):
+        parts = [_safe_excel_text(x, escape_formula=False) for x in val]
+        text = ", ".join(p for p in parts if p)
+    elif isinstance(val, dict):
+        parts = [f"{k}: {_safe_excel_text(v, escape_formula=False)}" for k, v in val.items() if v not in (None, "")]
+        text = "; ".join(parts)
+    else:
+        text = str(val)
+
+    text = _ILLEGAL_XML_CHARS_RE.sub("", text)
+    if escape_formula:
+        stripped = text.lstrip()
+        if stripped and stripped[0] in ("=", "+", "-", "@"):
+            text = "'" + text
+    return text
+
+
+def _format_num_clean(val: float) -> str:
+    """Formats a number cleanly without trailing '.0' (e.g. 75.0 -> '75', 74.5 -> '74.5')."""
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return "0"
+    if not math.isfinite(num):
+        return "0"
+    if abs(num - round(num)) < 1e-6:
+        return str(int(round(num)))
+    return f"{num:.2f}".rstrip("0").rstrip(".")
 
 
 def _embed_sig_image_bytesio(ws: Any, sig_data: str, anchor: str) -> None:
@@ -81,7 +166,14 @@ def _embed_sig_image_bytesio(ws: Any, sig_data: str, anchor: str) -> None:
         pass
 
 
-def _apply_box_border(ws: Any, min_col: int, min_row: int, max_col: int, max_row: int, fill: Optional[PatternFill] = None) -> None:
+def _apply_box_border(
+    ws: Any,
+    min_col: int,
+    min_row: int,
+    max_col: int,
+    max_row: int,
+    fill: Optional[PatternFill] = None,
+) -> None:
     """Applies thin border around and inside a cell range, with optional fill."""
     for r in range(min_row, max_row + 1):
         for c in range(min_col, max_col + 1):
@@ -95,73 +187,536 @@ def _estimate_text_lines(text: str, col_chars: int = 16) -> int:
     """Estimates the line count required for text wrapped at approximately col_chars."""
     if not text:
         return 1
+    col_chars = max(6, int(col_chars))
     total_lines = 0
     for para in str(text).split("\n"):
         para = para.strip()
         if not para:
+            total_lines += 1
             continue
         words = para.split()
         cur_len = 0
         p_lines = 1
         for w in words:
             w_len = len(w)
-            if cur_len + w_len + (1 if cur_len > 0 else 0) <= col_chars:
+            if w_len > col_chars and cur_len == 0:
+                p_lines += (w_len - 1) // col_chars
+                cur_len = w_len % col_chars or col_chars
+            elif cur_len + w_len + (1 if cur_len > 0 else 0) <= col_chars:
                 cur_len += w_len + (1 if cur_len > 0 else 0)
             else:
                 p_lines += 1
-                cur_len = w_len
+                if w_len > col_chars:
+                    p_lines += (w_len - 1) // col_chars
+                    cur_len = w_len % col_chars or col_chars
+                else:
+                    cur_len = w_len
         total_lines += p_lines
     return max(1, total_lines)
 
 
-def generate_clo_evaluation_excel_bytes(
+def _format_date_prefixed(raw_date: Any) -> str:
+    """Formats a date string as 'Date: <value>' without duplicating 'Date:'."""
+    s = _safe_excel_text(raw_date, escape_formula=False).strip()
+    if not s:
+        return "Date:"
+    if s.lower().startswith("date:"):
+        tail = s[5:].strip()
+        return f"Date: {tail}" if tail else "Date:"
+    return f"Date: {s}"
+
+
+def _resolve_degree_program(meta: Any, doc: Dict[str, Any]) -> str:
+    """Maps meta.program_code to the official Degree Program name, with clean fallbacks."""
+    doc_meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
+    raw_code = str(
+        getattr(meta, "program_code", "")
+        or doc.get("program_code")
+        or doc_meta.get("program_code")
+        or ""
+    ).strip()
+    if raw_code:
+        try:
+            from program_structures import PROGRAM_STRUCTURES_BY_CODE
+            codes = [c.strip().upper() for c in re.split(r"[,;/]+", raw_code) if c.strip()]
+            mapped: List[str] = []
+            for code in codes:
+                struct = PROGRAM_STRUCTURES_BY_CODE.get(code)
+                if isinstance(struct, dict) and struct.get("program_name"):
+                    mapped.append(str(struct["program_name"]).strip())
+            if mapped:
+                return ", ".join(mapped)
+        except Exception:
+            pass
+
+    fallback = (
+        doc.get("program_name")
+        or doc_meta.get("program_name")
+        or getattr(meta, "program_name", "")
+        or doc.get("department")
+        or getattr(meta, "department", "")
+        or raw_code
+        or "Engineering"
+    )
+    return str(fallback).strip()
+
+
+def _parse_str_list(raw: Any) -> List[str]:
+    """Parses a list, dict, or delimited string into a deduplicated ordered list of non-empty tokens."""
+    out: List[str] = []
+    seen = set()
+
+    def _add(tok: Any) -> None:
+        s = str(tok or "").strip()
+        if not s:
+            return
+        k = s.upper()
+        if k not in seen:
+            seen.add(k)
+            out.append(s)
+
+    if isinstance(raw, (list, tuple, set)):
+        for item in raw:
+            if isinstance(item, dict):
+                _add(item.get("code") or item.get("id") or item.get("tag") or item.get("label"))
+            else:
+                for tok in re.split(r"[,;/|]+", str(item or "")):
+                    _add(tok)
+    elif isinstance(raw, dict):
+        for k, v in raw.items():
+            if v:
+                _add(k)
+    elif isinstance(raw, str):
+        for tok in re.split(r"[,;/|]+", raw):
+            _add(tok)
+    return out
+
+
+def _resolve_clo_alignments_text(co: Any, raw_co: Dict[str, Any], bp_dict: Dict[str, Any]) -> str:
+    """Resolves aligned PI / PGO / IGA / CDIO tags for a CLO into a concise readable string."""
+    co_id = str(getattr(co, "co_id", "") or raw_co.get("co_id") or "").strip()
+
+    pis: List[str] = []
+    pgos: List[str] = []
+    igas: List[str] = []
+    cdios: List[str] = []
+
+    # Direct attributes on CO object if present
+    pis.extend(_parse_str_list(getattr(co, "aligned_pis", None) or raw_co.get("aligned_pis")))
+    pgos.extend(_parse_str_list(getattr(co, "aligned_pgos", None) or raw_co.get("aligned_pgos")))
+    igas.extend(_parse_str_list(getattr(co, "aligned_igas", None) or raw_co.get("aligned_igas")))
+    cdios.extend(_parse_str_list(getattr(co, "aligned_cdios", None) or raw_co.get("aligned_cdios")))
+
+    # Standard SyllabusBlueprint CourseOutcome fields
+    pi_raw = str(raw_co.get("performance_indicator") or getattr(co, "performance_indicator", "") or "").strip()
+    if not pis and pi_raw:
+        # Shorten "a.1. Apply concepts..." -> "a.1" when recognizable, else truncate cleanly
+        m_pi = re.match(r"^([a-zA-Z]\.\d+(?:\.\d+)?)\b", pi_raw)
+        pis.append(m_pi.group(1) if m_pi else (pi_raw[:45] + "..." if len(pi_raw) > 48 else pi_raw))
+
+    pgo_raw = raw_co.get("pgo_code") or raw_co.get("program_outcomes") or getattr(co, "program_outcomes", "")
+    if not pgos and pgo_raw:
+        pgos.extend(_parse_str_list(pgo_raw))
+
+    iga_raw = raw_co.get("iga_aligned") or getattr(co, "iga_aligned", "")
+    if not igas and iga_raw:
+        igas.extend(_parse_str_list(iga_raw))
+
+    # Cross-check clo_narrative_engine extractor for CDIO & IGA mappings/inline markers
+    if not cdios or not igas:
+        try:
+            import clo_narrative_engine
+            ext_cdios, ext_igas = clo_narrative_engine._extract_cdio_iga_tags_for_clo(
+                co_id,
+                raw_co,
+                str(getattr(co, "description", "") or raw_co.get("description") or ""),
+                bp_dict,
+            )
+            if not cdios and ext_cdios:
+                cdios.extend(_parse_str_list(ext_cdios))
+            if not igas and ext_igas:
+                igas.extend(_parse_str_list(ext_igas))
+        except Exception:
+            pass
+
+    parts: List[str] = []
+    if pis:
+        parts.append(f"PI: {', '.join(pis)}")
+    if pgos:
+        parts.append(f"PGO: {', '.join(pgos)}")
+    if igas:
+        parts.append(f"IGA: {', '.join(igas)}")
+    if cdios:
+        parts.append(f"CDIO: {', '.join(cdios)}")
+    return "\n".join(parts) if parts else "—"
+
+
+def _extract_clo_remarks_map(doc: Dict[str, Any], bp_dict: Dict[str, Any]) -> Dict[str, str]:
+    """Extracts per-CLO remarks from doc['clo_report_data'] and blueprint/doc clo_report dicts."""
+    remarks: Dict[str, str] = {}
+
+    def _merge_mapping(src: Any) -> None:
+        if not isinstance(src, dict):
+            return
+        for k, v in src.items():
+            key_up = str(k or "").strip().upper()
+            if not key_up:
+                continue
+            if isinstance(v, dict):
+                txt = str(v.get("remarks") or v.get("remark") or v.get("action_taken") or "").strip()
+            else:
+                txt = str(v or "").strip()
+            if txt and key_up not in remarks:
+                remarks[key_up] = txt
+
+    for container in (
+        doc.get("clo_report_data"),
+        bp_dict.get("clo_report_data"),
+    ):
+        if isinstance(container, dict):
+            _merge_mapping(container.get("remarks_by_clo"))
+            _merge_mapping(container.get("remarks"))
+            # Also support flat mapping { "CLO1": "text" } or { "CLO1": {"remarks": "..."} }
+            for k, v in container.items():
+                ku = str(k or "").strip().upper()
+                if ku.startswith("CLO") or ku.startswith("CO"):
+                    _merge_mapping({ku: v})
+
+    for rep in (bp_dict.get("clo_report"), doc.get("clo_report")):
+        if isinstance(rep, dict):
+            _merge_mapping(rep.get("remarks_by_clo"))
+
+    return remarks
+
+
+def _resolve_target_decimal(co: Any, raw_co: Dict[str, Any]) -> float:
+    """Resolves a CLO target attainment percentage as an Excel decimal (e.g., 0.75)."""
+    candidate = getattr(co, "target_pct", None)
+    if candidate is None:
+        candidate = raw_co.get("target_pct")
+    if candidate is None:
+        candidate = getattr(co, "target_class_pass_pct", None)
+    if candidate is None:
+        candidate = raw_co.get("target_class_pass_pct")
+    if candidate is None:
+        candidate = 75.0
+    try:
+        val = float(candidate)
+    except (TypeError, ValueError):
+        return 0.75
+    if not math.isfinite(val) or val <= 0:
+        return 0.75
+    if val > 1.0:
+        val /= 100.0
+    return max(0.0, min(1.0, val))
+
+
+def _collect_table1_rows(
     blueprint: SyllabusBlueprint,
-    doc: Optional[Dict[str, Any]] = None,
-) -> bytes:
+    sa_rows: List[Dict[str, Any]],
+    outcomes: List[Any],
+    is_embedded: bool,
+) -> List[Dict[str, Any]]:
     """
-    Generates the official FM-USeP-MID-10 Course Learning Outcome Evaluation Result
-    Excel spreadsheet matching the controlled sample file.
+    Collects Table 1 (Course Assessment Plan) rows.
+    In embedded Sheet 2 mode, includes every assessment (FA and SA) with CLO 'X' marks
+    and weight (FA flagged clearly as 100 / formative without polluting SA denominators).
+    In standalone mode, preserves existing syllabus assessment plan behavior.
     """
     meta = blueprint.metadata
-    doc = doc or {}
-    outcomes = blueprint.course_outcomes or []
-    sa_rows, overall_weighted = _compute_clo_report_metrics(blueprint)
+    categories = getattr(blueprint, "categories", None) or []
 
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "Sheet1"
+    if is_embedded:
+        rows: List[Dict[str, Any]] = []
+        if categories:
+            # Group by (assessment_type, assessment_code) preserving order
+            grouped: Dict[Tuple[str, str], Dict[str, Any]] = {}
+            order: List[Tuple[str, str]] = []
+            for cat in categories:
+                a_type = str(getattr(cat, "assessment_type", "") or "SA").strip().upper()
+                if a_type not in ("FA", "SA"):
+                    a_code_probe = str(getattr(cat, "assessment_code", "") or "").strip().upper()
+                    a_type = "FA" if a_code_probe.startswith("FA") else "SA"
+                a_code = str(getattr(cat, "assessment_code", "") or ("FA" if a_type == "FA" else "SA")).strip().upper()
+                gkey = (a_type, a_code)
+                if gkey not in grouped:
+                    grouped[gkey] = {
+                        "assessment_type": a_type,
+                        "code": a_code,
+                        "name": str(getattr(cat, "name", "") or a_code).strip(),
+                        "weight_pct": float(getattr(cat, "weight_pct", 0.0) or 0.0),
+                        "clo_set": set(),
+                    }
+                    order.append(gkey)
+                else:
+                    # Keep the larger/defined weight if repeated across Midterm/Finals
+                    cur_w = float(grouped[gkey]["weight_pct"] or 0.0)
+                    new_w = float(getattr(cat, "weight_pct", 0.0) or 0.0)
+                    if new_w > cur_w:
+                        grouped[gkey]["weight_pct"] = new_w
+
+                for it in (getattr(cat, "items", None) or []):
+                    raw_cp = getattr(it, "clo_points", None)
+                    if isinstance(raw_cp, dict) and raw_cp:
+                        for cid, pts in raw_cp.items():
+                            try:
+                                if float(pts) > 0:
+                                    grouped[gkey]["clo_set"].add(str(cid).strip().upper())
+                            except (TypeError, ValueError):
+                                continue
+                    else:
+                        co_raw = str(getattr(it, "co_id", "") or "")
+                        for tok in re.split(r"[,;/]+", co_raw):
+                            cid = tok.split(":", 1)[0].strip().upper()
+                            if cid:
+                                grouped[gkey]["clo_set"].add(cid)
+
+            for gkey in order:
+                info = grouped[gkey]
+                a_type = info["assessment_type"]
+                code = info["code"]
+                name = info["name"]
+                wt = info["weight_pct"]
+                if a_type == "FA":
+                    wt_label = "100 (FA)"
+                    label = f"{code} - {name} [Formative: 100]" if code.lower() not in name.lower() else f"{name} [Formative: 100]"
+                else:
+                    wt_str = f"{_format_num_clean(wt)}%"
+                    wt_label = wt_str
+                    label = f"{code} - {name} ({wt_str})" if code.lower() not in name.lower() else f"{name} ({wt_str})"
+                clo_aligned = {co.co_id: (co.co_id.upper() in info["clo_set"]) for co in outcomes}
+                rows.append({
+                    "assessment_type": a_type,
+                    "code": code,
+                    "label": label,
+                    "weight_pct": wt,
+                    "weight_display": wt_label,
+                    "clo_aligned": clo_aligned,
+                    "clo_plans": {co.co_id: ("X" if clo_aligned.get(co.co_id) else "") for co in outcomes},
+                    "custom_h": None,
+                })
+            return rows
+
+        # Fallback: syllabus_assessment_activities or course_assessment_plan (include FA & SA)
+        raw_acts = getattr(meta, "syllabus_assessment_activities", None) or []
+        for act in raw_acts:
+            if not isinstance(act, dict):
+                continue
+            t_raw = str(act.get("type") or "").strip().lower()
+            code = str(act.get("code") or "").strip().upper()
+            is_fa = t_raw.startswith("form") or code.startswith("FA")
+            a_type = "FA" if is_fa else "SA"
+            name = str(act.get("activity") or code or ("Formative Assessment" if is_fa else "Summative Assessment")).strip()
+            try:
+                wt = float(act.get("weight_pct") or 0.0)
+            except (TypeError, ValueError):
+                wt = 0.0
+            aligned_raw = str(act.get("clo_aligned") or "").upper()
+            aligned_tokens = [tok.strip() for tok in re.split(r"[,;/]+", aligned_raw) if tok.strip()]
+            clo_aligned = {
+                co.co_id: (any(co.co_id.upper() == t or co.co_id.upper() in t for t in aligned_tokens) if aligned_tokens else False)
+                for co in outcomes
+            }
+            if is_fa:
+                wt_label = "100 (FA)"
+                label = f"{code} - {name} [Formative: 100]" if code else f"{name} [Formative: 100]"
+            else:
+                wt_str = f"{_format_num_clean(wt)}%"
+                wt_label = wt_str
+                label = f"{code} - {name} ({wt_str})" if code else f"{name} ({wt_str})"
+            rows.append({
+                "assessment_type": a_type,
+                "code": code or a_type,
+                "label": label,
+                "weight_pct": wt,
+                "weight_display": wt_label,
+                "clo_aligned": clo_aligned,
+                "clo_plans": {co.co_id: ("X" if clo_aligned.get(co.co_id) else "") for co in outcomes},
+                "custom_h": None,
+            })
+        if rows:
+            return rows
+
+        # Final fallback from sa_rows
+        for sa_r in sa_rows:
+            wt = float(sa_r.get("weight_pct") or 0.0)
+            rows.append({
+                "assessment_type": "SA",
+                "code": str(sa_r.get("sa_code") or "SA").upper(),
+                "label": sa_r["label"],
+                "weight_pct": wt,
+                "weight_display": f"{_format_num_clean(wt)}%",
+                "clo_aligned": dict(sa_r.get("clo_aligned") or {}),
+                "clo_plans": {
+                    co.co_id: ("X" if (sa_r.get("clo_aligned") or {}).get(co.co_id) else "")
+                    for co in outcomes
+                },
+                "custom_h": None,
+            })
+        return rows
+
+    # Standalone mode: preserve original Table 1 behavior
+    cap_data = meta.course_assessment_plan if getattr(meta, "course_assessment_plan", None) else []
+    if cap_data:
+        return [
+            {
+                "assessment_type": "SA",
+                "code": str(r.get("code") or "SA").upper(),
+                "label": r.get("component_name") or r.get("code") or "Summative Assessment",
+                "clo_plans": r.get("clo_plans") or {},
+                "weight_pct": float(r.get("weight_pct") or 0.0),
+                "weight_display": f"{_format_num_clean(float(r.get('weight_pct') or 0.0))}%",
+                "custom_h": float(r.get("block_height") or 0.0) if r.get("block_height") else None,
+            }
+            for r in cap_data
+            if not str(r.get("code") or "").upper().startswith("FA")
+        ]
+    return [
+        {
+            "assessment_type": "SA",
+            "code": str(sa_r.get("sa_code") or "SA").upper(),
+            "label": sa_r["label"],
+            "clo_plans": {
+                co.co_id: (DEFAULT_ASSESSMENT_PLAN_CELL_TEXT if sa_r["clo_aligned"].get(co.co_id, True) else "")
+                for co in outcomes
+            },
+            "weight_pct": sa_r["weight_pct"],
+            "weight_display": f"{_format_num_clean(float(sa_r.get('weight_pct') or 0.0))}%",
+            "custom_h": None,
+        }
+        for sa_r in sa_rows
+    ]
+
+
+def append_clo_evaluation_worksheet(
+    wb: openpyxl.Workbook,
+    blueprint: SyllabusBlueprint,
+    doc: Optional[Dict[str, Any]] = None,
+    sheet_title: str = "CLO Evaluation (FM-USeP-MID-10)",
+    class_record_sheet_name: Optional[str] = None,
+    cr_clo_context: Optional[Dict[str, Any]] = None,
+    superior_sig: Optional[Dict[str, Any]] = None,
+    cr_workflow: Optional[Dict[str, Any]] = None,
+):
+    """
+    Appends (or populates when standalone) the official FM-USeP-MID-10 Course Learning
+    Outcome Evaluation Result worksheet inside `wb`.
+
+    When `class_record_sheet_name` is provided:
+      - Creates a new worksheet with a sanitized <= 31 char title.
+      - Uses live cross-sheet Excel formulas referencing `class_record_sheet_name`
+        via `cr_clo_context`.
+      - Adds Table 3 (Dynamic CLO Attainment & CQI Summary Table).
+      - Uses Landscape A4 white-paper print setup with explicit `print_area`.
+    When `class_record_sheet_name` is None:
+      - Populates `wb.active` in standalone Portrait A4 mode (100% backward-compatible).
+    """
+    meta = blueprint.metadata
+    doc = doc if isinstance(doc, dict) else {}
+    doc_meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
+    bp_dict = blueprint.to_dict() if hasattr(blueprint, "to_dict") else {}
+    outcomes = blueprint.course_outcomes or []
+    sa_rows, _overall_weighted = _compute_clo_report_metrics(blueprint)
+
+    is_embedded = bool(class_record_sheet_name)
+    if is_embedded:
+        safe_title = _safe_sheet_title(sheet_title, wb=wb)
+        ws = wb.create_sheet(title=safe_title)
+    else:
+        ws = wb.active
+        ws.title = _safe_sheet_title(sheet_title or "CLO Evaluation Result")
+
     ws.views.sheetView[0].showGridLines = True
 
-    # 1. Base Column Widths (Optimized layout matching sample)
-    col_widths = {
-        "A": 18.88,
-        "B": 13.13,
-        "C": 15.25,
-        "D": 16.13,
-        "E": 15.88,
-        "F": 17.25,
-        "G": 18.63,
-    }
-    # Ensure all CLO columns have adequate width if there are more than 5 CLOs
-    n_clos = max(5, len(outcomes))
-    for c_i in range(1, 3 + n_clos):
-        let = get_column_letter(c_i)
-        if let in col_widths:
-            ws.column_dimensions[let].width = col_widths[let]
-        else:
-            ws.column_dimensions[let].width = 16.5
+    # Normalize raw outcome dicts by uppercase co_id for enrichment lookups
+    raw_outcomes_by_id: Dict[str, Dict[str, Any]] = {}
+    for src_outcomes in (
+        bp_dict.get("course_outcomes"),
+        (doc.get("blueprint") or {}).get("course_outcomes") if isinstance(doc.get("blueprint"), dict) else None,
+        doc.get("course_outcomes"),
+    ):
+        if isinstance(src_outcomes, list):
+            for rco in src_outcomes:
+                if isinstance(rco, dict):
+                    cid = str(rco.get("co_id") or rco.get("code") or "").strip().upper()
+                    if cid and cid not in raw_outcomes_by_id:
+                        raw_outcomes_by_id[cid] = rco
 
-    last_col_idx = max(7, 2 + len(outcomes))
+    # Normalize cr_clo_context when supplied
+    ctx = cr_clo_context if isinstance(cr_clo_context, dict) else None
+    first_row = int((ctx or {}).get("first_row", 18) or 18)
+    last_row = int((ctx or {}).get("last_row", first_row - 1) if (ctx and ctx.get("last_row") is not None) else (first_row - 1))
+    passing_pct_val = float((ctx or {}).get("passing_pct", getattr(meta, "passing_percentage", 75.0) or 75.0))
+    passing_str = _format_num_clean(passing_pct_val)
+
+    norm_sa_col_map: Dict[Tuple[str, str], str] = {}
+    for k, col_let in ((ctx or {}).get("sa_clo_col_map") or {}).items():
+        if isinstance(k, (tuple, list)) and len(k) == 2 and col_let:
+            norm_sa_col_map[(str(k[0]).strip().upper(), str(k[1]).strip().upper())] = str(col_let).strip().upper()
+
+    norm_final_col_map: Dict[str, str] = {}
+    for cid, col_let in ((ctx or {}).get("clo_final_col_map") or {}).items():
+        if cid and col_let:
+            norm_final_col_map[str(cid).strip().upper()] = str(col_let).strip().upper()
+
+    norm_fa_sa_items: Dict[str, List[str]] = {}
+    for cid, items in ((ctx or {}).get("fa_sa_items_by_clo") or {}).items():
+        if not cid:
+            continue
+        if isinstance(items, (list, tuple, set)):
+            norm_fa_sa_items[str(cid).strip().upper()] = [str(x).strip() for x in items if str(x).strip()]
+        elif isinstance(items, str) and items.strip():
+            norm_fa_sa_items[str(cid).strip().upper()] = [x.strip() for x in items.split(",") if x.strip()]
+
+    has_ctx_mapped = bool(ctx.get("has_mapped_assessments", bool(norm_sa_col_map or norm_final_col_map))) if ctx is not None else bool(sa_rows)
+    quoted_cr_sheet = _quote_sheet_name(class_record_sheet_name) if class_record_sheet_name else ""
+
+    # 1. Dynamic Grid Width & Column Widths
+    if is_embedded:
+        last_col_idx = max(7, 2 + len(outcomes), 10)
+        embedded_widths = {
+            "A": 14.0,
+            "B": 28.0,
+            "C": 18.0,
+            "D": 16.0,
+            "E": 11.0,
+            "F": 12.0,
+            "G": 12.0,
+            "H": 13.0,
+            "I": 14.0,
+            "J": 32.0,
+        }
+        for c_i in range(1, last_col_idx + 1):
+            let = get_column_letter(c_i)
+            ws.column_dimensions[let].width = embedded_widths.get(let, 15.0)
+    else:
+        col_widths = {
+            "A": 18.88,
+            "B": 13.13,
+            "C": 15.25,
+            "D": 16.13,
+            "E": 15.88,
+            "F": 17.25,
+            "G": 18.63,
+        }
+        last_col_idx = max(7, 2 + len(outcomes))
+        for c_i in range(1, last_col_idx + 1):
+            let = get_column_letter(c_i)
+            ws.column_dimensions[let].width = col_widths.get(let, 16.5)
+
     last_col_let = get_column_letter(last_col_idx)
+    ctrl_lbl_idx = last_col_idx - 1
+    ctrl_lbl_let = get_column_letter(ctrl_lbl_idx)
+    addr_end_idx = last_col_idx - 2
+    addr_end_let = get_column_letter(addr_end_idx)
 
-    # 2. Header: Logo (A2:A6), Address (B2:E6), Document Control Box (F2:G6)
-    ws.row_dimensions[1].height = 15.75
+    # 2. Header: Logo (A2:A6), Address (B2:addr_end6), Document Control Box (ctrl_lbl2:last_col6)
+    ws.row_dimensions[1].height = 12.0
     for r in range(2, 7):
         ws.row_dimensions[r].height = 18.75
 
-    # A2:A6 Merged for Logo Image
     ws.merge_cells("A2:A6")
-    _apply_box_border(ws, 1, 2, 1, 6)
+    _apply_box_border(ws, 1, 2, 1, 6, fill=FILL_WHITE)
     base_dir = os.path.dirname(os.path.abspath(__file__))
     logo_path = os.path.join(base_dir, "static", "image1.jpg")
     if not os.path.exists(logo_path):
@@ -169,19 +724,18 @@ def generate_clo_evaluation_excel_bytes(
     if os.path.exists(logo_path):
         try:
             img = Image(logo_path)
-            img.width = 105
-            img.height = 105
+            img.width = 96 if is_embedded else 105
+            img.height = 96 if is_embedded else 105
             ws.add_image(img, "A2")
         except Exception:
             pass
 
-    # B2:E6 Address Block
-    ws.merge_cells("B2:E6")
-    _apply_box_border(ws, 2, 2, 5, 6)
+    ws.merge_cells(f"B2:{addr_end_let}6")
+    _apply_box_border(ws, 2, 2, addr_end_idx, 6, fill=FILL_WHITE)
     cell_b2 = ws["B2"]
     cell_b2.value = (
         "Republic of the Philippines\n"
-        "University of Southeastern Philippines \n"
+        "University of Southeastern Philippines\n"
         "Iñigo St., Bo. Obrero, Davao City 8000\n"
         "Telephone: (082) 227-8192\n"
         "Website: www.usep.edu.ph\n"
@@ -190,7 +744,6 @@ def generate_clo_evaluation_excel_bytes(
     cell_b2.font = Font(name="Arial", size=9, bold=False, color="000000")
     cell_b2.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
-    # F2:G6 Document Control Box
     doc_ctrl_data = [
         ("Form No.", "FM-USeP-MID-10"),
         ("Issue Status", "01"),
@@ -200,92 +753,179 @@ def generate_clo_evaluation_excel_bytes(
     ]
     for idx, (label, val) in enumerate(doc_ctrl_data):
         r = 2 + idx
-        c_f = ws.cell(row=r, column=6, value=label)
-        c_g = ws.cell(row=r, column=7, value=val)
-        c_f.font = Font(name="Arial", size=9, bold=False, color="000000")
-        c_g.font = Font(name="Arial", size=9, bold=False, color="000000")
-        c_f.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
-        c_g.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
-        c_f.border = THIN_BOX_BORDER
-        c_g.border = THIN_BOX_BORDER
+        c_lbl = ws.cell(row=r, column=ctrl_lbl_idx, value=label)
+        c_val = ws.cell(row=r, column=last_col_idx, value=val)
+        c_lbl.font = Font(name="Arial", size=9, bold=False, color="000000")
+        c_val.font = Font(name="Arial", size=9, bold=False, color="000000")
+        c_lbl.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        c_val.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        c_lbl.fill = FILL_WHITE
+        c_val.fill = FILL_WHITE
+        c_lbl.border = THIN_BOX_BORDER
+        c_val.border = THIN_BOX_BORDER
 
-    # Row 7: Document Title (A7:G7 merged)
+    # Row 7: Document Title Banner
     ws.row_dimensions[7].height = 30.0
     ws.merge_cells(f"A7:{last_col_let}7")
-    _apply_box_border(ws, 1, 7, last_col_idx, 7)
+    _apply_box_border(ws, 1, 7, last_col_idx, 7, fill=FILL_WHITE)
     cell_title = ws["A7"]
     cell_title.value = "COURSE LEARNING OUTCOME EVALUATION RESULT"
     cell_title.font = Font(name="Arial", size=14, bold=True, color="000000")
     cell_title.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
-    # Row 8: Blank spacer
-    ws.row_dimensions[8].height = 15.75
+    # Row 8: Spacer
+    ws.row_dimensions[8].height = 12.0
 
-    # 3. Rows 9 to 13: Basic Details (Retrieved from Syllabus Creation)
-    faculty_name = (doc.get("faculty_name") or meta.faculty_name or "").strip()
+    # 3. Rows 9-13: Institutional & Course Metadata Header
+    faculty_name = str(doc.get("faculty_name") or doc_meta.get("faculty_name") or getattr(meta, "faculty_name", "") or "").strip()
     if faculty_name.isupper():
         faculty_name = faculty_name.title()
+    faculty_rank = str(
+        doc.get("faculty_rank")
+        or doc_meta.get("faculty_rank")
+        or getattr(meta, "faculty_rank", "")
+        or ""
+    ).strip()
 
-    course_code = (doc.get("course_code") or meta.course_code or "").strip()
-    course_title = (doc.get("course_title") or meta.course_title or "").strip()
-    # Clean course title if course code is redundantly prefixed
+    course_code = str(doc.get("course_code") or doc_meta.get("course_code") or getattr(meta, "course_code", "") or "").strip()
+    course_title = str(doc.get("course_title") or doc_meta.get("course_title") or getattr(meta, "course_title", "") or "").strip()
     if course_code and course_title.upper().startswith(course_code.upper()):
         course_title = re.sub(r"^" + re.escape(course_code) + r"\s*[-–:]?\s*", "", course_title, flags=re.I).strip()
 
-    # Exclude course description in basic details as requested
-    credit_units_raw = doc.get("credit_units") or meta.credit_units or "3 Units"
+    credit_units_raw = doc.get("credit_units") or doc_meta.get("credit_units") or getattr(meta, "credit_units", "") or "3 Units"
     units_short = _format_units_short(credit_units_raw)
-    course_full_info = f"{course_code} - {course_title} ({units_short})"
+    course_full_info = f"{course_code} - {course_title}" if course_title else course_code
+    course_full_with_units = f"{course_full_info} ({units_short})" if course_full_info else units_short
 
-    semester_ay = (doc.get("semester_ay") or meta.semester_ay or "").strip()
-    program_str = (doc.get("program_name") or meta.program_name or doc.get("department") or meta.department or "").strip()
-    academic_unit_str = (doc.get("academic_unit") or meta.academic_unit or doc.get("college") or meta.college or "Engineering").strip()
+    semester_ay = str(doc.get("semester_ay") or doc_meta.get("semester_ay") or getattr(meta, "semester_ay", "") or "").strip()
+    section_str = str(doc.get("section") or doc_meta.get("section") or getattr(meta, "section", "") or "").strip()
+    schedule_str = str(
+        getattr(meta, "schedule", "")
+        or doc_meta.get("schedule")
+        or doc.get("schedule")
+        or ""
+    ).strip()
 
-    meta_items = [
-        ("Name of Faculty:", faculty_name),
-        ("Course Title, Description and Units:", course_full_info),
-        ("Semester and Academic Year:", semester_ay),
-        ("Program:", program_str),
-        ("Academic Unit:", academic_unit_str),
-    ]
+    degree_program = _resolve_degree_program(meta, doc)
+    campus_str = str(doc.get("campus") or doc_meta.get("campus") or getattr(meta, "campus", "") or "Obrero Campus, Davao City").strip()
+    if "davao" not in campus_str.lower() and campus_str.lower() in ("obrero campus", "obrero"):
+        campus_str = "Obrero Campus, Davao City"
+    college_raw = str(doc.get("college") or doc_meta.get("college") or getattr(meta, "college", "") or "College of Engineering").strip()
+    college_str = "College of Engineering" if college_raw.upper() == "COLLEGE OF ENGINEERING" else college_raw
 
-    for idx, (lbl, val_str) in enumerate(meta_items):
-        r_num = 9 + idx
-        ws.merge_cells(f"A{r_num}:B{r_num}")
-        ws.merge_cells(f"C{r_num}:{last_col_let}{r_num}")
-        _apply_box_border(ws, 1, r_num, last_col_idx, r_num, fill=FILL_WHITE)
+    if is_embedded:
+        # 5 balanced 2-pair rows across 1..last_col_idx (A:B | C:F | G:H | I:last_col)
+        meta_pairs = [
+            ("Campus:", campus_str, "College:", college_str),
+            ("Degree Program:", degree_program, "AY & Semester:", semester_ay),
+            ("Course Code & Title:", course_full_info, "Section:", section_str),
+            ("Units:", units_short, "Schedule:", schedule_str or "TBA"),
+            ("Instructor Name:", faculty_name, "Academic Rank:", faculty_rank or "Faculty"),
+        ]
+        for idx, (l_lbl, l_val, r_lbl, r_val) in enumerate(meta_pairs):
+            r_num = 9 + idx
+            ws.merge_cells(f"A{r_num}:B{r_num}")
+            ws.merge_cells(f"C{r_num}:F{r_num}")
+            ws.merge_cells(f"G{r_num}:H{r_num}")
+            ws.merge_cells(f"I{r_num}:{last_col_let}{r_num}")
+            _apply_box_border(ws, 1, r_num, last_col_idx, r_num, fill=FILL_WHITE)
 
-        c_lbl = ws.cell(row=r_num, column=1, value=lbl)
-        c_lbl.font = Font(name="Arial", size=10, bold=True, color="000000")
-        c_lbl.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+            c_ll = ws.cell(row=r_num, column=1, value=l_lbl)
+            c_lv = ws.cell(row=r_num, column=3, value=_safe_excel_text(l_val))
+            c_rl = ws.cell(row=r_num, column=7, value=r_lbl)
+            c_rv = ws.cell(row=r_num, column=9, value=_safe_excel_text(r_val))
 
-        c_val = ws.cell(row=r_num, column=3, value=val_str)
-        c_val.font = Font(name="Arial", size=10, bold=False, color="000000")
-        c_val.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+            for c_l in (c_ll, c_rl):
+                c_l.font = Font(name="Arial", size=9.5, bold=True, color="000000")
+                c_l.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+            for c_v in (c_lv, c_rv):
+                c_v.font = Font(name="Arial", size=9.5, bold=False, color="000000")
+                c_v.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
 
-        # Dynamic space optimization for Basic Details
-        if idx == 1:  # Course Title, Description and Units may wrap
-            est_lines = _estimate_text_lines(val_str, col_chars=75)
-            ws.row_dimensions[r_num].height = max(19.5, est_lines * 14.5 + 5.0)
-        else:
-            ws.row_dimensions[r_num].height = 19.5
+            est = max(
+                _estimate_text_lines(str(l_val), col_chars=48),
+                _estimate_text_lines(str(r_val), col_chars=36),
+            )
+            ws.row_dimensions[r_num].height = max(19.5, est * 13.5 + 5.0)
+    else:
+        program_str = str(
+            doc.get("program_name")
+            or getattr(meta, "program_name", "")
+            or doc.get("department")
+            or getattr(meta, "department", "")
+            or ""
+        ).strip()
+        academic_unit_str = str(
+            doc.get("academic_unit")
+            or getattr(meta, "academic_unit", "")
+            or doc.get("college")
+            or getattr(meta, "college", "")
+            or "Engineering"
+        ).strip()
+        meta_items = [
+            ("Name of Faculty:", faculty_name),
+            ("Course Title, Description and Units:", course_full_with_units),
+            ("Semester and Academic Year:", semester_ay),
+            ("Program:", program_str),
+            ("Academic Unit:", academic_unit_str),
+        ]
+        for idx, (lbl, val_str) in enumerate(meta_items):
+            r_num = 9 + idx
+            ws.merge_cells(f"A{r_num}:B{r_num}")
+            ws.merge_cells(f"C{r_num}:{last_col_let}{r_num}")
+            _apply_box_border(ws, 1, r_num, last_col_idx, r_num, fill=FILL_WHITE)
 
-    # Row 14: Blank spacer
-    ws.row_dimensions[14].height = 15.75
+            c_lbl = ws.cell(row=r_num, column=1, value=lbl)
+            c_lbl.font = Font(name="Arial", size=10, bold=True, color="000000")
+            c_lbl.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
 
-    # 4. TABLE 1: COURSE ASSESSMENT PLAN (As declared in the Syllabus)
+            c_val = ws.cell(row=r_num, column=3, value=_safe_excel_text(val_str))
+            c_val.font = Font(name="Arial", size=10, bold=False, color="000000")
+            c_val.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+            if idx == 1:
+                est_lines = _estimate_text_lines(val_str, col_chars=75)
+                ws.row_dimensions[r_num].height = max(19.5, est_lines * 14.5 + 5.0)
+            else:
+                ws.row_dimensions[r_num].height = 19.5
+
+    # Row 14: Spacer
+    ws.row_dimensions[14].height = 12.0
+
+    # Determine Table 1/Table 2 CLO columns & optional right-hand Weight column (embedded mode)
+    n_clo_actual = len(outcomes)
+    if is_embedded:
+        n_clo_display = max(1, n_clo_actual)
+        clo_end_idx = 2 + n_clo_display
+        has_weight_col = (clo_end_idx < last_col_idx)
+        wt_start_idx = clo_end_idx + 1 if has_weight_col else 0
+    else:
+        n_clo_display = max(5, n_clo_actual)
+        clo_end_idx = 2 + n_clo_display
+        has_weight_col = False
+        wt_start_idx = 0
+    clo_end_let = get_column_letter(clo_end_idx)
+    wt_start_let = get_column_letter(wt_start_idx) if has_weight_col else ""
+
+    plan_rows = _collect_table1_rows(blueprint, sa_rows, outcomes, is_embedded=is_embedded)
+    is_unmapped = is_embedded and (
+        not outcomes
+        or (ctx is not None and not has_ctx_mapped)
+        or (not sa_rows and not norm_sa_col_map and not norm_final_col_map)
+    )
+
+    # 4. TABLE 1: COURSE ASSESSMENT PLAN (Gold OBTL)
     cap_title_row = 15
-    ws.row_dimensions[cap_title_row].height = 18.0
+    ws.row_dimensions[cap_title_row].height = 19.0
     ws.merge_cells(f"A{cap_title_row}:{last_col_let}{cap_title_row}")
-    _apply_box_border(ws, 1, cap_title_row, last_col_idx, cap_title_row)
+    _apply_box_border(ws, 1, cap_title_row, last_col_idx, cap_title_row, fill=FILL_CAP_HDR_DARK)
     cell_cap_title = ws[f"A{cap_title_row}"]
     cell_cap_title.value = "COURSE ASSESSMENT PLAN (As declared in the Syllabus)"
     cell_cap_title.font = Font(name="Arial", size=10, bold=True, color="000000")
     cell_cap_title.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
-    # Table 1 Header Rows (16 & 17)
-    ws.row_dimensions[16].height = 16.5
-    ws.row_dimensions[17].height = 16.5
+    ws.row_dimensions[16].height = 17.0
+    ws.row_dimensions[17].height = 18.0
     ws.merge_cells("A16:B17")
     _apply_box_border(ws, 1, 16, 2, 17, fill=FILL_CAP_HDR_LIGHT)
     c_cap_h1 = ws["A16"]
@@ -293,118 +933,132 @@ def generate_clo_evaluation_excel_bytes(
     c_cap_h1.font = Font(name="Arial", size=10, bold=True, color="000000")
     c_cap_h1.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
 
-    ws.merge_cells(f"C16:{last_col_let}16")
-    _apply_box_border(ws, 3, 16, last_col_idx, 16, fill=FILL_CAP_HDR_DARK)
+    ws.merge_cells(f"C16:{clo_end_let}16")
+    _apply_box_border(ws, 3, 16, clo_end_idx, 16, fill=FILL_CAP_HDR_DARK)
     c_cap_h2 = ws["C16"]
-    c_cap_h2.value = "Course Assessment Plan"
+    c_cap_h2.value = "Course Learning Outcomes" if is_embedded else "Course Assessment Plan"
     c_cap_h2.font = Font(name="Arial", size=10, bold=True, color="000000")
     c_cap_h2.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
-    # Subheaders for CLOs
-    for c_i, co in enumerate(outcomes):
-        col_num = 3 + c_i
-        cell_clo = ws.cell(row=17, column=col_num, value=co.co_id.upper())
-        cell_clo.font = Font(name="Arial", size=10, bold=True, color="000000")
-        cell_clo.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-        cell_clo.fill = FILL_CAP_HDR_LIGHT
-        cell_clo.border = THIN_BOX_BORDER
+    if has_weight_col:
+        ws.merge_cells(f"{wt_start_let}16:{last_col_let}17")
+        _apply_box_border(ws, wt_start_idx, 16, last_col_idx, 17, fill=FILL_CAP_HDR_LIGHT)
+        c_wt_h = ws.cell(row=16, column=wt_start_idx, value="Weight / Indicator")
+        c_wt_h.font = Font(name="Arial", size=9.5, bold=True, color="000000")
+        c_wt_h.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
-    # Fill remaining columns if outcomes < 5
-    if len(outcomes) < 5:
-        for extra_i in range(len(outcomes), 5):
-            col_num = 3 + extra_i
-            cell_clo = ws.cell(row=17, column=col_num, value=f"CLO{extra_i+1}")
+    if outcomes:
+        for c_i, co in enumerate(outcomes):
+            col_num = 3 + c_i
+            cell_clo = ws.cell(row=17, column=col_num, value=_safe_excel_text(co.co_id.upper()))
             cell_clo.font = Font(name="Arial", size=10, bold=True, color="000000")
             cell_clo.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
             cell_clo.fill = FILL_CAP_HDR_LIGHT
             cell_clo.border = THIN_BOX_BORDER
-
-    # Table 1 Data Rows (Cream Fill, Optimized Row Heights)
-    cap_data = meta.course_assessment_plan if getattr(meta, "course_assessment_plan", None) else []
-    if cap_data:
-        plan_rows = [
-            {
-                "label": r.get("component_name") or r.get("code") or "Summative Assessment",
-                "clo_plans": r.get("clo_plans") or {},
-                "weight_pct": float(r.get("weight_pct") or 0.0),
-                "custom_h": float(r.get("block_height") or 0.0) if r.get("block_height") else None,
-            }
-            for r in cap_data
-            if not str(r.get("code") or "").upper().startswith("FA")
-        ]
+        if not is_embedded and len(outcomes) < 5:
+            for extra_i in range(len(outcomes), 5):
+                col_num = 3 + extra_i
+                cell_clo = ws.cell(row=17, column=col_num, value=f"CLO{extra_i + 1}")
+                cell_clo.font = Font(name="Arial", size=10, bold=True, color="000000")
+                cell_clo.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                cell_clo.fill = FILL_CAP_HDR_LIGHT
+                cell_clo.border = THIN_BOX_BORDER
     else:
-        plan_rows = [
-            {
-                "label": sa_r["label"],
-                "clo_plans": {
-                    co.co_id: (DEFAULT_ASSESSMENT_PLAN_CELL_TEXT if sa_r["clo_aligned"].get(co.co_id, True) else "")
-                    for co in outcomes
-                },
-                "weight_pct": sa_r["weight_pct"],
-                "custom_h": None,
-            }
-            for sa_r in sa_rows
-        ]
+        if is_embedded:
+            cell_clo = ws.cell(row=17, column=3, value="CLOs")
+            cell_clo.font = Font(name="Arial", size=10, bold=True, color="000000")
+            cell_clo.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            cell_clo.fill = FILL_CAP_HDR_LIGHT
+            cell_clo.border = THIN_BOX_BORDER
+        else:
+            for extra_i in range(5):
+                col_num = 3 + extra_i
+                cell_clo = ws.cell(row=17, column=col_num, value=f"CLO{extra_i + 1}")
+                cell_clo.font = Font(name="Arial", size=10, bold=True, color="000000")
+                cell_clo.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                cell_clo.fill = FILL_CAP_HDR_LIGHT
+                cell_clo.border = THIN_BOX_BORDER
 
     cur_row = 18
-    table1_start_row = cur_row
-    for pr in plan_rows:
-        ws.merge_cells(f"A{cur_row}:B{cur_row}")
-        _apply_box_border(ws, 1, cur_row, last_col_idx, cur_row, fill=FILL_CAP_DATA)
-
-        c_comp = ws.cell(row=cur_row, column=1, value=pr["label"])
-        c_comp.font = Font(name="Arial", size=10, bold=True, color="000000")
-        c_comp.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
-
-        max_lines_in_row = _estimate_text_lines(pr["label"], col_chars=30)
-        for c_i, co in enumerate(outcomes):
-            col_num = 3 + c_i
-            raw_text = pr["clo_plans"].get(co.co_id, "")
-            if str(raw_text).strip().upper() == "N/A":
-                cell_text = ""
-            else:
-                cell_text = str(raw_text).strip()
-
-            c_plan = ws.cell(row=cur_row, column=col_num, value=cell_text or None)
-            c_plan.font = Font(name="Arial", size=9.5, bold=False, color="000000")
-            c_plan.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-
-            if cell_text:
-                n_l = _estimate_text_lines(cell_text, col_chars=16)
-                if n_l > max_lines_in_row:
-                    max_lines_in_row = n_l
-
-        # Dynamic space optimization: row height strictly conforms to lines of text
-        computed_h = max(22.0, max_lines_in_row * 13.0 + 6.0)
-        if pr.get("custom_h") and pr["custom_h"] > 20:
-            ws.row_dimensions[cur_row].height = min(pr["custom_h"], computed_h * 1.3)
-        else:
-            ws.row_dimensions[cur_row].height = computed_h
-
+    if is_unmapped and not plan_rows:
+        ws.merge_cells(f"A{cur_row}:{last_col_let}{cur_row}")
+        _apply_box_border(ws, 1, cur_row, last_col_idx, cur_row, fill=FILL_NOTICE)
+        c_unm = ws.cell(row=cur_row, column=1, value=UNMAPPED_CLO_NOTICE_TEXT)
+        c_unm.font = Font(name="Arial", size=9.5, bold=True, color="7F4F00")
+        c_unm.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ws.row_dimensions[cur_row].height = 30.0
         cur_row += 1
+    else:
+        for pr in plan_rows:
+            ws.merge_cells(f"A{cur_row}:B{cur_row}")
+            _apply_box_border(ws, 1, cur_row, last_col_idx, cur_row, fill=FILL_CAP_DATA)
 
-    table1_end_row = cur_row - 1
+            c_comp = ws.cell(row=cur_row, column=1, value=_safe_excel_text(pr["label"]))
+            c_comp.font = Font(name="Arial", size=9.5 if is_embedded else 10, bold=True, color="000000")
+            c_comp.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+            max_lines_in_row = _estimate_text_lines(str(pr["label"]), col_chars=36 if is_embedded else 30)
+            for c_i, co in enumerate(outcomes):
+                col_num = 3 + c_i
+                raw_text = (pr.get("clo_plans") or {}).get(co.co_id, "")
+                if str(raw_text).strip().upper() == "N/A":
+                    cell_text = ""
+                else:
+                    cell_text = str(raw_text).strip()
+
+                c_plan = ws.cell(row=cur_row, column=col_num, value=_safe_excel_text(cell_text) if cell_text else None)
+                c_plan.font = Font(
+                    name="Arial",
+                    size=10 if (is_embedded and cell_text == "X") else 9.5,
+                    bold=(is_embedded and cell_text == "X"),
+                    color="000000",
+                )
+                c_plan.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+                if cell_text and not is_embedded:
+                    n_l = _estimate_text_lines(cell_text, col_chars=16)
+                    if n_l > max_lines_in_row:
+                        max_lines_in_row = n_l
+
+            if has_weight_col:
+                ws.merge_cells(f"{wt_start_let}{cur_row}:{last_col_let}{cur_row}")
+                c_wt = ws.cell(row=cur_row, column=wt_start_idx)
+                if pr.get("assessment_type") == "FA":
+                    c_wt.value = "100 (Formative)"
+                    c_wt.font = Font(name="Arial", size=9.0, italic=True, bold=False, color="595959")
+                else:
+                    wt_dec = float(pr.get("weight_pct") or 0.0) / 100.0
+                    c_wt.value = wt_dec
+                    c_wt.number_format = "0%" if abs(pr.get("weight_pct", 0) - round(pr.get("weight_pct", 0))) < 1e-4 else "0.0%"
+                    c_wt.font = Font(name="Arial", size=9.5, bold=True, color="000000")
+                c_wt.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+            computed_h = max(21.0, max_lines_in_row * 13.0 + 6.0)
+            if pr.get("custom_h") and pr["custom_h"] > 20 and not is_embedded:
+                ws.row_dimensions[cur_row].height = min(pr["custom_h"], computed_h * 1.3)
+            else:
+                ws.row_dimensions[cur_row].height = computed_h
+            cur_row += 1
 
     # Spacer between Table 1 and Table 2
-    ws.row_dimensions[cur_row].height = 15.75
+    ws.row_dimensions[cur_row].height = 12.0
     cur_row += 1
 
-    # 5. TABLE 2: COURSE LEARNING OUTCOME EVALUATION RESULT (Based on Class Record)
+    # 5. TABLE 2: COURSE LEARNING OUTCOME EVALUATION RESULT (Green OBTL)
     eval_title_row = cur_row
-    ws.row_dimensions[eval_title_row].height = 18.0
+    ws.row_dimensions[eval_title_row].height = 19.0
     ws.merge_cells(f"A{eval_title_row}:{last_col_let}{eval_title_row}")
-    _apply_box_border(ws, 1, eval_title_row, last_col_idx, eval_title_row)
+    _apply_box_border(ws, 1, eval_title_row, last_col_idx, eval_title_row, fill=FILL_EVAL_HDR_DARK)
     c_eval_title = ws[f"A{eval_title_row}"]
     c_eval_title.value = "COURSE LEARNING OUTCOME EVALUATION RESULT (Based on Class Record)"
     c_eval_title.font = Font(name="Arial", size=10, bold=True, color="000000")
     c_eval_title.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
     cur_row += 1
-    # Table 2 Header Rows (Green)
     eval_h1_row = cur_row
     eval_h2_row = cur_row + 1
-    ws.row_dimensions[eval_h1_row].height = 16.5
-    ws.row_dimensions[eval_h2_row].height = 16.5
+    ws.row_dimensions[eval_h1_row].height = 17.0
+    ws.row_dimensions[eval_h2_row].height = 18.0
 
     ws.merge_cells(f"A{eval_h1_row}:B{eval_h2_row}")
     _apply_box_border(ws, 1, eval_h1_row, 2, eval_h2_row, fill=FILL_EVAL_HDR_LIGHT)
@@ -413,104 +1067,157 @@ def generate_clo_evaluation_excel_bytes(
     c_ev_h1.font = Font(name="Arial", size=10, bold=True, color="000000")
     c_ev_h1.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
 
-    ws.merge_cells(f"C{eval_h1_row}:{last_col_let}{eval_h1_row}")
-    _apply_box_border(ws, 3, eval_h1_row, last_col_idx, eval_h1_row, fill=FILL_EVAL_HDR_DARK)
+    ws.merge_cells(f"C{eval_h1_row}:{clo_end_let}{eval_h1_row}")
+    _apply_box_border(ws, 3, eval_h1_row, clo_end_idx, eval_h1_row, fill=FILL_EVAL_HDR_DARK)
     c_ev_h2 = ws[f"C{eval_h1_row}"]
-    c_ev_h2.value = "Course Assessment Plan"
+    c_ev_h2.value = "Course Learning Outcomes" if is_embedded else "Course Assessment Plan"
     c_ev_h2.font = Font(name="Arial", size=10, bold=True, color="000000")
     c_ev_h2.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
-    # Subheaders for CLOs
-    for c_i, co in enumerate(outcomes):
-        col_num = 3 + c_i
-        cell_clo = ws.cell(row=eval_h2_row, column=col_num, value=co.co_id.upper())
-        cell_clo.font = Font(name="Arial", size=10, bold=True, color="000000")
-        cell_clo.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-        cell_clo.fill = FILL_EVAL_HDR_LIGHT
-        cell_clo.border = THIN_BOX_BORDER
+    if has_weight_col:
+        ws.merge_cells(f"{wt_start_let}{eval_h1_row}:{last_col_let}{eval_h2_row}")
+        _apply_box_border(ws, wt_start_idx, eval_h1_row, last_col_idx, eval_h2_row, fill=FILL_EVAL_HDR_LIGHT)
+        c_ew_h = ws.cell(row=eval_h1_row, column=wt_start_idx, value="Weight (%)")
+        c_ew_h.font = Font(name="Arial", size=9.5, bold=True, color="000000")
+        c_ew_h.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
-    if len(outcomes) < 5:
-        for extra_i in range(len(outcomes), 5):
-            col_num = 3 + extra_i
-            cell_clo = ws.cell(row=eval_h2_row, column=col_num, value=f"CLO{extra_i+1}")
+    if outcomes:
+        for c_i, co in enumerate(outcomes):
+            col_num = 3 + c_i
+            cell_clo = ws.cell(row=eval_h2_row, column=col_num, value=_safe_excel_text(co.co_id.upper()))
             cell_clo.font = Font(name="Arial", size=10, bold=True, color="000000")
             cell_clo.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
             cell_clo.fill = FILL_EVAL_HDR_LIGHT
             cell_clo.border = THIN_BOX_BORDER
+        if not is_embedded and len(outcomes) < 5:
+            for extra_i in range(len(outcomes), 5):
+                col_num = 3 + extra_i
+                cell_clo = ws.cell(row=eval_h2_row, column=col_num, value=f"CLO{extra_i + 1}")
+                cell_clo.font = Font(name="Arial", size=10, bold=True, color="000000")
+                cell_clo.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                cell_clo.fill = FILL_EVAL_HDR_LIGHT
+                cell_clo.border = THIN_BOX_BORDER
+    else:
+        if is_embedded:
+            cell_clo = ws.cell(row=eval_h2_row, column=3, value="CLOs")
+            cell_clo.font = Font(name="Arial", size=10, bold=True, color="000000")
+            cell_clo.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            cell_clo.fill = FILL_EVAL_HDR_LIGHT
+            cell_clo.border = THIN_BOX_BORDER
+        else:
+            for extra_i in range(5):
+                col_num = 3 + extra_i
+                cell_clo = ws.cell(row=eval_h2_row, column=col_num, value=f"CLO{extra_i + 1}")
+                cell_clo.font = Font(name="Arial", size=10, bold=True, color="000000")
+                cell_clo.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                cell_clo.fill = FILL_EVAL_HDR_LIGHT
+                cell_clo.border = THIN_BOX_BORDER
 
     cur_row += 2
-    table2_start_row = cur_row
-
-    # Table 2 Data Rows (Attainment % formatted as 0%)
-    # Keep track of row index and weights for dynamic weighted average formula
     clo_aligned_rows: Dict[str, List[Tuple[int, float]]] = {co.co_id: [] for co in outcomes}
 
-    for idx, sa_r in enumerate(sa_rows):
-        ws.merge_cells(f"A{cur_row}:B{cur_row}")
-        _apply_box_border(ws, 1, cur_row, last_col_idx, cur_row, fill=FILL_EVAL_DATA)
-        ws.row_dimensions[cur_row].height = 24.0
-
-        c_comp = ws.cell(row=cur_row, column=1, value=sa_r["label"])
-        c_comp.font = Font(name="Arial", size=10, bold=True, color="000000")
-        c_comp.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
-
-        sa_wt = float(sa_r.get("weight_pct") or 0.0)
-
-        for c_i, co in enumerate(outcomes):
-            col_num = 3 + c_i
-            is_aligned = sa_r["clo_aligned"].get(co.co_id, False)
-            if is_aligned:
-                pass_pct = sa_r["clo_pass_pcts"].get(co.co_id, 0.0)
-                # In Excel, 0.8 formatted with number_format="0%" renders as 80%
-                decimal_val = round(pass_pct / 100.0, 4)
-                c_val = ws.cell(row=cur_row, column=col_num, value=decimal_val)
-                c_val.number_format = "0%"
-                clo_aligned_rows[co.co_id].append((cur_row, sa_wt))
-            else:
-                c_val = ws.cell(row=cur_row, column=col_num, value=None)
-
-            c_val.font = Font(name="Arial", size=10, bold=False, color="000000")
-            c_val.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-
+    if is_unmapped:
+        ws.merge_cells(f"A{cur_row}:{last_col_let}{cur_row}")
+        _apply_box_border(ws, 1, cur_row, last_col_idx, cur_row, fill=FILL_NOTICE)
+        c_unm2 = ws.cell(row=cur_row, column=1, value=UNMAPPED_CLO_NOTICE_TEXT)
+        c_unm2.font = Font(name="Arial", size=9.5, bold=True, color="7F4F00")
+        c_unm2.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ws.row_dimensions[cur_row].height = 30.0
         cur_row += 1
+    else:
+        for sa_r in sa_rows:
+            ws.merge_cells(f"A{cur_row}:B{cur_row}")
+            _apply_box_border(ws, 1, cur_row, last_col_idx, cur_row, fill=FILL_EVAL_DATA)
+            ws.row_dimensions[cur_row].height = 24.0
+
+            c_comp = ws.cell(row=cur_row, column=1, value=_safe_excel_text(sa_r["label"]))
+            c_comp.font = Font(name="Arial", size=9.5 if is_embedded else 10, bold=True, color="000000")
+            c_comp.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+            sa_code_up = str(sa_r.get("sa_code") or "").strip().upper()
+            sa_wt = float(sa_r.get("weight_pct") or 0.0)
+
+            for c_i, co in enumerate(outcomes):
+                col_num = 3 + c_i
+                co_id_up = co.co_id.upper()
+                is_aligned = (sa_r.get("clo_aligned") or {}).get(co.co_id, False)
+                cr_col_let = norm_sa_col_map.get((sa_code_up, co_id_up))
+
+                c_val = ws.cell(row=cur_row, column=col_num)
+                if is_embedded and ctx is not None:
+                    if cr_col_let:
+                        if last_row >= first_row:
+                            rng = f"{quoted_cr_sheet}!{cr_col_let}${first_row}:{cr_col_let}${last_row}"
+                            c_val.value = f'=IFERROR(COUNTIF({rng},">="&{passing_str})/COUNT({rng}),0)'
+                        else:
+                            c_val.value = 0
+                        c_val.number_format = "0.00%"
+                        clo_aligned_rows[co.co_id].append((cur_row, sa_wt))
+                    else:
+                        c_val.value = None
+                elif is_aligned:
+                    pass_pct = (sa_r.get("clo_pass_pcts") or {}).get(co.co_id, 0.0)
+                    decimal_val = round(pass_pct / 100.0, 4)
+                    c_val.value = decimal_val
+                    c_val.number_format = "0%"
+                    clo_aligned_rows[co.co_id].append((cur_row, sa_wt))
+                else:
+                    c_val.value = None
+
+                c_val.font = Font(name="Arial", size=10, bold=False, color="000000")
+                c_val.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+            if has_weight_col:
+                ws.merge_cells(f"{wt_start_let}{cur_row}:{last_col_let}{cur_row}")
+                c_ew = ws.cell(row=cur_row, column=wt_start_idx, value=sa_wt / 100.0)
+                c_ew.number_format = "0%" if abs(sa_wt - round(sa_wt)) < 1e-4 else "0.0%"
+                c_ew.font = Font(name="Arial", size=9.5, bold=True, color="000000")
+                c_ew.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+            cur_row += 1
 
     # Overall (Weighted Average %) Row
     overall_row = cur_row
-    ws.row_dimensions[overall_row].height = 25.5
+    ws.row_dimensions[overall_row].height = 25.0
     ws.merge_cells(f"A{overall_row}:B{overall_row}")
     _apply_box_border(ws, 1, overall_row, last_col_idx, overall_row, fill=FILL_EVAL_DATA)
 
     c_ov_lbl = ws.cell(row=overall_row, column=1, value="Overall (Weighted Average %)")
-    c_ov_lbl.font = Font(name="Arial", size=10, bold=True, color="000000")
+    c_ov_lbl.font = Font(name="Arial", size=9.5 if is_embedded else 10, bold=True, color="000000")
     c_ov_lbl.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
 
-    # Build dynamic weighted average formula for each CLO column
-    # e.g.: =C27*(20/70) + C29*(50/70)
+    total_sa_wt_all = sum(float(r.get("weight_pct") or 0.0) for r in sa_rows)
     for c_i, co in enumerate(outcomes):
         col_num = 3 + c_i
         col_let = get_column_letter(col_num)
         aligned_items = clo_aligned_rows.get(co.co_id, [])
-
         total_applicable_weight = sum(w for _, w in aligned_items)
-        if total_applicable_weight > 0 and aligned_items:
-            # Build formula
-            tot_w_str = f"{int(total_applicable_weight)}" if abs(total_applicable_weight - round(total_applicable_weight)) < 1e-4 else f"{total_applicable_weight:.2f}"
+
+        c_ov_val = ws.cell(row=overall_row, column=col_num)
+        if not is_unmapped and total_applicable_weight > 0 and aligned_items:
+            tot_w_str = _format_num_clean(total_applicable_weight)
             parts = []
             for r_num, w_val in aligned_items:
-                w_str = f"{int(w_val)}" if abs(w_val - round(w_val)) < 1e-4 else f"{w_val:.2f}"
+                w_str = _format_num_clean(w_val)
                 parts.append(f"{col_let}{r_num}*({w_str}/{tot_w_str})")
-            formula_str = "=" + " + ".join(parts)
+            c_ov_val.value = f"=IFERROR({' + '.join(parts)},0)"
         else:
-            formula_str = "0.00%"
+            c_ov_val.value = 0
 
-        c_ov_val = ws.cell(row=overall_row, column=col_num, value=formula_str)
         c_ov_val.font = Font(name="Arial", size=10, bold=True, color="000000")
         c_ov_val.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
         c_ov_val.number_format = "0.00%"
 
+    if has_weight_col:
+        ws.merge_cells(f"{wt_start_let}{overall_row}:{last_col_let}{overall_row}")
+        c_tw = ws.cell(row=overall_row, column=wt_start_idx, value=(total_sa_wt_all / 100.0) if not is_unmapped else 0)
+        c_tw.number_format = "0%" if abs(total_sa_wt_all - round(total_sa_wt_all)) < 1e-4 else "0.0%"
+        c_tw.font = Font(name="Arial", size=9.5, bold=True, color="000000")
+        c_tw.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
     cur_row += 1
 
-    # 6. Row Note: Exact USeP weighted average formula note
+    # Formula Note row
     note_row = cur_row
     ws.row_dimensions[note_row].height = 28.5
     ws.merge_cells(f"A{note_row}:{last_col_let}{note_row}")
@@ -518,20 +1225,251 @@ def generate_clo_evaluation_excel_bytes(
     c_note = ws.cell(row=note_row, column=1)
     c_note.value = (
         "Note: Weighted Average is computed as Summation of Score x (weight/total applicable weights). "
+        "Formative Assessments (FA) are recorded for monitoring only and do not alter SA weighted-average denominators. "
+        "An overall rating of below 50% indicates non-attainment of the course outcome and adjustment in "
+        "the TLAs and assessment activities may be required. Submit this together with the Class Record."
+    ) if is_embedded else (
+        "Note: Weighted Average is computed as Summation of Score x (weight/total applicable weights). "
         "An overall rating of below 50% indicates non-attainment of the course outcome and adjustment in "
         "the TLAs and assessment activities may be required. Submit this together with the Class Record."
     )
-    c_note.font = Font(name="Arial", size=9, bold=False, color="000000")
+    c_note.font = Font(name="Arial", size=8.5 if is_embedded else 9, bold=False, color="000000")
     c_note.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
 
     cur_row += 1
-    # Spacer
+
+    # Resolve failed-CLO CQI actions once for Table 3 & Actions Needed box
+    failed_actions: List[Tuple[str, str]] = []
+    failed_actions_map: Dict[str, str] = {}
+    try:
+        import clo_narrative_engine
+        failed_actions = clo_narrative_engine.resolve_failed_clo_actions_for_export(doc or bp_dict) or []
+        for cid, txt in failed_actions:
+            ck = str(cid or "").strip().upper()
+            if ck and str(txt or "").strip():
+                failed_actions_map[ck] = str(txt).strip()
+    except Exception:
+        failed_actions = []
+
+    # 6. TABLE 3: DYNAMIC CLO ATTAINMENT & CQI SUMMARY TABLE (Embedded Sheet 2 mode)
+    if is_embedded:
+        ws.row_dimensions[cur_row].height = 12.0
+        cur_row += 1
+
+        t3_title_row = cur_row
+        ws.row_dimensions[t3_title_row].height = 20.0
+        ws.merge_cells(f"A{t3_title_row}:{last_col_let}{t3_title_row}")
+        _apply_box_border(ws, 1, t3_title_row, last_col_idx, t3_title_row, fill=FILL_SUMMARY_HDR_DARK)
+        c_t3t = ws.cell(row=t3_title_row, column=1, value="TABLE 3: DYNAMIC CLO ATTAINMENT & CQI SUMMARY")
+        c_t3t.font = Font(name="Arial", size=10, bold=True, color="FFFFFF")
+        c_t3t.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+        cur_row += 1
+        t3_hdr_row = cur_row
+        ws.row_dimensions[t3_hdr_row].height = 28.0
+        t3_headers = [
+            "CLO Code",
+            "CLO Statement",
+            "Aligned PI / PGO / IGA / CDIO",
+            "Mapped FA / SA Items",
+            "Target (%)",
+            "Evaluated (N)",
+            "Met Target (N)",
+            "Attainment (%)",
+            "Status",
+            "Remarks / Action Taken (CQI)",
+        ]
+        for col_idx, hdr_text in enumerate(t3_headers, start=1):
+            if col_idx == 10 and last_col_idx > 10:
+                ws.merge_cells(f"J{t3_hdr_row}:{last_col_let}{t3_hdr_row}")
+                _apply_box_border(ws, 10, t3_hdr_row, last_col_idx, t3_hdr_row, fill=FILL_SUMMARY_HDR_LIGHT)
+                cell_h = ws.cell(row=t3_hdr_row, column=10, value=hdr_text)
+            else:
+                cell_h = ws.cell(row=t3_hdr_row, column=col_idx, value=hdr_text)
+                cell_h.fill = FILL_SUMMARY_HDR_LIGHT
+                cell_h.border = THIN_BOX_BORDER
+            cell_h.font = Font(name="Arial", size=9.0, bold=True, color="000000")
+            cell_h.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+        cur_row += 1
+        if not outcomes:
+            ws.merge_cells(f"A{cur_row}:{last_col_let}{cur_row}")
+            _apply_box_border(ws, 1, cur_row, last_col_idx, cur_row, fill=FILL_NOTICE)
+            c_no_clo = ws.cell(row=cur_row, column=1, value=UNMAPPED_CLO_NOTICE_TEXT)
+            c_no_clo.font = Font(name="Arial", size=9.0, bold=True, color="7F4F00")
+            c_no_clo.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            ws.row_dimensions[cur_row].height = 28.0
+            cur_row += 1
+        else:
+            remarks_map = _extract_clo_remarks_map(doc, bp_dict)
+            for idx_co, co in enumerate(outcomes):
+                r_sum = cur_row
+                row_fill = FILL_WHITE if idx_co % 2 == 0 else FILL_SUMMARY_ROW_ALT
+                co_id = str(co.co_id or f"CLO{idx_co + 1}").strip()
+                co_id_up = co_id.upper()
+                raw_co = raw_outcomes_by_id.get(co_id_up, {})
+
+                clo_stmt = str(getattr(co, "description", "") or raw_co.get("description") or "").strip()
+                aligned_str = _resolve_clo_alignments_text(co, raw_co, bp_dict)
+
+                mapped_items_list = norm_fa_sa_items.get(co_id_up, [])
+                if not mapped_items_list:
+                    # Fallback to Table 1 rows aligned to this CLO
+                    mapped_items_list = [
+                        str(pr.get("code") or "").strip()
+                        for pr in plan_rows
+                        if (pr.get("clo_aligned") or {}).get(co.co_id)
+                        and str(pr.get("code") or "").strip()
+                    ]
+                mapped_items_str = ", ".join(mapped_items_list) if mapped_items_list else "Unmapped"
+
+                tgt_dec = _resolve_target_decimal(co, raw_co)
+
+                remark_parts: List[str] = []
+                if remarks_map.get(co_id_up):
+                    remark_parts.append(remarks_map[co_id_up])
+                act_txt = failed_actions_map.get(co_id_up, "")
+                if act_txt and act_txt not in remark_parts:
+                    remark_parts.append(f"Action Taken: {act_txt}" if remark_parts else act_txt)
+                cqi_remark_str = "\n".join(remark_parts)
+
+                # Apply borders & fills across row
+                _apply_box_border(ws, 1, r_sum, last_col_idx, r_sum, fill=row_fill)
+                if last_col_idx > 10:
+                    ws.merge_cells(f"J{r_sum}:{last_col_let}{r_sum}")
+
+                c1 = ws.cell(row=r_sum, column=1, value=_safe_excel_text(co_id_up))
+                c1.font = Font(name="Arial", size=9.0, bold=True, color="000000")
+                c1.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+                c2 = ws.cell(row=r_sum, column=2, value=_safe_excel_text(clo_stmt))
+                c2.font = Font(name="Arial", size=8.5, bold=False, color="000000")
+                c2.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+                c3 = ws.cell(row=r_sum, column=3, value=_safe_excel_text(aligned_str))
+                c3.font = Font(name="Arial", size=8.5, bold=False, color="000000")
+                c3.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+                c4 = ws.cell(row=r_sum, column=4, value=_safe_excel_text(mapped_items_str))
+                c4.font = Font(name="Arial", size=8.5, bold=False, color="000000")
+                c4.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+                c5 = ws.cell(row=r_sum, column=5, value=tgt_dec)
+                c5.font = Font(name="Arial", size=9.0, bold=False, color="000000")
+                c5.alignment = Alignment(horizontal="center", vertical="center")
+                c5.number_format = "0.0%"
+
+                final_col_let = norm_final_col_map.get(co_id_up)
+                c6 = ws.cell(row=r_sum, column=6)
+                c7 = ws.cell(row=r_sum, column=7)
+                if not is_unmapped and final_col_let and last_row >= first_row:
+                    frng = f"{quoted_cr_sheet}!{final_col_let}${first_row}:{final_col_let}${last_row}"
+                    c6.value = f"=IFERROR(COUNT({frng}),0)"
+                    c7.value = f'=IFERROR(COUNTIF({frng},">="&{passing_str}),0)'
+                else:
+                    c6.value = 0
+                    c7.value = 0
+                c6.font = Font(name="Arial", size=9.0, bold=False, color="000000")
+                c6.alignment = Alignment(horizontal="center", vertical="center")
+                c6.number_format = "0"
+                c7.font = Font(name="Arial", size=9.0, bold=False, color="000000")
+                c7.alignment = Alignment(horizontal="center", vertical="center")
+                c7.number_format = "0"
+
+                tgt_ref = f"E{r_sum}"
+                eval_ref = f"F{r_sum}"
+                met_ref = f"G{r_sum}"
+                att_ref = f"H{r_sum}"
+
+                c8 = ws.cell(row=r_sum, column=8, value=f"=IFERROR({met_ref}/{eval_ref},0)")
+                c8.font = Font(name="Arial", size=9.0, bold=True, color="000000")
+                c8.alignment = Alignment(horizontal="center", vertical="center")
+                c8.number_format = "0.00%"
+
+                c9 = ws.cell(
+                    row=r_sum,
+                    column=9,
+                    value=f'=IF({eval_ref}=0,"Pending",IF({att_ref}>={tgt_ref},"Met","Not Met"))',
+                )
+                c9.font = Font(name="Arial", size=9.0, bold=True, color="000000")
+                c9.alignment = Alignment(horizontal="center", vertical="center")
+
+                c10 = ws.cell(row=r_sum, column=10, value=_safe_excel_text(cqi_remark_str) if cqi_remark_str else "")
+                c10.font = Font(name="Arial", size=8.5, bold=False, color="000000")
+                c10.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+                extra_cols_w = (last_col_idx - 10) * 15 if last_col_idx > 10 else 0
+                est_h_lines = max(
+                    _estimate_text_lines(clo_stmt, col_chars=34),
+                    _estimate_text_lines(aligned_str, col_chars=22),
+                    _estimate_text_lines(mapped_items_str, col_chars=18),
+                    _estimate_text_lines(cqi_remark_str, col_chars=38 + extra_cols_w),
+                )
+                ws.row_dimensions[r_sum].height = max(26.0, est_h_lines * 12.2 + 8.0)
+                cur_row += 1
+
+    # Spacer before Signatories
     ws.row_dimensions[cur_row].height = 14.0
     cur_row += 1
 
-    # 7. Signatories Block (Rows 33 to 37 style)
-    # Left box (Faculty) in A:B, Right box (Program Head) in D:G
+    # 7. Signatories Block (2 balanced boxes, strict approval gating)
     sig_info = _resolve_clo_signatories(doc, meta, faculty_name)
+
+    if isinstance(superior_sig, dict):
+        fac_sig_name = _safe_excel_text(
+            superior_sig.get("faculty_name")
+            or sig_info.get("faculty_name")
+            or faculty_name
+            or "FACULTY"
+        ).upper()
+        fac_role_str = _safe_excel_text(
+            superior_sig.get("faculty_role")
+            or faculty_rank
+            or sig_info.get("faculty_role")
+            or "Faculty"
+        )
+        fac_date_str = _format_date_prefixed(
+            superior_sig.get("faculty_date_str") or sig_info.get("faculty_date_str") or ""
+        )
+        fac_sig_data = str(
+            superior_sig.get("faculty_sig_data") or sig_info.get("faculty_sig_data") or ""
+        ).strip()
+
+        clo_is_approved = bool(superior_sig.get("clo_is_approved"))
+        rev_name_str = _safe_excel_text(superior_sig.get("name") or "").upper()
+        rev_role_str = _safe_excel_text(superior_sig.get("title") or "")
+        if clo_is_approved:
+            rev_sig_data = str(superior_sig.get("clo_sig_data") or "").strip()
+            raw_clo_date = superior_sig.get("clo_date_str") or ""
+            rev_date_str = _format_date_prefixed(raw_clo_date)
+            reviewer_remarks = _safe_excel_text(
+                superior_sig.get("clo_remarks") or superior_sig.get("remarks") or ""
+            ).strip()
+        else:
+            rev_sig_data = ""
+            rev_date_str = "Date:"
+            reviewer_remarks = ""
+    else:
+        fac_sig_name = _safe_excel_text(sig_info["faculty_name"])
+        fac_role_str = _safe_excel_text(sig_info["faculty_role"])
+        fac_date_str = _format_date_prefixed(sig_info["faculty_date_str"])
+        fac_sig_data = str(sig_info.get("faculty_sig_data") or "").strip()
+
+        clo_is_approved = bool(sig_info.get("is_approved"))
+        rev_name_str = _safe_excel_text(sig_info["reviewer_name"])
+        rev_role_str = _safe_excel_text(sig_info["reviewer_role"])
+        rev_sig_data = str(sig_info.get("reviewer_sig_data") or "").strip() if clo_is_approved else ""
+        rev_date_str = _format_date_prefixed(sig_info.get("reviewer_date_str")) if clo_is_approved else "Date:"
+        reviewer_remarks = _safe_excel_text(sig_info.get("reviewer_remarks") or "").strip() if clo_is_approved else ""
+
+    if is_embedded or isinstance(superior_sig, dict):
+        left_end_idx = last_col_idx // 2
+        right_start_idx = left_end_idx + 1
+    else:
+        left_end_idx = 2
+        right_start_idx = 4
+    left_end_let = get_column_letter(left_end_idx)
+    right_start_let = get_column_letter(right_start_idx)
 
     sig_r1 = cur_row
     sig_r2 = cur_row + 1
@@ -540,125 +1478,150 @@ def generate_clo_evaluation_excel_bytes(
     sig_r5 = cur_row + 4
 
     ws.row_dimensions[sig_r1].height = 16.0
-    ws.row_dimensions[sig_r2].height = 22.0 if (sig_info["faculty_sig_data"] or (sig_info["is_approved"] and sig_info["reviewer_sig_data"])) else 14.0
+    ws.row_dimensions[sig_r2].height = 26.0 if (fac_sig_data or rev_sig_data) else 16.0
     ws.row_dimensions[sig_r3].height = 18.0
     ws.row_dimensions[sig_r4].height = 16.0
     ws.row_dimensions[sig_r5].height = 20.0
 
-    # Prepared by:
-    ws.merge_cells(f"A{sig_r1}:B{sig_r1}")
-    ws.merge_cells(f"D{sig_r1}:{last_col_let}{sig_r1}")
-    _apply_box_border(ws, 1, sig_r1, 2, sig_r5, fill=FILL_WHITE)
-    _apply_box_border(ws, 4, sig_r1, last_col_idx, sig_r5, fill=FILL_WHITE)
+    _apply_box_border(ws, 1, sig_r1, left_end_idx, sig_r5, fill=FILL_WHITE)
+    _apply_box_border(ws, right_start_idx, sig_r1, last_col_idx, sig_r5, fill=FILL_WHITE)
 
+    ws.merge_cells(f"A{sig_r1}:{left_end_let}{sig_r1}")
+    ws.merge_cells(f"{right_start_let}{sig_r1}:{last_col_let}{sig_r1}")
     c_sig_p = ws.cell(row=sig_r1, column=1, value="Prepared by:")
     c_sig_p.font = Font(name="Arial", size=10, bold=False, color="000000")
     c_sig_p.alignment = Alignment(horizontal="left", vertical="center")
 
-    c_sig_r = ws.cell(row=sig_r1, column=4, value="Reviewed and Noted by:")
+    c_sig_r = ws.cell(row=sig_r1, column=right_start_idx, value="Reviewed and Noted by:")
     c_sig_r.font = Font(name="Arial", size=10, bold=False, color="000000")
     c_sig_r.alignment = Alignment(horizontal="left", vertical="center")
 
-    # Optional digital e-signatures (reviewer strictly gated on clo_report_workflow approval)
-    if sig_info["faculty_sig_data"]:
-        _embed_sig_image_bytesio(ws, sig_info["faculty_sig_data"], f"A{sig_r2}")
-    if sig_info["is_approved"] and sig_info["reviewer_sig_data"]:
-        _embed_sig_image_bytesio(ws, sig_info["reviewer_sig_data"], f"D{sig_r2}")
+    # Optional digital e-signatures (reviewer strictly gated on approval)
+    if fac_sig_data:
+        _embed_sig_image_bytesio(ws, fac_sig_data, f"A{sig_r2}")
+    if clo_is_approved and rev_sig_data:
+        _embed_sig_image_bytesio(ws, rev_sig_data, f"{right_start_let}{sig_r2}")
 
-    # Faculty Name & Reviewer / Program Head Name
-    faculty_sig_name = sig_info["faculty_name"]
-    prog_head_name = sig_info["reviewer_name"]
-
-    ws.merge_cells(f"A{sig_r3}:B{sig_r3}")
-    ws.merge_cells(f"D{sig_r3}:{last_col_let}{sig_r3}")
-    c_fn = ws.cell(row=sig_r3, column=1, value=faculty_sig_name)
+    ws.merge_cells(f"A{sig_r3}:{left_end_let}{sig_r3}")
+    ws.merge_cells(f"{right_start_let}{sig_r3}:{last_col_let}{sig_r3}")
+    c_fn = ws.cell(row=sig_r3, column=1, value=fac_sig_name)
     c_fn.font = Font(name="Arial", size=10, bold=True, color="000000")
     c_fn.alignment = Alignment(horizontal="center", vertical="center")
 
-    c_ph = ws.cell(row=sig_r3, column=4, value=prog_head_name)
+    c_ph = ws.cell(row=sig_r3, column=right_start_idx, value=rev_name_str)
     c_ph.font = Font(name="Arial", size=10, bold=True, color="000000")
     c_ph.alignment = Alignment(horizontal="center", vertical="center")
 
-    # Title: "Faculty" and "Program Head" / "Associate Dean"
-    ws.merge_cells(f"A{sig_r4}:B{sig_r4}")
-    ws.merge_cells(f"D{sig_r4}:{last_col_let}{sig_r4}")
-    c_ft = ws.cell(row=sig_r4, column=1, value=sig_info["faculty_role"])
+    ws.merge_cells(f"A{sig_r4}:{left_end_let}{sig_r4}")
+    ws.merge_cells(f"{right_start_let}{sig_r4}:{last_col_let}{sig_r4}")
+    c_ft = ws.cell(row=sig_r4, column=1, value=fac_role_str)
     c_ft.font = Font(name="Arial", size=10, bold=False, color="000000")
     c_ft.alignment = Alignment(horizontal="center", vertical="center")
 
-    c_pt = ws.cell(row=sig_r4, column=4, value=sig_info["reviewer_role"])
+    c_pt = ws.cell(row=sig_r4, column=right_start_idx, value=rev_role_str)
     c_pt.font = Font(name="Arial", size=10, bold=False, color="000000")
     c_pt.alignment = Alignment(horizontal="center", vertical="center")
 
-    # Date (Reviewer date is strictly blank "Date:" until clo_report_workflow is approved)
-    ws.merge_cells(f"A{sig_r5}:B{sig_r5}")
-    ws.merge_cells(f"D{sig_r5}:{last_col_let}{sig_r5}")
-    c_fd = ws.cell(row=sig_r5, column=1, value=sig_info["faculty_date_str"])
+    ws.merge_cells(f"A{sig_r5}:{left_end_let}{sig_r5}")
+    ws.merge_cells(f"{right_start_let}{sig_r5}:{last_col_let}{sig_r5}")
+    c_fd = ws.cell(row=sig_r5, column=1, value=fac_date_str)
     c_fd.font = Font(name="Arial", size=10, bold=False, color="000000")
     c_fd.alignment = Alignment(horizontal="left", vertical="center")
 
-    c_pd = ws.cell(row=sig_r5, column=4, value=sig_info["reviewer_date_str"])
+    c_pd = ws.cell(row=sig_r5, column=right_start_idx, value=rev_date_str)
     c_pd.font = Font(name="Arial", size=10, bold=False, color="000000")
     c_pd.alignment = Alignment(horizontal="left", vertical="center")
 
     cur_row = sig_r5 + 1
-    # Spacer
     ws.row_dimensions[cur_row].height = 10.0
     cur_row += 1
 
-    # 8. Actions Needed / Action Taken Boxes (Optimized height ~ 70pt+)
-    import clo_narrative_engine
-
-    failed_actions = clo_narrative_engine.resolve_failed_clo_actions_for_export(doc or blueprint.to_dict())
-    reviewer_remarks = str(sig_info.get("reviewer_remarks") or "").strip() if sig_info.get("is_approved") else ""
-
+    # 8. Actions Needed / Action Taken Boxes
     if failed_actions:
         left_act_val = "Actions Needed / Action Taken:\n" + "\n".join(
-            f"• {cid}: {txt}" for cid, txt in failed_actions
+            f"• {_safe_excel_text(cid, escape_formula=False)}: {_safe_excel_text(txt, escape_formula=False)}"
+            for cid, txt in failed_actions
         )
     else:
         left_act_val = "Actions Needed:"
 
-    if reviewer_remarks:
+    if clo_is_approved and reviewer_remarks:
         right_act_val = f"Actions Needed:\n{reviewer_remarks}"
     else:
         right_act_val = "Actions Needed:"
 
     act_row = cur_row
-    if failed_actions or reviewer_remarks:
+    if failed_actions or (clo_is_approved and reviewer_remarks):
         est_lines = max(
-            _estimate_text_lines(left_act_val, col_chars=44),
-            _estimate_text_lines(right_act_val, col_chars=58),
+            _estimate_text_lines(left_act_val, col_chars=65 if is_embedded else 44),
+            _estimate_text_lines(right_act_val, col_chars=65 if is_embedded else 58),
         )
-        ws.row_dimensions[act_row].height = max(70.0, est_lines * 14.5 + 16.0)
+        ws.row_dimensions[act_row].height = max(70.0, est_lines * 14.0 + 16.0)
     else:
         ws.row_dimensions[act_row].height = 70.0
 
-    # Left: A to C
-    ws.merge_cells(f"A{act_row}:C{act_row}")
-    _apply_box_border(ws, 1, act_row, 3, act_row, fill=FILL_WHITE)
-    c_act1 = ws.cell(row=act_row, column=1, value=left_act_val)
+    act_left_end_idx = left_end_idx if (is_embedded or isinstance(superior_sig, dict)) else 3
+    act_right_start_idx = act_left_end_idx + 1
+    act_left_end_let = get_column_letter(act_left_end_idx)
+    act_right_start_let = get_column_letter(act_right_start_idx)
+
+    ws.merge_cells(f"A{act_row}:{act_left_end_let}{act_row}")
+    _apply_box_border(ws, 1, act_row, act_left_end_idx, act_row, fill=FILL_WHITE)
+    c_act1 = ws.cell(row=act_row, column=1, value=_safe_excel_text(left_act_val))
     c_act1.font = Font(name="Arial", size=9.5, bold=False, color="000000")
     c_act1.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
 
-    # Right: D to last column
-    ws.merge_cells(f"D{act_row}:{last_col_let}{act_row}")
-    _apply_box_border(ws, 4, act_row, last_col_idx, act_row, fill=FILL_WHITE)
-    c_act2 = ws.cell(row=act_row, column=4, value=right_act_val)
+    ws.merge_cells(f"{act_right_start_let}{act_row}:{last_col_let}{act_row}")
+    _apply_box_border(ws, act_right_start_idx, act_row, last_col_idx, act_row, fill=FILL_WHITE)
+    c_act2 = ws.cell(row=act_row, column=act_right_start_idx, value=_safe_excel_text(right_act_val))
     c_act2.font = Font(name="Arial", size=9.5, bold=False, color="000000")
     c_act2.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
 
-    # 9. Page Setup: Fit to 1 Page Wide, Portrait, A4
-    ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
-    ws.page_setup.paperSize = ws.PAPERSIZE_A4
-    ws.sheet_properties.pageSetUpPr.fitToPage = True
-    ws.page_setup.fitToWidth = 1
-    ws.page_setup.fitToHeight = 0
-    ws.page_margins.left = 0.5
-    ws.page_margins.right = 0.5
-    ws.page_margins.top = 0.6
-    ws.page_margins.bottom = 0.6
+    final_row = act_row
 
+    # 9. Independent Print & Page Setup
+    if is_embedded:
+        ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+        ws.page_setup.paperSize = ws.PAPERSIZE_A4
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+        ws.print_area = f"A1:{last_col_let}{final_row}"
+        ws.views.sheetView[0].showGridLines = True
+        ws.page_margins.left = 0.4
+        ws.page_margins.right = 0.4
+        ws.page_margins.top = 0.5
+        ws.page_margins.bottom = 0.5
+    else:
+        ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
+        ws.page_setup.paperSize = ws.PAPERSIZE_A4
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+        ws.page_margins.left = 0.5
+        ws.page_margins.right = 0.5
+        ws.page_margins.top = 0.6
+        ws.page_margins.bottom = 0.6
+
+    return ws
+
+
+def generate_clo_evaluation_excel_bytes(
+    blueprint: SyllabusBlueprint,
+    doc: Optional[Dict[str, Any]] = None,
+) -> bytes:
+    """
+    Generates the official FM-USeP-MID-10 Course Learning Outcome Evaluation Result
+    Excel spreadsheet matching the controlled sample file (standalone Portrait A4 workbook).
+    """
+    wb = openpyxl.Workbook()
+    append_clo_evaluation_worksheet(
+        wb,
+        blueprint,
+        doc=doc,
+        sheet_title="CLO Evaluation Result",
+        class_record_sheet_name=None,
+    )
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

@@ -824,17 +824,12 @@ class TestPlanOfStudyAndClassRecordInspection(unittest.TestCase, _IsolatedHarnes
                 sub_row = r
                 break
         self.assertIsNotNone(sub_row, "SUBMITTED BY: row not found in Class Record worksheet")
-        ph_date = ws.cell(row=sub_row, column=18).value
-        # Wide sheet places Dean on sub_row cols 22-28; narrow sheet places APPROVED BY on sub_row + 3
-        dean_lbl = str(ws.cell(row=sub_row + 1, column=22).value or "").strip()
-        if "Dean" in dean_lbl:
-            dean_date = ws.cell(row=sub_row, column=26).value
-        else:
-            dean_date = ws.cell(row=sub_row + 3, column=6).value
-        return ph_date, dean_date
+        sup_title = str(ws.cell(row=sub_row + 1, column=12).value or "").strip()
+        sup_date = ws.cell(row=sub_row, column=18).value
+        return sup_title, sup_date
 
     def test_09_cr_excel_export_gates_approval_dates_until_signed(self):
-        """Excel export leaves Program Head and Dean approval Date cells blank until signed, then populates PST approval dates."""
+        """Excel export renders single immediate superior (Program Head for Ordinary Faculty, omitting Dean), gates date blank until signed, then populates PST date."""
         cid = "c_cr_excel_dates"
         doc = _make_approved_syllabus_course_doc(cid=cid)
         courses_store.save_course_doc(doc)
@@ -856,11 +851,19 @@ class TestPlanOfStudyAndClassRecordInspection(unittest.TestCase, _IsolatedHarnes
         self.assertEqual(res_unapp.status_code, 200)
         wb_unapp = openpyxl.load_workbook(io.BytesIO(res_unapp.data), data_only=False)
         ws_unapp = wb_unapp["EE 211_EE 2A"]
-        ph_date_unapp, dean_date_unapp = self._find_cr_signatory_date_cells(ws_unapp)
+        sup_title_unapp, ph_date_unapp = self._find_cr_signatory_date_cells(ws_unapp)
+        self.assertEqual(sup_title_unapp, "Program Head")
         self.assertIn(ph_date_unapp, ("", None), f"Unapproved PH date must be blank, got: {ph_date_unapp!r}")
-        self.assertIn(dean_date_unapp, ("", None), f"Unapproved Dean date must be blank, got: {dean_date_unapp!r}")
         self.assertNotEqual(ph_date_unapp, "=TODAY()")
-        self.assertNotEqual(dean_date_unapp, "=TODAY()")
+        # Ordinary Faculty export must completely omit Dean / Associate Dean / APPROVED BY
+        sheet_all_text = "\n".join(
+            str(ws_unapp.cell(r, c).value or "")
+            for r in range(1, ws_unapp.max_row + 1)
+            for c in range(1, ws_unapp.max_column + 1)
+        )
+        self.assertNotIn("Dean, College of Engineering", sheet_all_text)
+        self.assertNotIn("Associate Dean", sheet_all_text)
+        self.assertNotIn("APPROVED BY:", sheet_all_text)
 
         # Complete full sign-off through Dean with inspection_confirmed=True
         for signer in (ph, qa, dean):
@@ -886,9 +889,9 @@ class TestPlanOfStudyAndClassRecordInspection(unittest.TestCase, _IsolatedHarnes
         self.assertEqual(res_app.status_code, 200)
         wb_app = openpyxl.load_workbook(io.BytesIO(res_app.data), data_only=False)
         ws_app = wb_app["EE 211_EE 2A"]
-        ph_date_app, dean_date_app = self._find_cr_signatory_date_cells(ws_app)
+        sup_title_app, ph_date_app = self._find_cr_signatory_date_cells(ws_app)
+        self.assertEqual(sup_title_app, "Program Head")
         self.assertTrue(bool(ph_date_app) and ph_date_app != "=TODAY()", f"Expected PST PH approval date, got: {ph_date_app!r}")
-        self.assertTrue(bool(dean_date_app) and dean_date_app != "=TODAY()", f"Expected PST Dean approval date, got: {dean_date_app!r}")
 
     def test_10_cr_return_for_revision_unlocks_and_notifies_faculty(self):
         """Returning a submitted Class Record unlocks scores (status='returned', is_locked=False), records PST timestamp, and notifies faculty."""

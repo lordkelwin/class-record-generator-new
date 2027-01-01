@@ -419,16 +419,440 @@ def _snapshot_template_styles(ws) -> Dict[str, Dict[str, Any]]:
     return {ref: _capture_style(ws[ref]) for ref in refs}
 
 
+def _is_formative_category(cat) -> bool:
+    """Returns True if an assessment category represents Formative Assessment (FA)."""
+    atype = str(getattr(cat, "assessment_type", "") or "").strip().upper()
+    acode = str(getattr(cat, "assessment_code", "") or "").strip().upper()
+    cname = str(getattr(cat, "name", "") or "").strip().upper()
+    if atype in ("FA", "FORMATIVE") or atype.startswith("FORMATIVE"):
+        return True
+    if acode.startswith("FA"):
+        return True
+    if not atype and "FORMATIVE" in cname:
+        return True
+    return False
+
+
+def _norm_person_name_for_match(name: Any) -> str:
+    """Normalizes a person's name for case/honorific/punctuation-insensitive matching."""
+    s = str(name or "").strip()
+    if not s:
+        return ""
+    try:
+        import academic_db
+        s = academic_db.remove_honorific(s)
+    except Exception:
+        s = re.sub(r"^(?:engr\.?|dr\.?|prof\.?|hon\.?|mr\.?|ms\.?|mrs\.?|atty\.?|arch\.?)\s+", "", s, flags=re.I)
+    s = re.sub(r"[.,]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip().lower()
+    return s
+
+
+def _norm_prog_codes_set(raw_prog: Any) -> set:
+    """Expands a program code string or sequence into comparable upper/stripped tokens."""
+    out = set()
+    if not raw_prog:
+        return out
+    items = raw_prog if isinstance(raw_prog, (list, tuple, set)) else re.split(r"[,;/]+", str(raw_prog))
+    for item in items:
+        p = str(item or "").strip().upper()
+        if not p:
+            continue
+        out.add(p)
+        if p.startswith("BS") and len(p) > 2 and p != "BSGEO":
+            out.add(p[2:])
+        elif p != "BSGEO" and not p.startswith("BS") and p != "*":
+            out.add("BS" + p)
+    return out
+
+
+def _extract_user_role_set(u: Dict[str, Any]) -> set:
+    """Extracts lowercased role tokens from a user record's role/workflow_roles/roles fields."""
+    roles = set()
+    if not isinstance(u, dict):
+        return roles
+    top_role = str(u.get("role") or "").strip().lower()
+    if top_role:
+        roles.add(top_role)
+    for field in ("workflow_roles", "roles"):
+        val = u.get(field)
+        if isinstance(val, (list, tuple, set)):
+            for r in val:
+                rc = str(r or "").strip().lower()
+                if rc:
+                    roles.add(rc)
+        elif isinstance(val, str) and val.strip():
+            roles.add(val.strip().lower())
+    return roles
+
+
+def _iter_workflow_signatures(wf: Optional[Dict[str, Any]]) -> List[Tuple[str, Dict[str, Any]]]:
+    """Yields (role_key_hint, sig_dict) pairs for either list- or dict-shaped workflow signatures."""
+    if not isinstance(wf, dict):
+        return []
+    sigs = wf.get("signatures")
+    out: List[Tuple[str, Dict[str, Any]]] = []
+    if isinstance(sigs, list):
+        for s in sigs:
+            if isinstance(s, dict):
+                out.append((str(s.get("role_key") or s.get("step") or "").strip().lower(), s))
+    elif isinstance(sigs, dict):
+        for k, s in sigs.items():
+            if isinstance(s, dict):
+                out.append((str(k or "").strip().lower(), s))
+    return out
+
+
+def _find_workflow_signature(
+    wf: Optional[Dict[str, Any]],
+    role_keys: set,
+    *,
+    require_approval_decision: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Finds the latest matching signature dict in a workflow object for any role key in role_keys."""
+    rejected_decisions = {"return", "returned", "reject", "rejected", "decline", "declined", "revise"}
+    allowed_approval_decisions = {"", "approve", "approved", "endorse", "endorsed", "noted", "reviewed", "sign", "signed", "submit"}
+    matches = _iter_workflow_signatures(wf)
+    for hint, s in reversed(matches):
+        rk = str(s.get("role_key") or "").strip().lower()
+        sk = str(s.get("step") or "").strip().lower()
+        rn = str(s.get("role") or "").strip().lower().replace(" ", "_")
+        if not ({hint, rk, sk, rn} & role_keys):
+            continue
+        dec = str(s.get("decision") or "").strip().lower()
+        if dec in rejected_decisions:
+            continue
+        if require_approval_decision and dec not in allowed_approval_decisions:
+            continue
+        return s
+    return None
+
+
+def resolve_class_record_superior_signatory(
+    blueprint,
+    doc: Optional[Dict[str, Any]] = None,
+    cr_workflow: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Resolves the instructor tier, single immediate superior signatory, and strict
+    workflow approval gating for both Sheet 1 (Class Record) and Sheet 2
+    (CLO Evaluation FM-USeP-MID-10) purely from authoritative server-side user
+    records and workflow state. Never trusts client-supplied role strings.
+    """
+    doc_dict = doc if isinstance(doc, dict) else {}
+    doc_bp = doc_dict.get("blueprint") if isinstance(doc_dict.get("blueprint"), dict) else {}
+    doc_meta = doc_bp.get("metadata") if isinstance(doc_bp.get("metadata"), dict) else {}
+
+    if isinstance(blueprint, dict):
+        bp_meta = blueprint.get("metadata") if isinstance(blueprint.get("metadata"), dict) else {}
+        bp_cr_wf = blueprint.get("_class_record_workflow")
+    else:
+        bp_meta = getattr(blueprint, "metadata", None)
+        bp_cr_wf = getattr(blueprint, "_class_record_workflow", None)
+
+    def _meta_val(*keys: str, default: str = "") -> str:
+        for k in keys:
+            if isinstance(bp_meta, dict):
+                v = bp_meta.get(k)
+            elif bp_meta is not None:
+                v = getattr(bp_meta, k, None)
+            else:
+                v = None
+            if v is not None and str(v).strip():
+                return str(v).strip()
+        for k in keys:
+            v = doc_meta.get(k) if isinstance(doc_meta, dict) else None
+            if v is not None and str(v).strip():
+                return str(v).strip()
+        for k in keys:
+            v = doc_dict.get(k)
+            if v is not None and str(v).strip():
+                return str(v).strip()
+        return default
+
+    active_cr_wf = (
+        cr_workflow
+        if isinstance(cr_workflow, dict)
+        else (
+            doc_dict.get("class_record_workflow")
+            if isinstance(doc_dict.get("class_record_workflow"), dict)
+            else (bp_cr_wf if isinstance(bp_cr_wf, dict) else {})
+        )
+    )
+    clo_wf = doc_dict.get("clo_report_workflow") if isinstance(doc_dict.get("clo_report_workflow"), dict) else {}
+
+    faculty_name_raw = _meta_val("faculty_name")
+    faculty_rank_raw = _meta_val("faculty_rank", "academic_rank", "rank")
+    program_code_raw = _meta_val("program_code", "program")
+    meta_ph_name = _meta_val("program_head", "program_head_name")
+    meta_dean_name = _meta_val("dean_name")
+    course_prog_set = _norm_prog_codes_set(program_code_raw)
+    if not course_prog_set and isinstance(bp_meta, dict) and isinstance(bp_meta.get("programs"), list):
+        course_prog_set = _norm_prog_codes_set(bp_meta.get("programs"))
+    elif not course_prog_set and bp_meta is not None and not isinstance(bp_meta, dict):
+        progs_attr = getattr(bp_meta, "programs", None)
+        if isinstance(progs_attr, list):
+            course_prog_set = _norm_prog_codes_set(progs_attr)
+
+    # Load authoritative users dictionary (never trust client-supplied role strings)
+    users: Dict[str, Any] = {}
+    legacy_aliases: Dict[str, str] = {}
+    try:
+        import auth
+        loaded = auth._load_users()
+        if isinstance(loaded, dict):
+            users = loaded
+        legacy_aliases = dict(getattr(auth, "LEGACY_USERNAME_ALIASES", {}) or {})
+    except Exception:
+        users = {}
+
+    def _find_user_by_identifier(identifier: Any) -> Optional[Dict[str, Any]]:
+        ident = str(identifier or "").strip()
+        if not ident or not users:
+            return None
+        ident_low = ident.lower()
+        aliased = legacy_aliases.get(ident_low, ident_low)
+        for cand in (ident, ident_low, aliased):
+            u = users.get(cand)
+            if isinstance(u, dict):
+                return u
+        for uname, u in users.items():
+            if not isinstance(u, dict):
+                continue
+            un_low = str(uname).strip().lower()
+            em_low = str(u.get("email") or "").strip().lower()
+            if un_low in (ident_low, aliased) or (em_low and em_low == ident_low):
+                return u
+        return None
+
+    # Match instructor: (a) owner, (b) submitted_by / created_by, (c) normalized full_name
+    instructor_user: Optional[Dict[str, Any]] = None
+    for id_cand in (
+        doc_dict.get("owner"),
+        active_cr_wf.get("submitted_by"),
+        doc_dict.get("created_by"),
+    ):
+        instructor_user = _find_user_by_identifier(id_cand)
+        if instructor_user is not None:
+            break
+
+    if instructor_user is None and faculty_name_raw and users:
+        target_norm = _norm_person_name_for_match(faculty_name_raw)
+        if target_norm:
+            for u in users.values():
+                if not isinstance(u, dict):
+                    continue
+                if _norm_person_name_for_match(u.get("full_name")) == target_norm:
+                    instructor_user = u
+                    break
+
+    # Strict role precedence (admin accounts default to ordinary_faculty tier)
+    instructor_tier = "ordinary_faculty"
+    if isinstance(instructor_user, dict):
+        top_role = str(instructor_user.get("role") or "").strip().lower()
+        if top_role != "admin":
+            u_roles = _extract_user_role_set(instructor_user)
+            if "dean" in u_roles:
+                instructor_tier = "dean"
+            elif "associate_dean" in u_roles:
+                instructor_tier = "associate_dean"
+            elif "program_head" in u_roles:
+                instructor_tier = "program_head"
+            else:
+                instructor_tier = "ordinary_faculty"
+
+    def _find_superior_name_from_users(role_key: str, match_program: bool = False) -> str:
+        fallback_name = ""
+        for uname, u in users.items():
+            if not isinstance(u, dict):
+                continue
+            if str(u.get("role") or "").strip().lower() == "admin":
+                continue
+            if str(uname).strip().lower() == "admin":
+                continue
+            u_roles = _extract_user_role_set(u)
+            if role_key not in u_roles:
+                continue
+            full_nm = str(u.get("full_name") or "").strip()
+            if not full_nm:
+                continue
+            if not match_program:
+                return full_nm
+            u_progs = u.get("program_codes") or []
+            u_prog_set = _norm_prog_codes_set(u_progs)
+            if course_prog_set and (course_prog_set & u_prog_set):
+                return full_nm
+            if "*" in u_prog_set or not u_prog_set:
+                if not fallback_name:
+                    fallback_name = full_nm
+        return fallback_name
+
+    # Resolve single immediate superior
+    if instructor_tier == "dean":
+        superior_role_key = "vpaa"
+        superior_title = "Vice President for Academic Affairs"
+        superior_name = ""
+    elif instructor_tier == "associate_dean":
+        superior_role_key = "dean"
+        superior_title = "Dean, College of Engineering"
+        superior_name = _find_superior_name_from_users("dean", match_program=False)
+        if not superior_name:
+            try:
+                import academic_db
+                d_info = academic_db.get_dean()
+                if isinstance(d_info, dict):
+                    superior_name = str(d_info.get("name") or "").strip()
+            except Exception:
+                pass
+        if not superior_name:
+            superior_name = meta_dean_name
+    elif instructor_tier == "program_head":
+        superior_role_key = "associate_dean"
+        superior_title = "Associate Dean, College of Engineering"
+        superior_name = _find_superior_name_from_users("associate_dean", match_program=False)
+    else:
+        superior_role_key = "program_head"
+        superior_title = "Program Head"
+        superior_name = _find_superior_name_from_users("program_head", match_program=True)
+        if not superior_name and program_code_raw:
+            try:
+                import academic_db
+                for cand_code in sorted(course_prog_set) or [program_code_raw]:
+                    ph_db = str(academic_db.get_program_head(cand_code) or "").strip()
+                    if ph_db:
+                        superior_name = ph_db
+                        break
+            except Exception:
+                pass
+        if not superior_name:
+            superior_name = meta_ph_name
+
+    # Faculty signature / date on Sheet 1 (and reuse for Sheet 2)
+    cr_status = str(active_cr_wf.get("status") or "").strip().lower()
+    cr_active_chain = cr_status in {
+        "for_program_head",
+        "for_associate_dean",
+        "for_qa_countersign",
+        "for_dean_approval",
+        "finalized",
+        "approved",
+        "endorsed",
+        "reviewed",
+        "noted",
+    }
+    fac_cr_sig = _find_workflow_signature(active_cr_wf, {"faculty", "faculty_submission"})
+    fac_clo_sig = _find_workflow_signature(clo_wf, {"faculty", "faculty_submission"})
+    fac_sig_data = str(
+        (fac_clo_sig or {}).get("signature_data")
+        or (fac_cr_sig or {}).get("signature_data")
+        or ""
+    ).strip()
+
+    faculty_date_str = ""
+    if cr_active_chain:
+        fac_ts = (
+            str((fac_cr_sig or {}).get("signed_at") or "").strip()
+            or str(active_cr_wf.get("submitted_at") or "").strip()
+        )
+        faculty_date_str = time_utils.format_pst(fac_ts, "%m-%d-%y") if fac_ts else ""
+
+    faculty_display_name = (
+        faculty_name_raw
+        or (str(instructor_user.get("full_name") or "").strip() if isinstance(instructor_user, dict) else "")
+        or str((fac_cr_sig or {}).get("name") or (fac_cr_sig or {}).get("full_name") or "").strip()
+        or str((fac_clo_sig or {}).get("name") or (fac_clo_sig or {}).get("full_name") or "").strip()
+    )
+    faculty_role = f"Faculty ({faculty_rank_raw})" if faculty_rank_raw else "Faculty"
+
+    # Sheet 1 superior approval gating (strictly gated on active_cr_wf)
+    sup_cr_sig = _find_workflow_signature(
+        active_cr_wf,
+        {superior_role_key},
+        require_approval_decision=True,
+    )
+    cr_is_finalized = (cr_status in ("finalized", "approved")) or (active_cr_wf.get("is_finalized") is True)
+    cr_stage_ok = False
+    if superior_role_key in ("program_head", "associate_dean"):
+        cr_stage_ok = cr_is_finalized or cr_status in ("for_qa_countersign", "for_dean_approval", "endorsed", "reviewed", "noted")
+    elif superior_role_key == "dean":
+        cr_stage_ok = cr_is_finalized
+    elif superior_role_key == "vpaa":
+        cr_stage_ok = cr_is_finalized
+
+    sup_cr_ts = ""
+    if sup_cr_sig:
+        sup_cr_ts = str(sup_cr_sig.get("signed_at") or sup_cr_sig.get("approved_at") or "").strip()
+        if not sup_cr_ts and superior_role_key == "dean" and cr_is_finalized:
+            sup_cr_ts = str(active_cr_wf.get("finalized_at") or "").strip()
+
+    is_approved = bool(cr_stage_ok and sup_cr_sig is not None and sup_cr_ts)
+    date_str = time_utils.format_pst(sup_cr_ts, "%m-%d-%y") if is_approved else ""
+    sig_data = str(sup_cr_sig.get("signature_data") or "").strip() if (is_approved and sup_cr_sig) else ""
+
+    # Sheet 2 CLO report approval gating (strictly gated on clo_report_workflow)
+    clo_status = str(clo_wf.get("status") or "").strip().lower()
+    clo_stage_ok = (
+        clo_status in ("approved", "finalized", "reviewed", "noted")
+        or clo_wf.get("approved") is True
+    )
+    sup_clo_sig = _find_workflow_signature(
+        clo_wf,
+        {superior_role_key},
+        require_approval_decision=True,
+    )
+    sup_clo_ts = ""
+    if sup_clo_sig:
+        sup_clo_ts = str(
+            sup_clo_sig.get("signed_at")
+            or sup_clo_sig.get("approved_at")
+            or clo_wf.get("approved_at")
+            or ""
+        ).strip()
+    clo_is_approved = bool(clo_stage_ok and sup_clo_sig is not None and sup_clo_ts)
+    clo_date_str = time_utils.format_pst(sup_clo_ts, "%B %d, %Y") if clo_is_approved else ""
+    clo_sig_data = str(sup_clo_sig.get("signature_data") or "").strip() if (clo_is_approved and sup_clo_sig) else ""
+    clo_remarks = ""
+    if clo_is_approved:
+        clo_remarks = str(
+            clo_wf.get("remarks")
+            or clo_wf.get("approval_remarks")
+            or (sup_clo_sig or {}).get("remarks")
+            or ""
+        ).strip()
+
+    return {
+        "instructor_tier": instructor_tier,
+        "superior_role_key": superior_role_key,
+        "name": superior_name,
+        "title": superior_title,
+        "is_approved": is_approved,
+        "date_str": date_str,
+        "sig_data": sig_data,
+        "faculty_name": faculty_display_name,
+        "faculty_role": faculty_role,
+        "faculty_date_str": faculty_date_str,
+        "faculty_sig_data": fac_sig_data,
+        "clo_is_approved": clo_is_approved,
+        "clo_date_str": clo_date_str,
+        "clo_sig_data": clo_sig_data,
+        "clo_remarks": clo_remarks,
+    }
+
+
 def generate_class_record_workbook(
     bp,
     doc: Optional[Dict[str, Any]] = None,
     cr_workflow: Optional[Dict[str, Any]] = None,
 ) -> bytes:
     """
-    Generates a single-sheet USeP College of Engineering OBE Class Record Excel (.xlsx)
-    workbook replicated directly in memory from the read-only 'samples/class record.xlsx'
-    template, preserving exact visual styles, fonts, fills, borders, logos, page setup,
-    live Excel formulas, transmutation lookup table, and dynamic footer summaries.
+    Generates a two-sheet USeP College of Engineering OBE Class Record Excel (.xlsx)
+    workbook:
+      - Sheet 1: Class Record replicated directly in memory from the read-only
+        'samples/class record.xlsx' template, preserving exact visual styles, fonts,
+        fills, borders, logos, page setup, live Excel formulas, transmutation lookup
+        table, dynamic footer summaries, and a role-based 2-box signatory block.
+      - Sheet 2: 'CLO Evaluation (FM-USeP-MID-10)' linked via cross-sheet formulas
+        to Sheet 1 and appended via clo_evaluation_excel_generator.
     """
     bp_cr_wf = (
         bp.get("_class_record_workflow")
@@ -667,13 +1091,16 @@ def generate_class_record_workbook(
             cat_clo_entries: List[Tuple[int, AssessmentItem, str, float, float]] = []
             cat_score_cols: List[int] = []
 
+            is_fa = _is_formative_category(cat)
+            norm_atype = "FA" if is_fa else "SA"
+
             n_items = max(1, len(cat.items))
-            default_it_wt = 100.0 if cat.assessment_type.upper() == "FA" else round(float(cat.weight_pct or 0.0) / n_items, 2)
+            default_it_wt = 100.0 if is_fa else round(float(cat.weight_pct or 0.0) / n_items, 2)
 
             for it in cat.items:
                 it_wt = (
                     100.0
-                    if cat.assessment_type.upper() == "FA"
+                    if is_fa
                     else (float(it.weight_pct) if float(it.weight_pct or 0.0) > 0 else default_it_wt)
                 )
                 clo_pairs = _get_item_clo_points(it)
@@ -694,12 +1121,16 @@ def generate_class_record_workbook(
                 ws.cell(row=10, column=item_start_col, value=_safe_excel_text(item_hdr_txt))
                 _apply_style_range(ws, 10, item_start_col, 11, item_end_col, styles["D10"], alignment=item_hdr_align)
 
-                wt_display = int(round(it_wt)) if abs(it_wt - round(it_wt)) < 1e-6 else float(it_wt)
+                wt_display = (
+                    100
+                    if is_fa
+                    else (int(round(it_wt)) if abs(it_wt - round(it_wt)) < 1e-6 else float(it_wt))
+                )
                 if item_end_col > item_start_col:
                     ws.merge_cells(start_row=12, start_column=item_start_col, end_row=12, end_column=item_end_col)
                 c12 = ws.cell(row=12, column=item_start_col, value=wt_display)
                 _apply_style_range(ws, 12, item_start_col, 12, item_end_col, styles["D12"])
-                c12.number_format = "0.##"
+                c12.number_format = "0" if is_fa else "0.##"
 
                 cat_item_groups.append({
                     "start_col_let": item_start_let,
@@ -733,7 +1164,7 @@ def generate_class_record_workbook(
                     item_col_info.append({
                         "col_let": c_let,
                         "term": t_name,
-                        "assessment_type": cat.assessment_type.upper(),
+                        "assessment_type": norm_atype,
                         "assessment_code": cat.assessment_code.upper(),
                         "cat_name": cat.name,
                         "cat_weight": float(cat.weight_pct or 0.0),
@@ -753,7 +1184,7 @@ def generate_class_record_workbook(
             cat_grade_cols.append({
                 "grd_let": grd_let,
                 "term": t_name,
-                "assessment_type": cat.assessment_type.upper(),
+                "assessment_type": norm_atype,
                 "lec_lab": cat.lec_lab or lec_lab_val,
                 "weight_pct": float(cat.weight_pct or 0.0),
             })
@@ -762,7 +1193,7 @@ def generate_class_record_workbook(
             ws.cell(row=9, column=cat_start_col, value=_safe_excel_text(cat.assessment_code))
             _apply_style_range(ws, 9, cat_start_col, 9, grd_col, styles["D9"])
 
-            cat_hdr_lbl = _map_category_grade_header(cat.name, cat.assessment_code, cat.assessment_type)
+            cat_hdr_lbl = _map_category_grade_header(cat.name, cat.assessment_code, norm_atype)
             ws.merge_cells(start_row=10, start_column=grd_col, end_row=11, end_column=grd_col)
             ws.cell(row=10, column=grd_col, value=_safe_excel_text(cat_hdr_lbl))
             _apply_style_range(ws, 10, grd_col, 11, grd_col, styles["F10"], alignment=center_wrap_align)
@@ -774,7 +1205,7 @@ def generate_class_record_workbook(
             _apply_style_range(ws, 15, grd_col, 16, grd_col, styles["D15"], fill=hdr_gray_fill, border=grid_border)
             ws.column_dimensions[grd_let].width = 8.88671875
 
-            if cat.assessment_type.upper() == "SA" and cat_item_groups:
+            if (not is_fa) and norm_atype == "SA" and cat_item_groups:
                 cat_first_let = cat_item_groups[0]["start_col_let"]
                 cat_last_let = cat_item_groups[-1]["end_col_let"]
                 cat_wt_rng = f"${cat_first_let}$12:${cat_last_let}$12"
@@ -910,7 +1341,19 @@ def generate_class_record_workbook(
     # 8. Right-Side CLO Grade Columns (Per-SA CLO Grades + CLO Final Grade)
     sa_codes_ordered: List[str] = []
     sa_code_names: Dict[str, str] = {}
+    fa_sa_items_by_clo: Dict[str, List[str]] = {
+        str(co.co_id or "").strip().upper(): [] for co in outcomes if str(co.co_id or "").strip()
+    }
     for info in item_col_info:
+        co_up = str(info.get("co_id") or "").strip().upper()
+        acode = str(info.get("assessment_code") or "").strip().upper()
+        iid = str(info.get("item_id") or "").strip()
+        if co_up:
+            tok = f"{acode} ({iid})" if (acode and iid) else (acode or iid)
+            if tok:
+                bucket = fa_sa_items_by_clo.setdefault(co_up, [])
+                if tok not in bucket:
+                    bucket.append(tok)
         if info["assessment_type"] == "SA":
             code = info["assessment_code"]
             if code not in sa_codes_ordered:
@@ -918,6 +1361,7 @@ def generate_class_record_workbook(
                 sa_code_names[code] = info["cat_name"]
 
     sa_clo_col_indices: List[int] = []
+    sa_clo_col_map: Dict[Tuple[str, str], str] = {}
     for sa_code in sa_codes_ordered:
         sa_start_col = curr_col
         for co in outcomes:
@@ -932,6 +1376,7 @@ def generate_class_record_workbook(
 
             col_let = get_column_letter(curr_col)
             sa_clo_col_indices.append(curr_col)
+            sa_clo_col_map[(sa_code.upper(), str(co.co_id or "").strip().upper())] = col_let
 
             ws.merge_cells(start_row=15, start_column=curr_col, end_row=16, end_column=curr_col)
             ws.cell(row=15, column=curr_col, value=_safe_excel_text(co.co_id))
@@ -974,6 +1419,7 @@ def generate_class_record_workbook(
 
     clo_final_start_col = curr_col
     clo_final_col_indices: List[int] = []
+    clo_final_col_map: Dict[str, str] = {}
     for co in outcomes:
         matching_all = [
             inf for inf in item_col_info
@@ -984,6 +1430,7 @@ def generate_class_record_workbook(
 
         col_let = get_column_letter(curr_col)
         clo_final_col_indices.append(curr_col)
+        clo_final_col_map[str(co.co_id or "").strip().upper()] = col_let
 
         ws.merge_cells(start_row=15, start_column=curr_col, end_row=16, end_column=curr_col)
         ws.cell(row=15, column=curr_col, value=_safe_excel_text(co.co_id))
@@ -1022,6 +1469,22 @@ def generate_class_record_workbook(
         ws.merge_cells(start_row=7, start_column=clo_final_start_col, end_row=14, end_column=curr_col - 1)
         ws.cell(row=7, column=clo_final_start_col, value="CLO FINAL GRADE")
         _apply_style_range(ws, 7, clo_final_start_col, 14, curr_col - 1, styles["AC7"], alignment=center_wrap_align)
+
+    has_mapped_assessments = bool(
+        outcomes
+        and any(item_col_info)
+        and (sa_clo_col_map or any(v for v in fa_sa_items_by_clo.values()))
+    )
+    cr_clo_context: Dict[str, Any] = {
+        "first_row": 18,
+        "last_row": (17 + len(students)) if students else 17,
+        "passing_pct": float(passing_pct),
+        "sa_clo_col_map": sa_clo_col_map,
+        "clo_final_col_map": clo_final_col_map,
+        "fa_sa_items_by_clo": fa_sa_items_by_clo,
+        "has_mapped_assessments": has_mapped_assessments,
+        "enrolled_count": len(students),
+    }
 
     last_clo_tbl_col = curr_col - 1
     _apply_style_range(ws, 17, 4, 17, last_clo_tbl_col, styles["A17"])
@@ -1077,7 +1540,8 @@ def generate_class_record_workbook(
     sum_maj_cat_w = sum(
         float(c.weight_pct or 0.0)
         for c in (blueprint.categories or [])
-        if str(c.term).strip() == "Major Assessment" or str(c.term).strip().lower().startswith("maj")
+        if (not _is_formative_category(c))
+        and (str(c.term).strip() == "Major Assessment" or str(c.term).strip().lower().startswith("maj"))
     )
     prj_w = sum_maj_cat_w if sum_maj_cat_w > 0 else float(meta.project_weight if meta.project_weight is not None else 0.0)
     grading_type = str(meta.grading_system_type or "two_term").lower()
@@ -1108,7 +1572,7 @@ def generate_class_record_workbook(
                 c for c in cat_grade_cols
                 if c["assessment_type"] == "SA" and "lab" in c["lec_lab"].lower() and c["term"] != "Major Assessment"
             ]
-            maj_cats = [c for c in cat_grade_cols if c["term"] == "Major Assessment"]
+            maj_cats = [c for c in cat_grade_cols if c["assessment_type"] == "SA" and c["term"] == "Major Assessment"]
             sa_all = [c for c in cat_grade_cols if c["assessment_type"] == "SA"]
             cnt_refs = ",".join(f"{c['grd_let']}{r_num}" for c in sa_all)
             lec_den = sum((c["weight_pct"] or 1.0) for c in lec_cats)
@@ -1137,7 +1601,7 @@ def generate_class_record_workbook(
             afg_formula = f'=IF(COUNT({cnt_refs})=0,"",IFERROR({expr},""))' if cnt_refs else '=""'
         elif grading_type == "lecture_major":
             lec_cats = [c for c in cat_grade_cols if c["assessment_type"] == "SA" and c["term"] != "Major Assessment"]
-            maj_cats = [c for c in cat_grade_cols if c["term"] == "Major Assessment"]
+            maj_cats = [c for c in cat_grade_cols if c["assessment_type"] == "SA" and c["term"] == "Major Assessment"]
             sa_all = lec_cats + maj_cats
             cnt_refs = ",".join(f"{c['grd_let']}{r_num}" for c in sa_all)
             lec_den = sum((c["weight_pct"] or 1.0) for c in lec_cats)
@@ -1254,19 +1718,30 @@ def generate_class_record_workbook(
         _apply_style(c_avg, styles["F18"], font=bold_narrow_font, number_format="0.00")
     ws.row_dimensions[avg_row].height = 13.8
 
-    # 12C. Signatory Block (last_r + 4 & + 5)
-    fac_sig_date, ph_sig_date, dean_sig_date = _resolve_cr_signatory_dates(active_cr_wf)
+    # 12C. Role-Based Hierarchical 2-Box Signatory Block (last_r + 4 & + 5)
+    superior_sig = resolve_class_record_superior_signatory(
+        blueprint,
+        doc=doc_dict,
+        cr_workflow=active_cr_wf,
+    )
+    fac_rank_clean = _safe_excel_text(faculty_rank_val, escape_formula=False)
+    fac_display_name = superior_sig.get("faculty_name") or faculty_name_val
+    sup_title_clean = _safe_excel_text(superior_sig.get("title") or "", escape_formula=False)
+    sup_name_clean = _safe_excel_text((superior_sig.get("name") or "").upper())
+    sup_date_clean = _safe_excel_text(superior_sig.get("date_str") or "") if superior_sig.get("is_approved") else ""
+    fac_date_clean = _safe_excel_text(superior_sig.get("faculty_date_str") or "")
+
     sub_row = last_student_row + 4
     ws.row_dimensions[sub_row].height = 13.8
-    ws.row_dimensions[sub_row + 1].height = 24.0 if faculty_rank_val else 13.8
+    ws.row_dimensions[sub_row + 1].height = 24.0 if (fac_rank_clean or len(sup_title_clean) > 20) else 13.8
 
+    # Left Block: Instructor ("SUBMITTED BY:")
     ws.merge_cells(start_row=sub_row, start_column=1, end_row=sub_row, end_column=2)
     _apply_style(ws.cell(row=sub_row, column=1, value="SUBMITTED BY:"), styles["A51"])
 
-    c_fac = ws.cell(row=sub_row, column=3, value=_safe_excel_text(faculty_name_val.upper()))
+    c_fac = ws.cell(row=sub_row, column=3, value=_safe_excel_text(fac_display_name.upper()))
     _apply_style(c_fac, styles["C51"], border=bottom_border)
 
-    fac_rank_clean = _safe_excel_text(faculty_rank_val, escape_formula=False)
     fac_role_text = f"Faculty\n{fac_rank_clean}" if fac_rank_clean else "Faculty"
     c_fac_lbl = ws.cell(row=sub_row + 1, column=3, value=fac_role_text)
     _apply_style(
@@ -1276,68 +1751,35 @@ def generate_class_record_workbook(
     )
 
     ws.merge_cells(start_row=sub_row, start_column=6, end_row=sub_row, end_column=8)
-    ws.cell(row=sub_row, column=6, value=_safe_excel_text(fac_sig_date))
+    ws.cell(row=sub_row, column=6, value=fac_date_clean)
     _apply_style_range(ws, sub_row, 6, sub_row, 8, styles["F51"], border=bottom_border, number_format="mm-dd-yy")
 
     ws.merge_cells(start_row=sub_row + 1, start_column=6, end_row=sub_row + 1, end_column=8)
     ws.cell(row=sub_row + 1, column=6, value="Date")
     _apply_style_range(ws, sub_row + 1, 6, sub_row + 1, 8, styles["F52"], border=top_border)
 
-    ws.merge_cells(start_row=sub_row, start_column=12, end_row=sub_row, end_column=15)
-    ws.cell(row=sub_row, column=12, value=_safe_excel_text(program_head_val.upper()))
-    _apply_style_range(ws, sub_row, 12, sub_row, 15, styles["L51"], border=bottom_border)
+    # Right Block: Single Immediate Superior ONLY (all inapplicable officers physically omitted)
+    ws.merge_cells(start_row=sub_row, start_column=12, end_row=sub_row, end_column=16)
+    ws.cell(row=sub_row, column=12, value=sup_name_clean)
+    _apply_style_range(ws, sub_row, 12, sub_row, 16, styles["L51"], border=bottom_border)
 
-    ws.merge_cells(start_row=sub_row + 1, start_column=12, end_row=sub_row + 1, end_column=15)
-    ws.cell(row=sub_row + 1, column=12, value="Program Head")
-    _apply_style_range(ws, sub_row + 1, 12, sub_row + 1, 15, styles["L52"], border=top_border)
+    ws.merge_cells(start_row=sub_row + 1, start_column=12, end_row=sub_row + 1, end_column=16)
+    ws.cell(row=sub_row + 1, column=12, value=sup_title_clean)
+    _apply_style_range(
+        ws, sub_row + 1, 12, sub_row + 1, 16, styles["L52"],
+        border=top_border,
+        alignment=Alignment(horizontal="center", vertical="top", wrap_text=True),
+    )
 
     ws.merge_cells(start_row=sub_row, start_column=18, end_row=sub_row, end_column=20)
-    ws.cell(row=sub_row, column=18, value=_safe_excel_text(ph_sig_date))
+    ws.cell(row=sub_row, column=18, value=sup_date_clean)
     _apply_style_range(ws, sub_row, 18, sub_row, 20, styles["R51"], border=bottom_border, number_format="mm-dd-yy")
 
     ws.merge_cells(start_row=sub_row + 1, start_column=18, end_row=sub_row + 1, end_column=20)
     ws.cell(row=sub_row + 1, column=18, value="Date")
     _apply_style_range(ws, sub_row + 1, 18, sub_row + 1, 20, styles["R52"], border=top_border)
 
-    dean_upper = _safe_excel_text(dean_name_val.upper())
-    if last_main_col >= 28:
-        ws.merge_cells(start_row=sub_row, start_column=22, end_row=sub_row, end_column=25)
-        ws.cell(row=sub_row, column=22, value=dean_upper)
-        _apply_style_range(ws, sub_row, 22, sub_row, 25, styles["L51"], border=bottom_border)
-
-        ws.merge_cells(start_row=sub_row + 1, start_column=22, end_row=sub_row + 1, end_column=25)
-        ws.cell(row=sub_row + 1, column=22, value="Dean, College of Engineering")
-        _apply_style_range(ws, sub_row + 1, 22, sub_row + 1, 25, styles["L52"], border=top_border, alignment=Alignment(horizontal="center", vertical="top", wrap_text=True))
-
-        ws.merge_cells(start_row=sub_row, start_column=26, end_row=sub_row, end_column=last_main_col)
-        ws.cell(row=sub_row, column=26, value=_safe_excel_text(dean_sig_date))
-        _apply_style_range(ws, sub_row, 26, sub_row, last_main_col, styles["R51"], border=bottom_border, number_format="mm-dd-yy")
-
-        ws.merge_cells(start_row=sub_row + 1, start_column=26, end_row=sub_row + 1, end_column=last_main_col)
-        ws.cell(row=sub_row + 1, column=26, value="Date")
-        _apply_style_range(ws, sub_row + 1, 26, sub_row + 1, last_main_col, styles["R52"], border=top_border)
-
-        outcomes_start_row = last_student_row + 8
-    else:
-        dean_row = sub_row + 3
-        ws.row_dimensions[dean_row].height = 13.8
-        ws.row_dimensions[dean_row + 1].height = 13.8
-        ws.merge_cells(start_row=dean_row, start_column=1, end_row=dean_row, end_column=2)
-        _apply_style(ws.cell(row=dean_row, column=1, value="APPROVED BY:"), styles["A51"])
-        _apply_style(ws.cell(row=dean_row, column=3, value=dean_upper), styles["C51"], border=bottom_border)
-        _apply_style(
-            ws.cell(row=dean_row + 1, column=3, value="Dean, College of Engineering"),
-            styles["C52"],
-            alignment=Alignment(horizontal="center", vertical="top", wrap_text=True),
-        )
-        ws.merge_cells(start_row=dean_row, start_column=6, end_row=dean_row, end_column=8)
-        ws.cell(row=dean_row, column=6, value=_safe_excel_text(dean_sig_date))
-        _apply_style_range(ws, dean_row, 6, dean_row, 8, styles["F51"], border=bottom_border, number_format="mm-dd-yy")
-        ws.merge_cells(start_row=dean_row + 1, start_column=6, end_row=dean_row + 1, end_column=8)
-        ws.cell(row=dean_row + 1, column=6, value="Date")
-        _apply_style_range(ws, dean_row + 1, 6, dean_row + 1, 8, styles["F52"], border=top_border)
-
-        outcomes_start_row = dean_row + 4
+    outcomes_start_row = last_student_row + 8
 
     # 12D. Grade Outcomes Summary (B:C, rows outcomes_start_row .. outcomes_start_row + 4)
     r_pass = outcomes_start_row
@@ -1439,6 +1881,20 @@ def generate_class_record_workbook(
             to=AnchorMarker(col=max(28, last_main_col), row=4, colOff=17780, rowOff=136803),
         )
         ws.add_image(xl_img1, anchor1)
+
+    # 15. Append Sheet 2: CLO Evaluation (FM-USeP-MID-10) linked to Sheet 1
+    import clo_evaluation_excel_generator
+    clo_evaluation_excel_generator.append_clo_evaluation_worksheet(
+        wb,
+        blueprint,
+        doc=doc_dict,
+        sheet_title="CLO Evaluation (FM-USeP-MID-10)",
+        class_record_sheet_name=ws.title,
+        cr_clo_context=cr_clo_context,
+        superior_sig=superior_sig,
+        cr_workflow=active_cr_wf,
+    )
+    wb.active = 0
 
     out = io.BytesIO()
     wb.save(out)
