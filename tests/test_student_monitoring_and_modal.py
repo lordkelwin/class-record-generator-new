@@ -534,7 +534,7 @@ class TestStudentMonitoringAndModal(unittest.TestCase):
 
         with open(sw_path, "r", encoding="utf-8") as f:
             sw = f.read()
-        self.assertIn("usep-obe-static-v11", sw)
+        self.assertIn("usep-obe-static-v12", sw)
         self.assertIn("no-store", sw)
 
         node_script = r"""
@@ -1852,13 +1852,13 @@ vm.runInThisContext(code, { filename: process.argv[1] });
 
         self.assertRegex(
             idx_html,
-            r"(?:theme_and_shell\.css\?v=20270101a|filename=['\"]theme_and_shell\.css['\"]\s*,\s*v=['\"]20270101a['\"])",
-            "templates/index.html must include v=20270101a cache-busting on theme_and_shell.css",
+            r"(?:theme_and_shell\.css\?v=20270101b|filename=['\"]theme_and_shell\.css['\"]\s*,\s*v=['\"]20270101b['\"])",
+            "templates/index.html must include v=20270101b cache-busting on theme_and_shell.css",
         )
         self.assertRegex(
             idx_html,
-            r"student_monitoring\.js\?v=20270101a",
-            "templates/index.html must include ?v=20270101a cache-busting on student_monitoring.js",
+            r"student_monitoring\.js\?v=20270101b",
+            "templates/index.html must include ?v=20270101b cache-busting on student_monitoring.js",
         )
 
         # Legacy tooltip bubble class must not appear anywhere in static/student_monitoring.js

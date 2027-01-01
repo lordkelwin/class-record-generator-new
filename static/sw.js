@@ -1,5 +1,5 @@
 /* USeP CoE OBE Studio — Auth-Safe Service Worker */
-const STATIC_CACHE = 'usep-obe-static-v11';
+const STATIC_CACHE = 'usep-obe-static-v12';
 
 const PRECACHE_ASSETS = [
   '/offline.html',
@@ -27,6 +27,7 @@ const NETWORK_ONLY_PATHS = [
   '/student/logout',
   '/student/google-login',
   '/api/auth/sessions',
+  '/api/reports/semestral-program',
   '/change-password',
   '/admin',
   '/dashboard',
@@ -109,6 +110,12 @@ self.addEventListener('fetch', (event) => {
 
   // Never intercept non-same-origin requests
   if (url.origin !== self.location.origin) {
+    return;
+  }
+
+  // Strictly Network-Only for Semestral Program Report (including /narrative, /narrative/regenerate, /export)
+  if (url.pathname.startsWith('/api/reports/semestral-program')) {
+    event.respondWith(fetch(request, { cache: 'no-store' }));
     return;
   }
 

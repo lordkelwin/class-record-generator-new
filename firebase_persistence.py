@@ -29,6 +29,7 @@ import time_utils
 COURSE_PAYLOAD_SOFT_LIMIT = 500_000
 BLOB_CHUNK_MAX_BYTES = 350_000
 BLOB_REF_PREFIX = "__blob_ref__:"
+COL_SEMESTRAL_NARRATIVES = "semestral_report_narratives"
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,7 @@ _MANUAL_GRADES_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
 _TRANSCRIPT_OVERRIDES_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
 _DELINQUENCY_NOTICES_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
 _loa_records_cache: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
+_semestral_narratives_cache: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
 _COURSE_CHUNK_META: Dict[str, int] = {}
 
 
@@ -197,6 +199,23 @@ def invalidate_loa_cache(student_id: Optional[str] = None) -> None:
         _loa_records_cache.pop("__all__", None)
 
 
+def invalidate_semestral_narratives_cache(narrative_key: Optional[str] = None) -> None:
+    """Clears cached semestral report narrative entries for narrative_key, or all when None."""
+    with _CACHE_LOCK:
+        if narrative_key is None:
+            _semestral_narratives_cache.clear()
+            return
+        nkey = str(narrative_key or "").strip()
+        if nkey:
+            _semestral_narratives_cache.pop(nkey, None)
+            _semestral_narratives_cache.pop(f"__key__:{nkey}", None)
+            _semestral_narratives_cache.pop(_safe_doc_id(nkey), None)
+            prog_prefix = nkey.split("__", 1)[0].strip().upper()
+            if prog_prefix:
+                _semestral_narratives_cache.pop(f"__prog__:{prog_prefix}", None)
+        _semestral_narratives_cache.pop("__all__", None)
+
+
 def invalidate_all_caches() -> None:
     """Clears all Firestore in-memory TTL caches."""
     global _USERS_CACHE, _STUDENTS_CACHE, _ARCHIVED_CQI_CACHE
@@ -214,6 +233,7 @@ def invalidate_all_caches() -> None:
         _TRANSCRIPT_OVERRIDES_CACHE.clear()
         _DELINQUENCY_NOTICES_CACHE.clear()
         invalidate_loa_cache()
+        invalidate_semestral_narratives_cache()
         _COURSE_CHUNK_META.clear()
 
 
@@ -2877,3 +2897,174 @@ def delete_student_loa_blob_db(blob_id: str) -> bool:
             logger.debug("Chunked LOA blob query cleanup skipped for %s: %s", bid, err)
 
     return deleted
+
+
+# ==============================================================================
+# SEMESTRAL REPORT NARRATIVES OVERLAY (Firestore: semestral_report_narratives)
+# ==============================================================================
+
+def _normalize_fs_semestral_narrative(record: Dict[str, Any]) -> Dict[str, Any]:
+    import db_persistence as _dbp
+    return _dbp._normalize_semestral_narrative_record(dict(record or {}))
+
+
+def _sort_semestral_narrative_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    rows.sort(
+        key=lambda r: (
+            str(r.get("program_code") or ""),
+            str(r.get("academic_year") or ""),
+            str(r.get("semester") or ""),
+            str(r.get("narrative_key") or ""),
+        )
+    )
+    rows.sort(key=lambda r: str(r.get("academic_year") or ""), reverse=True)
+    rows.sort(key=lambda r: str(r.get("program_code") or ""))
+    return rows
+
+
+def list_semestral_report_narratives_db(
+    program_code: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Lists semestral report narrative overlays from Firestore."""
+    pc_up = ""
+    if program_code is not None:
+        pc_up = str(program_code or "").strip().upper()
+        if not pc_up:
+            return []
+    cache_key = f"__prog__:{pc_up}" if pc_up else "__all__"
+    db = _get_db()
+    db_ident = id(db)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _semestral_narratives_cache.get(cache_key)
+        if cached is not None:
+            exp, cached_db_id, cached_rows = cached
+            if cached_db_id == db_ident and exp > now:
+                return [copy.deepcopy(r) for r in cached_rows]
+        all_cached = _semestral_narratives_cache.get("__all__")
+        if pc_up and all_cached is not None:
+            exp, cached_db_id, cached_all = all_cached
+            if cached_db_id == db_ident and exp > now:
+                filtered = [
+                    copy.deepcopy(r)
+                    for r in cached_all
+                    if str(r.get("program_code") or "").strip().upper() == pc_up
+                ]
+                _semestral_narratives_cache[cache_key] = (exp, db_ident, copy.deepcopy(filtered))
+                return filtered
+
+    all_rows: List[Dict[str, Any]] = []
+    for snap in db.collection(COL_SEMESTRAL_NARRATIVES).stream():
+        if not snap.exists:
+            continue
+        data = snap.to_dict() or {}
+        try:
+            norm = _normalize_fs_semestral_narrative(data)
+        except ValueError:
+            continue
+        all_rows.append(norm)
+
+    _sort_semestral_narrative_rows(all_rows)
+    expires_at = time.monotonic() + DEFAULT_CACHE_TTL_SECONDS
+    with _CACHE_LOCK:
+        _semestral_narratives_cache["__all__"] = (expires_at, db_ident, copy.deepcopy(all_rows))
+        if pc_up:
+            filtered = [
+                r for r in all_rows if str(r.get("program_code") or "").strip().upper() == pc_up
+            ]
+            _semestral_narratives_cache[cache_key] = (expires_at, db_ident, copy.deepcopy(filtered))
+            return [copy.deepcopy(r) for r in filtered]
+    return [copy.deepcopy(r) for r in all_rows]
+
+
+def get_semestral_report_narrative_db(
+    program_code: str,
+    academic_year: str,
+    semester: str,
+) -> Optional[Dict[str, Any]]:
+    """Fetches a single semestral report narrative overlay from Firestore."""
+    import db_persistence as _dbp
+
+    pc = str(program_code or "").strip().upper()
+    ay = str(academic_year or "").strip()
+    sem = str(semester or "").strip()
+    if not pc or not ay or not sem:
+        return None
+    nkey = _dbp.make_semestral_narrative_key(pc, ay, sem)
+    cache_key = f"__key__:{nkey}"
+
+    db = _get_db()
+    db_ident = id(db)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _semestral_narratives_cache.get(cache_key)
+        if cached is not None:
+            exp, cached_db_id, cached_rows = cached
+            if cached_db_id == db_ident and exp > now:
+                return copy.deepcopy(cached_rows[0]) if cached_rows else None
+
+    snap = db.collection(COL_SEMESTRAL_NARRATIVES).document(_safe_doc_id(nkey)).get()
+    if not snap.exists:
+        expires_at = time.monotonic() + DEFAULT_CACHE_TTL_SECONDS
+        with _CACHE_LOCK:
+            _semestral_narratives_cache[cache_key] = (expires_at, db_ident, [])
+        return None
+
+    data = snap.to_dict() or {}
+    try:
+        norm = _normalize_fs_semestral_narrative(data)
+    except ValueError:
+        return None
+
+    expires_at = time.monotonic() + DEFAULT_CACHE_TTL_SECONDS
+    with _CACHE_LOCK:
+        _semestral_narratives_cache[cache_key] = (expires_at, db_ident, [copy.deepcopy(norm)])
+    return copy.deepcopy(norm)
+
+
+def save_semestral_report_narrative_db(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Upserts a semestral report narrative overlay in Firestore with PST timestamps."""
+    payload = _normalize_fs_semestral_narrative(record)
+    now_pst = time_utils.now_iso()
+    payload["updated_at_pst"] = now_pst
+    if payload["revision_status"] == "finalized" and not payload["finalized_at_pst"]:
+        payload["finalized_at_pst"] = now_pst
+
+    db = _get_db()
+    doc_id = _safe_doc_id(payload["narrative_key"])
+    ref = db.collection(COL_SEMESTRAL_NARRATIVES).document(doc_id)
+    snap = ref.get()
+    if snap.exists:
+        existing = snap.to_dict() or {}
+        if existing.get("created_at_pst"):
+            payload["created_at_pst"] = str(existing["created_at_pst"]).strip()
+
+    doc_data = copy.deepcopy(payload)
+    doc_data["payload_json"] = json.dumps(payload, ensure_ascii=False)
+    ref.set(doc_data)
+    invalidate_semestral_narratives_cache(narrative_key=payload["narrative_key"])
+    return copy.deepcopy(payload)
+
+
+def delete_semestral_report_narrative_db(
+    program_code: str,
+    academic_year: str,
+    semester: str,
+) -> bool:
+    """Deletes a semestral report narrative overlay from Firestore and invalidates cache."""
+    import db_persistence as _dbp
+
+    pc = str(program_code or "").strip().upper()
+    ay = str(academic_year or "").strip()
+    sem = str(semester or "").strip()
+    if not pc or not ay or not sem:
+        return False
+    nkey = _dbp.make_semestral_narrative_key(pc, ay, sem)
+
+    db = _get_db()
+    ref = db.collection(COL_SEMESTRAL_NARRATIVES).document(_safe_doc_id(nkey))
+    snap = ref.get()
+    existed = snap.exists
+    ref.delete()
+    invalidate_semestral_narratives_cache(narrative_key=nkey)
+    return bool(existed)

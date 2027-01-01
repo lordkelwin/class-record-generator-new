@@ -7205,8 +7205,208 @@ def api_download_oversight_report():
 
 
 # =========================================================================
-# SEMESTRAL REPORT PER PROGRAM (READ-ONLY CONSOLIDATION & WHITE-PAPER EXPORTS)
+# SEMESTRAL REPORT PER PROGRAM (READ-ONLY CONSOLIDATION, NARRATIVE OVERLAY & EXPORTS)
 # =========================================================================
+
+_SEMESTRAL_ALLOWED_CHART_KEYS = frozenset({"pgo_attainment", "course_clo_stacked", "data_coverage"})
+_SEMESTRAL_MAX_CHART_BYTES = 2 * 1024 * 1024  # 2 MB decoded per PNG
+_SEMESTRAL_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_SEMESTRAL_EDIT_OVERSIGHT_ROLES = frozenset({"qa_head", "associate_dean", "dean", "admin"})
+
+
+def _parse_bool_flag(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val != 0
+    return str(val or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _verify_semestral_report_csrf():
+    if app.config.get("WTF_CSRF_ENABLED", True) and not auth._is_csrf_valid():
+        return _apply_no_store_headers(make_response(jsonify({
+            "error": "Invalid or missing security token. Please reload the page and try again."
+        }), 403))
+    return None
+
+
+def _check_semestral_narrative_edit_access(user: Dict[str, Any], program_code: str) -> Tuple[bool, str]:
+    checker = getattr(semestral_program_report, "can_user_edit_semestral_narrative", None)
+    if callable(checker):
+        try:
+            res = checker(user, program_code)
+            if isinstance(res, tuple) and len(res) >= 2:
+                return bool(res[0]), str(res[1] or "")
+            return bool(res), "" if res else "Forbidden: You do not have permission to edit this narrative."
+        except Exception as exc:
+            app.logger.warning("can_user_edit_semestral_narrative failed, using fallback: %s", exc)
+
+    if not isinstance(user, dict) or not user.get("username"):
+        return False, "Authentication required."
+    base_role = str(user.get("role") or "").strip().lower()
+    if base_role == "student":
+        return False, "Forbidden: Students cannot edit Semestral Program Report narratives."
+    wf_roles = [str(r).strip().lower() for r in (user.get("workflow_roles") or []) if str(r).strip()]
+    extra_roles = [str(r).strip().lower() for r in (user.get("roles") or []) if str(r).strip()]
+    merged_roles = {base_role} | set(wf_roles) | set(extra_roles)
+    if merged_roles.intersection(_SEMESTRAL_EDIT_OVERSIGHT_ROLES):
+        return True, ""
+
+    req_prog = str(program_code or "").strip().upper()
+    if not req_prog or req_prog == "ALL":
+        return False, "Forbidden: Program Heads may only edit narratives for their assigned program (not ALL)."
+    if "program_head" in merged_roles:
+        raw_progs = user.get("program_codes") or []
+        if not raw_progs:
+            fallback_p = user.get("assigned_programs") or user.get("program_code") or user.get("program")
+            if isinstance(fallback_p, list):
+                raw_progs = fallback_p
+            elif fallback_p:
+                raw_progs = [fallback_p]
+        norm_allowed = set()
+        for p in raw_progs:
+            sp = str(p or "").strip().upper()
+            if not sp or sp == "*" or sp == "ALL":
+                continue
+            try:
+                import cdio_iga_engine
+                cp = cdio_iga_engine.normalize_program_bs(sp)
+                if cp and cp != "ALL":
+                    norm_allowed.add(cp.upper())
+            except Exception:
+                pass
+            norm_allowed.add(sp)
+        norm_req = req_prog
+        try:
+            import cdio_iga_engine
+            cp_req = cdio_iga_engine.normalize_program_bs(req_prog)
+            if cp_req:
+                norm_req = cp_req.upper()
+        except Exception:
+            pass
+        if norm_req in norm_allowed or req_prog in norm_allowed:
+            return True, ""
+        return False, f"Forbidden: Program Head is not assigned to program '{program_code}'."
+
+    return False, "Forbidden: Narrative editing is restricted to Program Heads (assigned program), QA Head, Associate Dean, Dean, and Admin."
+
+
+def _validate_semestral_chart_images(raw_chart_images: Any) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
+    if raw_chart_images is None:
+        return None, None
+    if not isinstance(raw_chart_images, dict):
+        return None, "Invalid 'chart_images': expected a JSON object mapping chart keys to PNG data URLs."
+    if len(raw_chart_images) > 3:
+        return None, "Invalid 'chart_images': at most 3 chart images are allowed."
+    import base64
+    validated: Dict[str, str] = {}
+    for k, v in raw_chart_images.items():
+        key = str(k or "").strip()
+        if key not in _SEMESTRAL_ALLOWED_CHART_KEYS:
+            return None, f"Invalid chart key '{key}'. Allowed keys: {', '.join(sorted(_SEMESTRAL_ALLOWED_CHART_KEYS))}."
+        if v is None or v == "":
+            continue
+        if not isinstance(v, str):
+            return None, f"Invalid image value for '{key}': expected a PNG data URL string."
+        if not v.startswith("data:image/png;base64,"):
+            return None, f"Invalid image format for '{key}': only PNG data URLs (data:image/png;base64,...) are allowed."
+        b64_part = v[len("data:image/png;base64,"):].strip()
+        if not b64_part:
+            return None, f"Empty PNG data URL for '{key}'."
+        # Quick upper-bound check before decoding (~4/3 expansion + padding tolerance)
+        if len(b64_part) > ((_SEMESTRAL_MAX_CHART_BYTES * 4) // 3) + 128:
+            return None, f"Chart image '{key}' exceeds the 2 MB decoded size limit."
+        try:
+            decoded = base64.b64decode(b64_part, validate=True)
+        except Exception:
+            return None, f"Invalid base64 payload for chart image '{key}'."
+        if len(decoded) > _SEMESTRAL_MAX_CHART_BYTES:
+            return None, f"Chart image '{key}' exceeds the 2 MB decoded size limit."
+        if not decoded.startswith(_SEMESTRAL_PNG_MAGIC):
+            return None, f"Chart image '{key}' is not a valid PNG file."
+        validated[key] = v
+    return (validated if validated else None), None
+
+
+def _current_pst_str() -> str:
+    try:
+        return time_utils.format_pst(time_utils.now_manila())
+    except Exception:
+        return time_utils.now_str()
+
+
+def _merge_str_list_unique(base: Any, extra: Any) -> List[str]:
+    out: List[str] = []
+    seen: Set[str] = set()
+    for src in (base, extra):
+        if not isinstance(src, (list, tuple, set)):
+            continue
+        for item in src:
+            s = str(item or "").strip()
+            if s and s not in seen:
+                seen.add(s)
+                out.append(s)
+    return out
+
+
+def _extract_bundle_from_report(report: Dict[str, Any]) -> Dict[str, Any]:
+    n_meta = report.get("narrative_meta") if isinstance(report.get("narrative_meta"), dict) else {}
+    return {
+        "descriptive_report": copy.deepcopy(report.get("descriptive_report") or {"per_program": [], "per_course": []}),
+        "action_plan": copy.deepcopy(report.get("action_plan") or {"program_items": [], "course_items": [], "all_items": [], "counts_by_priority": {}, "counts_by_status": {}}),
+        "pgo_pi_evaluation": copy.deepcopy(report.get("pgo_pi_evaluation") or {}),
+        "data_completeness_register": copy.deepcopy(report.get("data_completeness_register") or {}),
+        "synthesis_mode": str(n_meta.get("synthesis_mode") or "Deterministic Analytical Summary"),
+        "synthesis_note": str(n_meta.get("synthesis_note") or ""),
+    }
+
+
+def _extract_merged_overlay_from_regen(
+    regen_result: Any,
+    existing_overlay: Dict[str, Any],
+    fresh_bundle: Dict[str, Any],
+    mode: str,
+) -> Dict[str, Any]:
+    fresh_mode = str(fresh_bundle.get("synthesis_mode") or "Deterministic Analytical Summary")
+    if mode == "replace_all":
+        return {
+            "per_program_overrides": {},
+            "per_course_overrides": {},
+            "action_plan_overrides": {},
+            "manual_edited_sections": [],
+            "manual_edited_action_ids": [],
+            "revision_status": "draft",
+            "synthesis_mode": fresh_mode,
+        }
+    if isinstance(regen_result, dict):
+        # Support either returning the overlay dict directly or a wrapper containing overlay/updated_overlay/overlay_meta
+        candidate = None
+        for k in ("overlay", "updated_overlay", "merged_overlay"):
+            if isinstance(regen_result.get(k), dict):
+                candidate = regen_result[k]
+                break
+        if candidate is None and any(k in regen_result for k in ("per_program_overrides", "per_course_overrides", "action_plan_overrides")):
+            candidate = regen_result
+        if candidate is not None:
+            return {
+                "per_program_overrides": copy.deepcopy(candidate.get("per_program_overrides") if isinstance(candidate.get("per_program_overrides"), dict) else (existing_overlay.get("per_program_overrides") or {})),
+                "per_course_overrides": copy.deepcopy(candidate.get("per_course_overrides") if isinstance(candidate.get("per_course_overrides"), dict) else (existing_overlay.get("per_course_overrides") or {})),
+                "action_plan_overrides": copy.deepcopy(candidate.get("action_plan_overrides") if isinstance(candidate.get("action_plan_overrides"), dict) else (existing_overlay.get("action_plan_overrides") or {})),
+                "manual_edited_sections": _merge_str_list_unique(candidate.get("manual_edited_sections"), []),
+                "manual_edited_action_ids": _merge_str_list_unique(candidate.get("manual_edited_action_ids"), []),
+                "revision_status": str(candidate.get("revision_status") or existing_overlay.get("revision_status") or "draft"),
+                "synthesis_mode": str(candidate.get("synthesis_mode") or fresh_mode),
+            }
+    return {
+        "per_program_overrides": copy.deepcopy(existing_overlay.get("per_program_overrides") or {}),
+        "per_course_overrides": copy.deepcopy(existing_overlay.get("per_course_overrides") or {}),
+        "action_plan_overrides": copy.deepcopy(existing_overlay.get("action_plan_overrides") or {}),
+        "manual_edited_sections": _merge_str_list_unique(existing_overlay.get("manual_edited_sections"), []),
+        "manual_edited_action_ids": _merge_str_list_unique(existing_overlay.get("manual_edited_action_ids"), []),
+        "revision_status": str(existing_overlay.get("revision_status") or "draft"),
+        "synthesis_mode": fresh_mode,
+    }
+
 
 @app.route("/api/reports/semestral-program/options", methods=["GET"])
 def api_semestral_program_report_options():
@@ -7235,6 +7435,7 @@ def api_get_semestral_program_report():
     program_code = (request.args.get("program") or request.args.get("program_code") or "").strip()
     academic_year = (request.args.get("academic_year") or request.args.get("ay") or "").strip()
     semester = (request.args.get("semester") or "").strip()
+    include_ai = _parse_bool_flag(request.args.get("include_ai"))
     try:
         report = semestral_program_report.build_semestral_program_report(
             program_code=program_code,
@@ -7242,6 +7443,7 @@ def api_get_semestral_program_report():
             semester=semester,
             user=user,
             force_refresh=True,
+            include_ai=include_ai,
         )
         return _apply_no_store_headers(make_response(jsonify(report), 200))
     except PermissionError as pe:
@@ -7251,43 +7453,73 @@ def api_get_semestral_program_report():
         return _apply_no_store_headers(make_response(jsonify({"error": f"Failed to build semestral program report: {exc}"}), 500))
 
 
-@app.route("/api/reports/semestral-program/export", methods=["GET"])
+@app.route("/api/reports/semestral-program/export", methods=["GET", "POST"])
 def api_export_semestral_program_report():
     user = current_user()
     if not user:
         return _apply_no_store_headers(make_response(jsonify({"error": "Authentication required."}), 401))
     if str(user.get("role") or "").strip().lower() == "student":
         return _apply_no_store_headers(make_response(jsonify({"error": "Forbidden: Students cannot export Semestral Program Reports."}), 403))
-    fmt = (request.args.get("format") or "pdf").strip().lower()
+
+    validated_charts: Optional[Dict[str, str]] = None
+    if request.method == "POST":
+        csrf_err = _verify_semestral_report_csrf()
+        if csrf_err is not None:
+            return csrf_err
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return _apply_no_store_headers(make_response(jsonify({"error": "Invalid JSON body."}), 400))
+        fmt = str(payload.get("format") or "pdf").strip().lower()
+        program_code = str(payload.get("program_code") or payload.get("program") or "").strip()
+        academic_year = str(payload.get("academic_year") or payload.get("ay") or "").strip()
+        semester = str(payload.get("semester") or "").strip()
+        export_scope = str(payload.get("export_scope") or "full").strip().lower()
+        force_refresh = _parse_bool_flag(payload.get("force_refresh", True))
+        include_ai = _parse_bool_flag(payload.get("include_ai", False))
+        validated_charts, chart_err = _validate_semestral_chart_images(payload.get("chart_images"))
+        if chart_err:
+            return _apply_no_store_headers(make_response(jsonify({"error": chart_err}), 400))
+    else:
+        fmt = (request.args.get("format") or "pdf").strip().lower()
+        program_code = (request.args.get("program") or request.args.get("program_code") or "").strip()
+        academic_year = (request.args.get("academic_year") or request.args.get("ay") or "").strip()
+        semester = (request.args.get("semester") or "").strip()
+        export_scope = (request.args.get("export_scope") or "full").strip().lower()
+        raw_fr = request.args.get("force_refresh")
+        force_refresh = True if raw_fr is None else _parse_bool_flag(raw_fr)
+        include_ai = _parse_bool_flag(request.args.get("include_ai"))
+
     if fmt not in ("pdf", "docx", "xlsx"):
         return _apply_no_store_headers(make_response(jsonify({"error": f"Unsupported export format '{fmt}'. Expected pdf, docx, or xlsx."}), 400))
-    program_code = (request.args.get("program") or request.args.get("program_code") or "").strip()
-    academic_year = (request.args.get("academic_year") or request.args.get("ay") or "").strip()
-    semester = (request.args.get("semester") or "").strip()
+    if export_scope not in ("full", "action_plan"):
+        return _apply_no_store_headers(make_response(jsonify({"error": f"Unsupported export_scope '{export_scope}'. Expected full or action_plan."}), 400))
+
     try:
         report = semestral_program_report.build_semestral_program_report(
             program_code=program_code,
             academic_year=academic_year,
             semester=semester,
             user=user,
-            force_refresh=True,
+            force_refresh=force_refresh,
+            include_ai=include_ai,
         )
         safe_prog = re.sub(r"[^A-Za-z0-9_-]+", "_", str(report.get("program_code") or "ALL"))
         safe_ay = re.sub(r"[^A-Za-z0-9_-]+", "_", str(report.get("academic_year") or "AY"))
         safe_sem = re.sub(r"[^A-Za-z0-9_-]+", "_", str(report.get("semester") or "Term"))
+        scope_suffix = "_action_plan" if export_scope == "action_plan" else ""
         if fmt == "pdf":
-            blob = semestral_program_report.export_semestral_report_pdf(report)
+            blob = semestral_program_report.export_semestral_report_pdf(report, chart_images=validated_charts)
             mime = "application/pdf"
             ext = "pdf"
         elif fmt == "docx":
-            blob = semestral_program_report.export_semestral_report_docx(report)
+            blob = semestral_program_report.export_semestral_report_docx(report, chart_images=validated_charts)
             mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             ext = "docx"
         else:
-            blob = semestral_program_report.export_semestral_report_xlsx(report)
+            blob = semestral_program_report.export_semestral_report_xlsx(report, export_scope=export_scope)
             mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             ext = "xlsx"
-        filename = f"USeP_Semestral_Report_{safe_prog}_{safe_sem}_AY{safe_ay}.{ext}"
+        filename = f"USeP_Semestral_Report_{safe_prog}_{safe_sem}_AY{safe_ay}{scope_suffix}.{ext}"
         return _apply_no_store_headers(send_file(
             io.BytesIO(blob),
             as_attachment=True,
@@ -7299,6 +7531,288 @@ def api_export_semestral_program_report():
     except Exception as exc:
         app.logger.exception("Failed to export semestral program report (%s): %s", fmt, exc)
         return _apply_no_store_headers(make_response(jsonify({"error": f"Failed to export semestral program report: {exc}"}), 500))
+
+
+@app.route("/api/reports/semestral-program/narrative", methods=["PUT"])
+def api_save_semestral_program_narrative():
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(make_response(jsonify({"error": "Authentication required."}), 401))
+    csrf_err = _verify_semestral_report_csrf()
+    if csrf_err is not None:
+        return csrf_err
+    if str(user.get("role") or "").strip().lower() == "student":
+        return _apply_no_store_headers(make_response(jsonify({"error": "Forbidden: Students cannot edit Semestral Program Reports."}), 403))
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _apply_no_store_headers(make_response(jsonify({"error": "Invalid JSON body."}), 400))
+
+    program_code = str(payload.get("program_code") or payload.get("program") or "").strip()
+    academic_year = str(payload.get("academic_year") or payload.get("ay") or "").strip()
+    semester = str(payload.get("semester") or "").strip()
+    if not program_code or not academic_year or not semester:
+        return _apply_no_store_headers(make_response(jsonify({
+            "error": "program_code, academic_year, and semester are required."
+        }), 400))
+
+    allowed, reason = _check_semestral_narrative_edit_access(user, program_code)
+    if not allowed:
+        return _apply_no_store_headers(make_response(jsonify({"error": reason or "Forbidden."}), 403))
+
+    if "revision_status" in payload and payload.get("revision_status") is not None:
+        req_rev_status = str(payload.get("revision_status") or "").strip().lower()
+        if req_rev_status not in ("draft", "finalized"):
+            return _apply_no_store_headers(make_response(jsonify({
+                "error": "Invalid revision_status. Expected 'draft' or 'finalized'."
+            }), 400))
+    else:
+        req_rev_status = None
+
+    for dict_field in ("per_program_overrides", "per_course_overrides", "action_plan_overrides"):
+        if dict_field in payload and payload.get(dict_field) is not None and not isinstance(payload.get(dict_field), dict):
+            return _apply_no_store_headers(make_response(jsonify({
+                "error": f"Invalid '{dict_field}': expected a JSON object."
+            }), 400))
+    for list_field in ("manual_edited_sections", "manual_edited_action_ids"):
+        if list_field in payload and payload.get(list_field) is not None and not isinstance(payload.get(list_field), list):
+            return _apply_no_store_headers(make_response(jsonify({
+                "error": f"Invalid '{list_field}': expected a JSON array."
+            }), 400))
+
+    try:
+        import db_persistence
+        existing = db_persistence.get_semestral_report_narrative_db(program_code, academic_year, semester) or {}
+        if not isinstance(existing, dict):
+            existing = {}
+
+        merged_per_program = copy.deepcopy(existing.get("per_program_overrides") if isinstance(existing.get("per_program_overrides"), dict) else {})
+        touched_sections: List[str] = []
+        if isinstance(payload.get("per_program_overrides"), dict):
+            for sec_id, text in payload["per_program_overrides"].items():
+                sk = str(sec_id or "").strip()
+                if not sk:
+                    continue
+                if text is None:
+                    merged_per_program.pop(sk, None)
+                else:
+                    merged_per_program[sk] = str(text)
+                    touched_sections.append(sk)
+
+        merged_per_course = copy.deepcopy(existing.get("per_course_overrides") if isinstance(existing.get("per_course_overrides"), dict) else {})
+        if isinstance(payload.get("per_course_overrides"), dict):
+            for cid, submap in payload["per_course_overrides"].items():
+                ck = str(cid or "").strip()
+                if not ck:
+                    continue
+                if submap is None:
+                    merged_per_course.pop(ck, None)
+                    continue
+                if not isinstance(submap, dict):
+                    return _apply_no_store_headers(make_response(jsonify({
+                        "error": f"Invalid per_course_overrides['{ck}']: expected an object mapping subsection_id to text."
+                    }), 400))
+                cur_sub = copy.deepcopy(merged_per_course.get(ck) if isinstance(merged_per_course.get(ck), dict) else {})
+                for sub_id, text in submap.items():
+                    sbk = str(sub_id or "").strip()
+                    if not sbk:
+                        continue
+                    if text is None:
+                        cur_sub.pop(sbk, None)
+                    else:
+                        cur_sub[sbk] = str(text)
+                        touched_sections.append(f"{ck}:{sbk}")
+                merged_per_course[ck] = cur_sub
+
+        merged_actions = copy.deepcopy(existing.get("action_plan_overrides") if isinstance(existing.get("action_plan_overrides"), dict) else {})
+        touched_action_ids: List[str] = []
+        if isinstance(payload.get("action_plan_overrides"), dict):
+            for item_id, item_val in payload["action_plan_overrides"].items():
+                ik = str(item_id or "").strip()
+                if not ik:
+                    continue
+                if item_val is None:
+                    merged_actions.pop(ik, None)
+                elif isinstance(item_val, dict):
+                    entry = copy.deepcopy(item_val)
+                    entry.setdefault("item_id", ik)
+                    entry["is_edited"] = True
+                    entry["edited_by"] = user.get("full_name") or user.get("username") or ""
+                    entry["updated_at_pst"] = _current_pst_str()
+                    merged_actions[ik] = entry
+                    touched_action_ids.append(ik)
+                else:
+                    return _apply_no_store_headers(make_response(jsonify({
+                        "error": f"Invalid action_plan_overrides['{ik}']: expected an action item object."
+                    }), 400))
+
+        merged_edited_sections = _merge_str_list_unique(
+            _merge_str_list_unique(existing.get("manual_edited_sections"), payload.get("manual_edited_sections")),
+            touched_sections,
+        )
+        merged_edited_action_ids = _merge_str_list_unique(
+            _merge_str_list_unique(existing.get("manual_edited_action_ids"), payload.get("manual_edited_action_ids")),
+            touched_action_ids,
+        )
+
+        pst_now = _current_pst_str()
+        editor_username = str(user.get("username") or "").strip()
+        editor_name = str(user.get("full_name") or editor_username).strip()
+        editor_role = str(user.get("role") or "").strip()
+        final_rev_status = req_rev_status or str(existing.get("revision_status") or "draft")
+        if final_rev_status == "finalized":
+            finalized_at_pst = pst_now if (req_rev_status == "finalized" or not existing.get("finalized_at_pst")) else str(existing.get("finalized_at_pst"))
+            finalized_by = editor_name if (req_rev_status == "finalized" or not existing.get("finalized_by")) else str(existing.get("finalized_by"))
+        else:
+            finalized_at_pst = ""
+            finalized_by = ""
+
+        key_fn = getattr(db_persistence, "make_semestral_narrative_key", None)
+        narrative_key = key_fn(program_code, academic_year, semester) if callable(key_fn) else f"{program_code.upper()}__{academic_year}__{semester}"
+
+        record = {
+            "narrative_key": narrative_key,
+            "program_code": program_code,
+            "academic_year": academic_year,
+            "semester": semester,
+            "revision_status": final_rev_status,
+            "synthesis_mode": str(existing.get("synthesis_mode") or payload.get("synthesis_mode") or "Deterministic Analytical Summary"),
+            "per_program_overrides": merged_per_program,
+            "per_course_overrides": merged_per_course,
+            "action_plan_overrides": merged_actions,
+            "manual_edited_sections": merged_edited_sections,
+            "manual_edited_action_ids": merged_edited_action_ids,
+            "edited_by_username": editor_username,
+            "edited_by_name": editor_name,
+            "edited_by_role": editor_role,
+            "created_at_pst": str(existing.get("created_at_pst") or pst_now),
+            "updated_at_pst": pst_now,
+            "finalized_at_pst": finalized_at_pst,
+            "finalized_by": finalized_by,
+        }
+        db_persistence.save_semestral_report_narrative_db(record)
+        refreshed = semestral_program_report.build_semestral_program_report(
+            program_code=program_code,
+            academic_year=academic_year,
+            semester=semester,
+            user=user,
+            force_refresh=False,
+            include_ai=False,
+        )
+        return _apply_no_store_headers(make_response(jsonify(refreshed), 200))
+    except PermissionError as pe:
+        return _apply_no_store_headers(make_response(jsonify({"error": str(pe)}), 403))
+    except Exception as exc:
+        app.logger.exception("Failed to save semestral program narrative overlay: %s", exc)
+        return _apply_no_store_headers(make_response(jsonify({"error": f"Failed to save narrative edits: {exc}"}), 500))
+
+
+@app.route("/api/reports/semestral-program/narrative/regenerate", methods=["POST"])
+def api_regenerate_semestral_program_narrative():
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(make_response(jsonify({"error": "Authentication required."}), 401))
+    csrf_err = _verify_semestral_report_csrf()
+    if csrf_err is not None:
+        return csrf_err
+    if str(user.get("role") or "").strip().lower() == "student":
+        return _apply_no_store_headers(make_response(jsonify({"error": "Forbidden: Students cannot regenerate Semestral Program Reports."}), 403))
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _apply_no_store_headers(make_response(jsonify({"error": "Invalid JSON body."}), 400))
+
+    program_code = str(payload.get("program_code") or payload.get("program") or "").strip()
+    academic_year = str(payload.get("academic_year") or payload.get("ay") or "").strip()
+    semester = str(payload.get("semester") or "").strip()
+    if not program_code or not academic_year or not semester:
+        return _apply_no_store_headers(make_response(jsonify({
+            "error": "program_code, academic_year, and semester are required."
+        }), 400))
+
+    allowed, reason = _check_semestral_narrative_edit_access(user, program_code)
+    if not allowed:
+        return _apply_no_store_headers(make_response(jsonify({"error": reason or "Forbidden."}), 403))
+
+    mode = str(payload.get("mode") or "preserve_edits").strip().lower()
+    if mode not in ("preserve_edits", "replace_all"):
+        return _apply_no_store_headers(make_response(jsonify({
+            "error": "Invalid mode. Expected 'preserve_edits' or 'replace_all'."
+        }), 400))
+    include_ai = _parse_bool_flag(payload.get("include_ai", False))
+
+    try:
+        import db_persistence
+        import semestral_narrative_engine
+
+        fresh_report = semestral_program_report.build_semestral_program_report(
+            program_code=program_code,
+            academic_year=academic_year,
+            semester=semester,
+            user=user,
+            force_refresh=True,
+            include_ai=include_ai,
+        )
+        existing_overlay = db_persistence.get_semestral_report_narrative_db(program_code, academic_year, semester) or {}
+        if not isinstance(existing_overlay, dict):
+            existing_overlay = {}
+
+        fresh_bundle = _extract_bundle_from_report(fresh_report)
+        regen_result = semestral_narrative_engine.merge_regenerated_narrative(
+            fresh_bundle,
+            existing_overlay,
+            mode=mode,
+        )
+        merged_overlay = _extract_merged_overlay_from_regen(regen_result, existing_overlay, fresh_bundle, mode)
+
+        pst_now = _current_pst_str()
+        editor_username = str(user.get("username") or "").strip()
+        editor_name = str(user.get("full_name") or editor_username).strip()
+        editor_role = str(user.get("role") or "").strip()
+        key_fn = getattr(db_persistence, "make_semestral_narrative_key", None)
+        narrative_key = key_fn(program_code, academic_year, semester) if callable(key_fn) else f"{program_code.upper()}__{academic_year}__{semester}"
+
+        record = {
+            "narrative_key": narrative_key,
+            "program_code": program_code,
+            "academic_year": academic_year,
+            "semester": semester,
+            "revision_status": "draft" if mode == "replace_all" else str(merged_overlay.get("revision_status") or "draft"),
+            "synthesis_mode": str(merged_overlay.get("synthesis_mode") or fresh_bundle.get("synthesis_mode") or "Deterministic Analytical Summary"),
+            "per_program_overrides": merged_overlay["per_program_overrides"],
+            "per_course_overrides": merged_overlay["per_course_overrides"],
+            "action_plan_overrides": merged_overlay["action_plan_overrides"],
+            "manual_edited_sections": merged_overlay["manual_edited_sections"],
+            "manual_edited_action_ids": merged_overlay["manual_edited_action_ids"],
+            "edited_by_username": editor_username,
+            "edited_by_name": editor_name,
+            "edited_by_role": editor_role,
+            "created_at_pst": str(existing_overlay.get("created_at_pst") or pst_now),
+            "updated_at_pst": pst_now,
+            "finalized_at_pst": "" if mode == "replace_all" else str(existing_overlay.get("finalized_at_pst") or ""),
+            "finalized_by": "" if mode == "replace_all" else str(existing_overlay.get("finalized_by") or ""),
+        }
+        db_persistence.save_semestral_report_narrative_db(record)
+
+        refreshed = semestral_program_report.build_semestral_program_report(
+            program_code=program_code,
+            academic_year=academic_year,
+            semester=semester,
+            user=user,
+            force_refresh=False,
+            include_ai=False,
+        )
+        # Preserve freshly generated AI synthesis content/note in response without re-calling Gemini
+        if include_ai and fresh_bundle.get("synthesis_mode") == "AI-Enhanced Synthesis":
+            if isinstance(refreshed.get("narrative_meta"), dict):
+                refreshed["narrative_meta"]["synthesis_mode"] = fresh_bundle["synthesis_mode"]
+                refreshed["narrative_meta"]["synthesis_note"] = fresh_bundle.get("synthesis_note") or refreshed["narrative_meta"].get("synthesis_note")
+        return _apply_no_store_headers(make_response(jsonify(refreshed), 200))
+    except PermissionError as pe:
+        return _apply_no_store_headers(make_response(jsonify({"error": str(pe)}), 403))
+    except Exception as exc:
+        app.logger.exception("Failed to regenerate semestral program narrative: %s", exc)
+        return _apply_no_store_headers(make_response(jsonify({"error": f"Failed to regenerate narrative: {exc}"}), 500))
 
 
 # =========================================================================

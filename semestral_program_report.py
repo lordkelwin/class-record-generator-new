@@ -10,13 +10,14 @@ with strict 3-tier RBAC scoping:
   - college leader -> scope="college" (qa_head, associate_dean, dean, admin, staff; includes "ALL")
 
 White-paper exporters (zero theme bleed):
-  - export_semestral_report_pdf(report)  -> bytes (fpdf2, Latin-1 sanitized)
-  - export_semestral_report_docx(report) -> bytes (python-docx)
-  - export_semestral_report_xlsx(report) -> bytes (openpyxl, 5 sheets)
+  - export_semestral_report_pdf(report, chart_images=None)     -> bytes (fpdf2, Latin-1 sanitized)
+  - export_semestral_report_docx(report, chart_images=None)    -> bytes (python-docx)
+  - export_semestral_report_xlsx(report, export_scope="full")  -> bytes (openpyxl, 9 sheets full / 3 action_plan)
 """
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import logging
@@ -45,6 +46,12 @@ DEFAULT_SEMESTERS: List[str] = ["1st Semester", "2nd Semester", "Midyear Term"]
 TRANSMUTED_BRACKETS: List[str] = list(grade_analytics_engine.TRANSMUTED_BRACKETS)
 
 COLLEGE_OVERSIGHT_ROLES: Set[str] = {"qa_head", "associate_dean", "dean", "admin", "staff"}
+NARRATIVE_OVERSIGHT_EDIT_ROLES: Set[str] = {"qa_head", "associate_dean", "dean", "admin"}
+CHART_IMAGE_KEYS: Tuple[str, ...] = ("pgo_attainment", "course_clo_stacked", "data_coverage")
+MAX_CHART_IMAGE_BYTES = 2 * 1024 * 1024  # 2 MB per decoded PNG
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+SYNTHESIS_MODE_AI = "AI-Enhanced Synthesis"
+SYNTHESIS_MODE_DETERMINISTIC = "Deterministic Analytical Summary"
 
 _PROGRAM_DISPLAY_LABELS: Dict[str, str] = {
     p["code"]: p["label"] for p in getattr(cdio_iga_engine, "PROGRAM_DISPLAY_CATALOG", [])
@@ -88,6 +95,141 @@ def _latin1(val: Any) -> str:
         text = text.replace(src, dst)
     text = re.sub(r"[\r\n\t]+", " ", text)
     return text.encode("latin-1", "replace").decode("latin-1")
+
+
+def _latin1_multiline(val: Any) -> str:
+    """Sanitizes multi-line text for fpdf2 Latin-1 Helvetica while preserving paragraph breaks."""
+    if val is None:
+        return ""
+    lines = re.split(r"\r?\n", str(val))
+    cleaned = [_latin1(line).strip() if line.strip() else "" for line in lines]
+    # Collapse runs of more than 1 blank line
+    out: List[str] = []
+    prev_blank = False
+    for line in cleaned:
+        is_blank = (line == "")
+        if is_blank and prev_blank:
+            continue
+        out.append(line)
+        prev_blank = is_blank
+    return "\n".join(out).strip()
+
+
+def _plain_prose(val: Any) -> str:
+    """Strips lightweight markdown markers for clean institutional print prose."""
+    text = "" if val is None else str(val)
+    text = re.sub(r"\*\*(.*?)\*\*", r"\1", text)
+    text = re.sub(r"(?m)^#{1,6}\s+", "", text)
+    return text.strip()
+
+
+def _decode_chart_images_png(chart_images: Optional[Dict[str, Any]]) -> Dict[str, bytes]:
+    """
+    Validates and decodes up to 3 PNG chart images (raw bytes or base64 PNG data URLs).
+    Allowed keys: 'pgo_attainment', 'course_clo_stacked', 'data_coverage'. Max 2 MB each.
+    """
+    decoded: Dict[str, bytes] = {}
+    if not isinstance(chart_images, dict):
+        return decoded
+
+    for key in CHART_IMAGE_KEYS:
+        if key not in chart_images or len(decoded) >= 3:
+            continue
+        raw_val = chart_images.get(key)
+        raw_bytes: Optional[bytes] = None
+        if isinstance(raw_val, (bytes, bytearray)):
+            raw_bytes = bytes(raw_val)
+        elif isinstance(raw_val, str):
+            s = raw_val.strip()
+            if not s:
+                continue
+            if s.lower().startswith("data:image/png;base64,"):
+                b64_part = s.split(",", 1)[1].strip()
+                try:
+                    raw_bytes = base64.b64decode(b64_part, validate=True)
+                except Exception as exc:
+                    logger.debug("Invalid base64 PNG for chart '%s': %s", key, exc)
+                    continue
+            else:
+                # Reject non-PNG data URLs or arbitrary strings
+                logger.debug("Rejected non-PNG data URL for chart '%s'", key)
+                continue
+        else:
+            continue
+
+        if not raw_bytes or len(raw_bytes) > MAX_CHART_IMAGE_BYTES:
+            logger.debug("Chart '%s' rejected due to empty or oversized payload (%s bytes)", key, len(raw_bytes or b""))
+            continue
+        if not raw_bytes.startswith(_PNG_SIGNATURE):
+            logger.debug("Chart '%s' rejected: missing PNG magic signature", key)
+            continue
+        decoded[key] = raw_bytes
+    return decoded
+
+
+def _resolve_report_charts_png(
+    report: Dict[str, Any],
+    chart_images: Optional[Dict[str, Any]] = None,
+) -> Dict[str, bytes]:
+    """Uses validated caller-supplied chart PNGs and falls back to semestral_narrative_engine."""
+    resolved = _decode_chart_images_png(chart_images)
+    if len(resolved) == len(CHART_IMAGE_KEYS):
+        return resolved
+    try:
+        import semestral_narrative_engine
+        gen_fn = getattr(semestral_narrative_engine, "render_semestral_charts_png", None)
+        if callable(gen_fn):
+            generated = gen_fn(report) or {}
+            gen_valid = _decode_chart_images_png(generated)
+            for k, v in gen_valid.items():
+                resolved.setdefault(k, v)
+    except Exception as exc:
+        logger.debug("Fallback chart generation unavailable: %s", exc)
+    return resolved
+
+
+def can_user_edit_semestral_narrative(
+    user: Optional[Dict[str, Any]],
+    program_code: str,
+) -> Tuple[bool, str]:
+    """
+    Strict RBAC check for editing/finalizing/regenerating semestral report narratives.
+    Returns (allowed, reason).
+      - Oversight roles (qa_head, associate_dean, dean, admin) -> allowed for any program (incl. ALL)
+      - program_head -> allowed strictly for assigned program codes (NEVER 'ALL')
+      - faculty, student, staff without oversight role -> denied
+    """
+    if not isinstance(user, dict) or not user.get("username"):
+        return False, "Authentication required to edit semestral report narratives."
+
+    base_role = str(user.get("role") or "").strip().lower()
+    if base_role == "student":
+        return False, "Forbidden: Students cannot edit semestral report narratives."
+
+    merged_roles = _user_merged_roles(user)
+    req_raw = str(program_code or "").strip()
+    if not req_raw or req_raw.upper() == "ALL":
+        req_prog = "ALL"
+    else:
+        req_prog = cdio_iga_engine.normalize_program_bs(req_raw)
+
+    if merged_roles.intersection(NARRATIVE_OVERSIGHT_EDIT_ROLES):
+        return True, "Authorized via college QA/leadership oversight role."
+
+    if "program_head" in merged_roles:
+        raw_progs = [p for p in (user.get("program_codes") or []) if str(p).strip() and str(p).strip() != "*"]
+        allowed: List[str] = []
+        for p in raw_progs:
+            cp = cdio_iga_engine.normalize_program_bs(p)
+            if cp and cp != "ALL" and cp not in allowed:
+                allowed.append(cp)
+        if req_prog == "ALL":
+            return False, "Forbidden: Program Heads cannot edit College-Wide (ALL) narratives; select an assigned program."
+        if req_prog in allowed:
+            return True, f"Authorized as Program Head for {req_prog}."
+        return False, f"Forbidden: Program Head is not authorized to edit narratives for '{req_prog}'."
+
+    return False, "Forbidden: Only Program Heads (for their assigned program), QA Head, Associate Dean, Dean, or Admin can edit narratives."
 
 
 def _normalize_academic_year(raw: str) -> str:
@@ -318,6 +460,7 @@ def _invalidate_live_caches() -> None:
         "invalidate_archived_cqi_cache",
         "invalidate_students_cache",
         "invalidate_manual_grades_cache",
+        "invalidate_semestral_narratives_cache",
     )
     for mod in modules:
         for fn_name in inv_names:
@@ -573,6 +716,106 @@ def _compute_avg_afg(doc: Dict[str, Any]) -> Tuple[Optional[float], List[float]]
     return avg, vals
 
 
+def _safe_load_archived_cqi_cycles(program_code: str) -> List[Dict[str, Any]]:
+    """Loads archived CQI cycles strictly read-only when available; returns [] on missing table/errors."""
+    try:
+        import db_persistence
+        use_fb = bool(db_persistence._use_firebase())
+        if not use_fb:
+            conn_fn = getattr(db_persistence, "_open_readonly_sqlite_connection", None)
+            if callable(conn_fn):
+                conn = conn_fn()
+                if conn is None:
+                    return []
+                try:
+                    tbl = conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name='archived_cqi_cycles'"
+                    ).fetchone()
+                    if not tbl:
+                        return []
+                finally:
+                    conn.close()
+        prog_arg = None if (not program_code or str(program_code).strip().upper() == "ALL") else program_code
+        return list(db_persistence.list_archived_cqi_cycles_db(program=prog_arg) or [])
+    except Exception as exc:
+        logger.debug("Archived CQI cycles load skipped: %s", exc)
+        return []
+
+
+def _count_approved_loas_for_scope(
+    resolved_program: str,
+    norm_ay: str,
+    norm_sem: str,
+) -> int:
+    """Counts non-revoked approved student LOA records matching the selected (program, AY, semester)."""
+    try:
+        import db_persistence
+        list_fn = getattr(db_persistence, "list_student_loa_records_db", None)
+        if not callable(list_fn):
+            return 0
+        records = list_fn(include_revoked=False) or []
+    except Exception as exc:
+        logger.debug("LOA records lookup skipped for standing rollup: %s", exc)
+        return 0
+
+    req_prog = str(resolved_program or "ALL").strip().upper()
+    if req_prog != "ALL":
+        req_prog = cdio_iga_engine.normalize_program_bs(req_prog)
+    req_ay = _normalize_academic_year(norm_ay) if norm_ay else "ALL"
+    req_sem = _normalize_semester(norm_sem) if norm_sem else "ALL"
+
+    excluded_statuses = {"pending", "rejected", "denied", "revoked", "cancelled", "canceled", "withdrawn", "draft"}
+    seen_ids: Set[str] = set()
+    count = 0
+
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("is_revoked"):
+            continue
+        loa_status = str(rec.get("loa_status") or "").strip().lower()
+        if loa_status in excluded_statuses:
+            continue
+
+        rec_prog_raw = str(rec.get("program_code") or "").strip()
+        if req_prog != "ALL":
+            rec_prog = cdio_iga_engine.normalize_program_bs(rec_prog_raw) if rec_prog_raw else ""
+            if rec_prog != req_prog:
+                continue
+
+        if req_ay != "ALL" or req_sem != "ALL":
+            term_match = False
+            rec_ay = _normalize_academic_year(str(rec.get("academic_year") or ""))
+            rec_sem = _normalize_semester(str(rec.get("semester") or ""))
+            if (req_ay == "ALL" or rec_ay == req_ay) and (req_sem == "ALL" or rec_sem == req_sem):
+                term_match = True
+            if not term_match:
+                for ct in (rec.get("covered_terms") or []):
+                    if isinstance(ct, dict):
+                        ct_ay = _normalize_academic_year(str(ct.get("academic_year") or ct.get("ay") or ""))
+                        ct_sem = _normalize_semester(str(ct.get("semester") or ct.get("term") or ""))
+                        if (req_ay == "ALL" or ct_ay == req_ay) and (req_sem == "ALL" or ct_sem == req_sem):
+                            term_match = True
+                            break
+                    elif isinstance(ct, str) and ct.strip():
+                        ct_low = ct.lower()
+                        ay_ok = (req_ay == "ALL") or (req_ay.lower() in ct_low)
+                        sem_ok = (req_sem == "ALL") or (req_sem.lower() in ct_low)
+                        if ay_ok and sem_ok:
+                            term_match = True
+                            break
+            if not term_match:
+                continue
+
+        loa_id = str(rec.get("loa_id") or "").strip()
+        if loa_id:
+            if loa_id in seen_ids:
+                continue
+            seen_ids.add(loa_id)
+        count += 1
+    return count
+
+
 def _build_student_standing_rollup(
     user: Dict[str, Any],
     resolved_program: str,
@@ -582,8 +825,9 @@ def _build_student_standing_rollup(
 ) -> Dict[str, Any]:
     """
     Computes Section 8 live student standing & delinquency rollup via lazy import
-    to avoid circular imports with student_monitoring_engine.
+    to avoid circular imports with student_monitoring_engine, enriched with approved_loa_count.
     """
+    approved_loa_count = _count_approved_loas_for_scope(resolved_program, norm_ay, norm_sem)
     try:
         import student_monitoring_engine
 
@@ -607,6 +851,7 @@ def _build_student_standing_rollup(
             "probation": int(kpis.get("probation") or 0),
             "dismissal": int(kpis.get("dismissal") or 0),
             "residency_alert": int(kpis.get("residency_alert") or 0),
+            "approved_loa_count": approved_loa_count,
             "includes_manual_grades": True,
             "status": (
                 "Live (Includes Class Records & Manual TOR Entries)"
@@ -627,6 +872,7 @@ def _build_student_standing_rollup(
         "probation": 0,
         "dismissal": 0,
         "residency_alert": 0,
+        "approved_loa_count": approved_loa_count,
         "includes_manual_grades": True,
         "status": "Unavailable",
     }
@@ -689,6 +935,7 @@ def build_semestral_program_report(
     user: Dict[str, Any],
     courses: Optional[List[Dict[str, Any]]] = None,
     force_refresh: bool = True,
+    include_ai: bool = False,
 ) -> Dict[str, Any]:
     """
     Consolidates all 8 cross-source sections strictly read-only for the requested
@@ -790,6 +1037,8 @@ def build_semestral_program_report(
     cqi_revisit_counts: Counter[str] = Counter()
 
     course_rows: List[Dict[str, Any]] = []
+    uploads_by_course: Dict[str, List[Dict[str, Any]]] = {}
+    attendance_by_course: Dict[str, List[Dict[str, Any]]] = {}
     missing_summary: Dict[str, int] = {
         "syllabus_pending": 0,
         "mid02_pending": 0,
@@ -924,6 +1173,8 @@ def build_semestral_program_report(
 
         # --- Section 4: Attendance Summary ---
         sessions = _safe_load_attendance_sessions(doc)
+        if cid:
+            attendance_by_course[cid] = list(sessions) if isinstance(sessions, list) else []
         if sessions:
             try:
                 att_sum = attendance_engine.build_course_attendance_summary(doc, sessions)
@@ -1000,6 +1251,8 @@ def build_semestral_program_report(
 
         # --- Section 6: CDIO & IGA Rollups + Uploads fetch ---
         uploads_list = _safe_load_assessment_uploads(doc)
+        if cid:
+            uploads_by_course[cid] = list(uploads_list) if isinstance(uploads_list, list) else []
         try:
             ci_rep = cdio_iga_engine.compute_course_cdio_iga_report(doc, assessment_uploads=uploads_list)
             has_ci_scores = False
@@ -1267,7 +1520,7 @@ def build_semestral_program_report(
     generated_by = str(user.get("full_name") or user.get("username") or "Academic User").strip()
     data_as_of_pst = _format_data_as_of_pst()
 
-    return {
+    report: Dict[str, Any] = {
         "program_code": req_prog,
         "program_label": _program_label(req_prog),
         "academic_year": req_ay,
@@ -1290,13 +1543,256 @@ def build_semestral_program_report(
         "missing_sources_summary": missing_summary,
     }
 
+    # --- Narrative Engine & Persistent Manual-Edit Overlay Integration ---
+    can_edit_narrative, _ = can_user_edit_semestral_narrative(user, req_prog)
+    narrative_key = f"{req_prog.strip().upper()}__{req_ay.strip()}__{req_sem.strip()}"
+    saved_overlay: Optional[Dict[str, Any]] = None
+    try:
+        import db_persistence
+        key_fn = getattr(db_persistence, "make_semestral_narrative_key", None)
+        if callable(key_fn):
+            narrative_key = str(key_fn(req_prog, req_ay, req_sem))
+        get_ov_fn = getattr(db_persistence, "get_semestral_report_narrative_db", None)
+        if callable(get_ov_fn):
+            saved_overlay = get_ov_fn(req_prog, req_ay, req_sem)
+    except Exception as exc:
+        logger.debug("Semestral narrative overlay load skipped (non-fatal): %s", exc)
+        saved_overlay = None
+
+    archived_cqi_cycles = _safe_load_archived_cqi_cycles(req_prog)
+
+    bundle: Dict[str, Any] = {}
+    try:
+        import semestral_narrative_engine
+
+        raw_bundle = semestral_narrative_engine.build_semestral_narrative_bundle(
+            report,
+            filtered_courses=filtered_courses,
+            all_courses=all_courses,
+            archived_cqi_cycles=archived_cqi_cycles,
+            uploads_by_course=uploads_by_course,
+            attendance_by_course=attendance_by_course,
+            include_ai=bool(include_ai),
+        )
+        if isinstance(raw_bundle, dict):
+            merged_bundle = semestral_narrative_engine.apply_narrative_overlay(raw_bundle, saved_overlay)
+            bundle = merged_bundle if isinstance(merged_bundle, dict) else raw_bundle
+    except Exception as exc:
+        logger.warning("Semestral narrative bundle generation unavailable (fallback active): %s", exc)
+        bundle = {}
+
+    descriptive_report = bundle.get("descriptive_report") if isinstance(bundle.get("descriptive_report"), dict) else {}
+    descriptive_report = {
+        "per_program": list(descriptive_report.get("per_program") or []),
+        "per_course": list(descriptive_report.get("per_course") or []),
+    }
+
+    action_plan = bundle.get("action_plan") if isinstance(bundle.get("action_plan"), dict) else {}
+    action_plan = {
+        "program_items": list(action_plan.get("program_items") or []),
+        "course_items": list(action_plan.get("course_items") or []),
+        "all_items": list(action_plan.get("all_items") or []),
+        "counts_by_priority": dict(action_plan.get("counts_by_priority") or {}),
+        "counts_by_status": dict(action_plan.get("counts_by_status") or {}),
+    }
+
+    pgo_pi_evaluation = bundle.get("pgo_pi_evaluation") if isinstance(bundle.get("pgo_pi_evaluation"), dict) else {}
+    pgo_pi_evaluation = {
+        "pgos": list(pgo_pi_evaluation.get("pgos") or []),
+        "pis": list(pgo_pi_evaluation.get("pis") or []),
+        "unmapped_pgos": list(pgo_pi_evaluation.get("unmapped_pgos") or []),
+        "unmapped_pis": list(pgo_pi_evaluation.get("unmapped_pis") or []),
+        "coverage_summary": dict(pgo_pi_evaluation.get("coverage_summary") or {}),
+    }
+
+    data_completeness_register = (
+        bundle.get("data_completeness_register")
+        if isinstance(bundle.get("data_completeness_register"), dict)
+        else {"rows": [], "overall": {}}
+    )
+
+    overlay_meta = bundle.get("overlay_meta") if isinstance(bundle.get("overlay_meta"), dict) else {}
+    ov_src = saved_overlay if isinstance(saved_overlay, dict) else {}
+    synthesis_mode = str(bundle.get("synthesis_mode") or SYNTHESIS_MODE_DETERMINISTIC)
+    synthesis_note = str(bundle.get("synthesis_note") or "")
+    manual_edited_sections = list(overlay_meta.get("manual_edited_sections") or ov_src.get("manual_edited_sections") or [])
+    manual_edited_action_ids = list(overlay_meta.get("manual_edited_action_ids") or ov_src.get("manual_edited_action_ids") or [])
+    has_manual_edits = bool(
+        overlay_meta.get("has_manual_edits")
+        if "has_manual_edits" in overlay_meta
+        else (manual_edited_sections or manual_edited_action_ids)
+    )
+
+    report["narrative_key"] = narrative_key
+    report["descriptive_report"] = descriptive_report
+    report["action_plan"] = action_plan
+    report["pgo_pi_evaluation"] = pgo_pi_evaluation
+    report["data_completeness_register"] = data_completeness_register
+    report["narrative_meta"] = {
+        "narrative_key": narrative_key,
+        "synthesis_mode": synthesis_mode,
+        "synthesis_note": synthesis_note,
+        "has_manual_edits": has_manual_edits,
+        "manual_edited_sections": manual_edited_sections,
+        "manual_edited_action_ids": manual_edited_action_ids,
+        "revision_status": str(overlay_meta.get("revision_status") or ov_src.get("revision_status") or "draft"),
+        "edited_by_name": str(overlay_meta.get("edited_by_name") or ov_src.get("edited_by_name") or ""),
+        "edited_by_role": str(overlay_meta.get("edited_by_role") or ov_src.get("edited_by_role") or ""),
+        "updated_at_pst": str(overlay_meta.get("updated_at_pst") or ov_src.get("updated_at_pst") or ""),
+        "finalized_at_pst": str(overlay_meta.get("finalized_at_pst") or ov_src.get("finalized_at_pst") or ""),
+        "can_edit_narrative": bool(can_edit_narrative),
+    }
+
+    return report
+
+
+# ---------------------------------------------------------------------------
+# White-Paper Exporter Shared Helpers
+# ---------------------------------------------------------------------------
+
+_CHART_CAPTIONS: List[Tuple[str, str]] = [
+    ("pgo_attainment", "Figure 1. Program Graduate Outcome (PGO) Attainment vs. Target"),
+    ("course_clo_stacked", "Figure 2. Per-Course CLO Attainment Breakdown (Met / Near Target / Not Met / Pending)"),
+    ("data_coverage", "Figure 3. Data Completeness & Compliance Coverage Across Offered Courses"),
+]
+
+_PROSE_SUBSECTION_FALLBACK_TITLES: Dict[str, str] = {
+    "executive_overview": "Executive Overview",
+    "clo_performance": "CLO Performance Analysis",
+    "pgo_pi_evaluation": "PGO & PI Evaluation",
+    "systemic_risks": "Systemic Risks & Prerequisite Bottlenecks",
+    "longitudinal_cqi": "Longitudinal Trends & CQI Follow-Through",
+    "data_transparency": "Data Completeness & Transparency",
+    "context": "Course Context & Offering Profile",
+    "grade_summary": "Grade Distribution Summary",
+    "clo_analysis": "CLO-by-CLO Attainment Analysis",
+    "pgo_pi_contribution": "Contribution to PGO & PI Attainment",
+    "root_cause": "Root-Cause Analysis (Observed vs. Tentative)",
+}
+
+
+def _fmt_pct(val: Any) -> str:
+    if val is None or val == "":
+        return "N/A"
+    try:
+        return f"{float(val):.1f}%"
+    except (TypeError, ValueError):
+        return str(val)
+
+
+def _fmt_signed_gap(val: Any) -> str:
+    if val is None or val == "":
+        return "N/A"
+    try:
+        fv = float(val)
+        return f"{fv:+.1f}%"
+    except (TypeError, ValueError):
+        return str(val)
+
+
+def _safe_str(val: Any, default: str = "") -> str:
+    if val is None:
+        return default
+    s = str(val).strip()
+    return s if s else default
+
+
+def _format_aligned_tags(item: Dict[str, Any]) -> str:
+    parts: List[str] = []
+    for k, label in (
+        ("aligned_pis", "PI"),
+        ("pis", "PI"),
+        ("aligned_pgos", "PGO"),
+        ("pgos", "PGO"),
+        ("aligned_igas", "IGA"),
+        ("igas", "IGA"),
+        ("aligned_cdios", "CDIO"),
+        ("cdios", "CDIO"),
+    ):
+        raw = item.get(k)
+        if isinstance(raw, list) and raw:
+            txt = ", ".join(str(x).strip() for x in raw if str(x).strip())
+            if txt and f"{label}: {txt}" not in parts:
+                parts.append(f"{label}: {txt}")
+        elif isinstance(raw, str) and raw.strip():
+            entry = f"{label}: {raw.strip()}"
+            if entry not in parts:
+                parts.append(entry)
+    return " | ".join(parts) if parts else (str(item.get("aligned_tags") or "").strip() or "-")
+
+
+def _extract_signatory_rows(report: Dict[str, Any]) -> List[Tuple[str, str, str]]:
+    """
+    Returns formal signatory slots: (Role Header, Printed Name, Approval/Date Note).
+    Signature image slots are strictly left blank unless formally signed/approved.
+    """
+    meta = report.get("narrative_meta") if isinstance(report.get("narrative_meta"), dict) else {}
+    rev_status = str(meta.get("revision_status") or "draft").strip().lower()
+    is_finalized = (rev_status == "finalized")
+    gen_by = _safe_str(report.get("generated_by"), "Faculty / Coordinator")
+    edited_by = _safe_str(meta.get("edited_by_name"), "")
+    fin_at = _safe_str(meta.get("finalized_at_pst"), "")
+    prog_code = _safe_str(report.get("program_code"), "ALL")
+
+    ph_note = f"Finalized: {fin_at}" if (is_finalized and fin_at and prog_code != "ALL") else "Date: ________________"
+    dean_note = f"Approved: {fin_at}" if (is_finalized and fin_at and prog_code == "ALL") else "Date: ________________"
+    return [
+        ("PREPARED BY", gen_by, f"Date: {_safe_str(report.get('data_as_of_pst'), '________________')}"),
+        ("REVIEWED BY (PROGRAM HEAD)", edited_by if (is_finalized and "program" in str(meta.get("edited_by_role") or "").lower()) else "______________________________", ph_note),
+        ("NOTED BY (QA HEAD)", "______________________________", "Date: ________________"),
+        ("APPROVED BY (DEAN)", "______________________________", dean_note),
+    ]
+
+
+def _compute_action_counts(items: List[Dict[str, Any]]) -> Tuple[Dict[str, int], Dict[str, int]]:
+    prio: Counter[str] = Counter()
+    stat: Counter[str] = Counter()
+    for it in items:
+        if not isinstance(it, dict) or it.get("deleted"):
+            continue
+        p = _safe_str(it.get("priority"), "Unspecified")
+        s = _safe_str(it.get("status"), "Planned")
+        prio[p] += 1
+        stat[s] += 1
+    return dict(prio), dict(stat)
+
+
+def _completeness_overall_pairs(dcr: Dict[str, Any]) -> List[Tuple[str, str]]:
+    overall = dcr.get("overall") if isinstance(dcr.get("overall"), dict) else {}
+    pairs: List[Tuple[str, str]] = []
+    for k, v in overall.items():
+        if k == "labels" and isinstance(v, dict):
+            continue
+        label = str(k).replace("_", " ").title()
+        if isinstance(v, dict):
+            if "completed" in v and "total" in v:
+                pct = f" ({v['pct']:.1f}%)" if isinstance(v.get("pct"), (int, float)) else ""
+                pairs.append((label, f"{v['completed']} of {v['total']}{pct}"))
+            else:
+                pairs.append((label, "; ".join(f"{str(sk).replace('_', ' ').title()}: {sv}" for sk, sv in v.items())))
+        else:
+            pairs.append((label, str(v)))
+    return pairs
+
+
+def _completeness_cell_str(row: Dict[str, Any], key: str) -> str:
+    val = row.get(key)
+    if isinstance(val, dict):
+        return _safe_str(val.get("label") or val.get("status") or val.get("summary"), "-")
+    if isinstance(val, bool):
+        return "Complete" if val else "Pending"
+    return _safe_str(val, "-")
+
 
 # ---------------------------------------------------------------------------
 # White-Paper Exporter 1: PDF (fpdf2, Latin-1 sanitized)
 # ---------------------------------------------------------------------------
 
-def export_semestral_report_pdf(report: Dict[str, Any]) -> bytes:
-    """Renders a clean white-paper institutional PDF report (zero dark-theme bleed)."""
+def export_semestral_report_pdf(
+    report: Dict[str, Any],
+    chart_images: Optional[Dict[str, Any]] = None,
+) -> bytes:
+    """Renders a pure white-paper institutional PDF report (zero dark-theme bleed)."""
     from fpdf import FPDF
 
     prog_lbl = _latin1(report.get("program_label") or report.get("program_code") or "ALL")
@@ -1305,63 +1801,156 @@ def export_semestral_report_pdf(report: Dict[str, Any]) -> bytes:
     data_as_of_pst = _latin1(report.get("data_as_of_pst") or report.get("generated_at_pst") or _format_data_as_of_pst())
     gen_by = _latin1(report.get("generated_by") or "Academic User")
 
+    nmeta = report.get("narrative_meta") if isinstance(report.get("narrative_meta"), dict) else {}
+    synthesis_mode = _safe_str(nmeta.get("synthesis_mode"), SYNTHESIS_MODE_DETERMINISTIC)
+    synthesis_note = _safe_str(nmeta.get("synthesis_note"), "")
+    revision_status = _safe_str(nmeta.get("revision_status"), "draft").title()
+    has_manual_edits = bool(nmeta.get("has_manual_edits"))
+
     class _SemestralPDF(FPDF):
         def header(self):
-            self.set_font("Helvetica", "B", 10)
+            self.set_font("Helvetica", "B", 9.5)
             self.set_text_color(15, 23, 42)
-            self.cell(0, 5, "UNIVERSITY OF SOUTHEASTERN PHILIPPINES", align="C", new_x="LMARGIN", new_y="NEXT")
-            self.set_font("Helvetica", "", 8)
+            self.cell(0, 4.6, "UNIVERSITY OF SOUTHEASTERN PHILIPPINES", align="C", new_x="LMARGIN", new_y="NEXT")
+            self.set_font("Helvetica", "", 7.5)
             self.set_text_color(71, 85, 105)
-            self.cell(0, 4, "COLLEGE OF ENGINEERING  |  OUTCOMES-BASED EDUCATION QUALITY ASSURANCE", align="C", new_x="LMARGIN", new_y="NEXT")
-            self.set_font("Helvetica", "B", 11)
+            self.cell(0, 3.8, "COLLEGE OF ENGINEERING  |  OUTCOMES-BASED EDUCATION QUALITY ASSURANCE", align="C", new_x="LMARGIN", new_y="NEXT")
+            self.set_font("Helvetica", "B", 10.5)
             self.set_text_color(30, 58, 138)
-            self.cell(0, 6, "SEMESTRAL PROGRAM CONSOLIDATED REPORT", align="C", new_x="LMARGIN", new_y="NEXT")
+            self.cell(0, 5.2, "SEMESTRAL PROGRAM CONSOLIDATED REPORT", align="C", new_x="LMARGIN", new_y="NEXT")
             self.set_draw_color(203, 213, 225)
-            self.set_line_width(0.4)
+            self.set_line_width(0.35)
             w = self.w - self.l_margin - self.r_margin
-            self.line(self.l_margin, self.get_y() + 1.5, self.l_margin + w, self.get_y() + 1.5)
-            self.ln(4)
+            self.line(self.l_margin, self.get_y() + 1.2, self.l_margin + w, self.get_y() + 1.2)
+            self.ln(3.2)
 
         def footer(self):
-            self.set_y(-12)
-            self.set_font("Helvetica", "I", 7)
+            self.set_y(-11)
+            self.set_font("Helvetica", "I", 6.8)
             self.set_text_color(100, 116, 139)
-            self.cell(0, 5, _latin1(f"USeP CoE Semestral Report | {prog_lbl} | {sem_lbl} AY {ay_lbl} | Page {self.page_no()}/{{nb}}"), align="C")
+            self.cell(
+                0,
+                4.5,
+                _latin1(f"USeP CoE Semestral Report | {prog_lbl} | {sem_lbl} AY {ay_lbl} | {synthesis_mode} | Page {self.page_no()}/{{nb}}"),
+                align="C",
+            )
 
     pdf = _SemestralPDF(orientation="P", unit="mm", format="A4")
-    pdf.set_auto_page_break(auto=True, margin=16)
+    pdf.set_auto_page_break(auto=True, margin=15)
     pdf.alias_nb_pages()
     pdf.add_page()
 
+    def _usable_w() -> float:
+        return pdf.w - pdf.l_margin - pdf.r_margin
+
+    def _ensure_space(needed_mm: float, orientation: Optional[str] = None):
+        if pdf.get_y() + needed_mm > pdf.page_break_trigger:
+            pdf.add_page(orientation=orientation) if orientation else pdf.add_page()
+
     def _section_heading(num: str, title: str):
-        pdf.ln(3)
+        _ensure_space(16)
+        pdf.ln(2.5)
         pdf.set_fill_color(241, 245, 249)
         pdf.set_draw_color(30, 58, 138)
-        pdf.set_font("Helvetica", "B", 9.5)
+        pdf.set_line_width(0.8)
+        pdf.set_font("Helvetica", "B", 9.2)
         pdf.set_text_color(30, 58, 138)
-        pdf.cell(0, 6.5, _latin1(f"  {num}. {title}"), border="L", fill=True, new_x="LMARGIN", new_y="NEXT")
+        prefix = f"  {num}. {title}" if num else f"  {title}"
+        pdf.cell(0, 6.2, _latin1(prefix), border="L", fill=True, new_x="LMARGIN", new_y="NEXT")
+        pdf.set_line_width(0.2)
+        pdf.ln(1.3)
+
+    def _sub_heading(title: str, badge: str = ""):
+        _ensure_space(10)
         pdf.ln(1.5)
+        pdf.set_font("Helvetica", "B", 8.2)
+        pdf.set_text_color(15, 23, 42)
+        label = f"{title}  [{badge}]" if badge else title
+        pdf.cell(0, 4.8, _latin1(label), new_x="LMARGIN", new_y="NEXT")
+        pdf.set_draw_color(226, 232, 240)
+        pdf.line(pdf.l_margin, pdf.get_y(), pdf.l_margin + _usable_w(), pdf.get_y())
+        pdf.ln(0.9)
 
     def _kv_row(pairs: List[Tuple[str, str]]):
-        usable_w = pdf.w - pdf.l_margin - pdf.r_margin
-        cell_w = usable_w / max(len(pairs), 1)
+        _ensure_space(6.5)
+        cell_w = _usable_w() / max(len(pairs), 1)
         pdf.set_text_color(15, 23, 42)
         for label, val in pairs:
             pdf.set_fill_color(248, 250, 252)
             pdf.set_draw_color(226, 232, 240)
-            pdf.set_font("Helvetica", "B", 7.5)
+            pdf.set_font("Helvetica", "B", 7.2)
             pdf.cell(cell_w, 5, _latin1(f"{label}: {val}"), border=1, fill=True)
         pdf.ln()
 
-    # Meta header block
-    pdf.set_font("Helvetica", "", 8)
+    def _prose_block(text: Any):
+        clean = _latin1_multiline(_plain_prose(text))
+        if not clean:
+            pdf.set_font("Helvetica", "I", 7.2)
+            pdf.set_text_color(100, 116, 139)
+            pdf.multi_cell(_usable_w(), 4.0, "No narrative text recorded for this section.")
+            return
+        pdf.set_font("Helvetica", "", 7.6)
+        pdf.set_text_color(30, 41, 59)
+        pdf.set_x(pdf.l_margin)
+        pdf.multi_cell(_usable_w(), 4.1, clean)
+        pdf.ln(0.8)
+
+    def _draw_table_row(vals: List[str], widths: List[float], line_h: float = 3.8, fill: bool = False, font_size: float = 6.3, bold: bool = False, aligns: Optional[List[str]] = None):
+        # Compute wrapped height safely using dry_run
+        pdf.set_font("Helvetica", "B" if bold else "", font_size)
+        max_lines = 1
+        safe_vals = [_latin1_multiline(v) for v in vals]
+        for txt, w in zip(safe_vals, widths):
+            if not txt:
+                continue
+            lines = pdf.multi_cell(max(w - 1.2, 2.0), line_h, txt, dry_run=True, output="LINES")
+            if isinstance(lines, list):
+                max_lines = max(max_lines, len(lines))
+        row_h = max(line_h + 1.2, max_lines * line_h + 1.0)
+        if pdf.get_y() + row_h > pdf.page_break_trigger:
+            pdf.add_page()
+            pdf.set_font("Helvetica", "B" if bold else "", font_size)
+        y_start = pdf.get_y()
+        x_cur = pdf.l_margin
+        pdf.set_draw_color(203, 213, 225)
+        for i, (txt, w) in enumerate(zip(safe_vals, widths)):
+            if fill:
+                pdf.rect(x_cur, y_start, w, row_h, style="DF")
+            else:
+                pdf.rect(x_cur, y_start, w, row_h, style="D")
+            align = aligns[i] if (aligns and i < len(aligns)) else "L"
+            pdf.set_xy(x_cur + 0.6, y_start + 0.5)
+            pdf.multi_cell(max(w - 1.2, 2.0), line_h, txt, align=align)
+            x_cur += w
+        pdf.set_xy(pdf.l_margin, y_start + row_h)
+
+    # Meta header block + Synthesis Mode badge
+    pdf.set_font("Helvetica", "", 7.8)
     pdf.set_text_color(51, 65, 85)
-    pdf.cell(100, 4.5, _latin1(f"Program: {prog_lbl} ({report.get('program_code', '')})"))
-    pdf.cell(90, 4.5, _latin1(f"Data As Of: {data_as_of_pst}"), align="R", new_x="LMARGIN", new_y="NEXT")
-    pdf.cell(100, 4.5, _latin1(f"Term: {sem_lbl}  |  A.Y. {ay_lbl}"))
-    pdf.cell(90, 4.5, _latin1(f"Prepared By: {gen_by}"), align="R", new_x="LMARGIN", new_y="NEXT")
-    pdf.cell(0, 4.5, _latin1(f"Scope: {report.get('scope_label') or report.get('scope')}"), new_x="LMARGIN", new_y="NEXT")
-    pdf.ln(1.5)
+    pdf.cell(100, 4.3, _latin1(f"Program: {prog_lbl} ({report.get('program_code', '')})"))
+    pdf.cell(90, 4.3, _latin1(f"Data As Of: {data_as_of_pst}"), align="R", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(100, 4.3, _latin1(f"Term: {sem_lbl}  |  A.Y. {ay_lbl}"))
+    pdf.cell(90, 4.3, _latin1(f"Prepared By: {gen_by}"), align="R", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(100, 4.3, _latin1(f"Scope: {report.get('scope_label') or report.get('scope')}"))
+    rev_txt = f"Status: {revision_status}" + (" (Manual Edits Applied)" if has_manual_edits else "")
+    pdf.cell(90, 4.3, _latin1(rev_txt), align="R", new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(1.2)
+
+    # Synthesis Mode Badge (pure light-palette badge)
+    if synthesis_mode == SYNTHESIS_MODE_AI:
+        pdf.set_fill_color(219, 234, 254)
+        pdf.set_draw_color(30, 58, 138)
+        pdf.set_text_color(30, 58, 138)
+    else:
+        pdf.set_fill_color(241, 245, 249)
+        pdf.set_draw_color(100, 116, 139)
+        pdf.set_text_color(15, 23, 42)
+    pdf.set_font("Helvetica", "B", 7.4)
+    badge_line = f"  Synthesis Mode: {synthesis_mode}"
+    if synthesis_note:
+        badge_line += f"  |  {synthesis_note[:105]}"
+    pdf.cell(0, 5.4, _latin1(badge_line), border=1, fill=True, new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(1.2)
 
     s1 = report.get("curriculum_syllabus_compliance") or {}
     s2 = report.get("student_acknowledgment") or {}
@@ -1384,10 +1973,10 @@ def export_semestral_report_pdf(report: Dict[str, Any]) -> bytes:
     ])
     sc = s1.get("status_counts") or {}
     if sc:
-        pdf.set_font("Helvetica", "", 7.5)
+        pdf.set_font("Helvetica", "", 7.3)
         pdf.set_text_color(51, 65, 85)
         status_txt = ", ".join(f"{k.replace('_', ' ').title()}: {v}" for k, v in sorted(sc.items()))
-        pdf.multi_cell(0, 4.5, _latin1(f"Workflow Status Breakdown: {status_txt}"))
+        pdf.multi_cell(0, 4.2, _latin1(f"Workflow Status Breakdown: {status_txt}"))
 
     # 2. Student Acknowledgment (FM-USeP-MID-07)
     _section_heading("2", "Student Acknowledgment (FM-USeP-MID-07)")
@@ -1408,17 +1997,17 @@ def export_semestral_report_pdf(report: Dict[str, Any]) -> bytes:
         ("Avg AFG Rounded", f"{avg_afg:.2f}" if avg_afg is not None else "N/A"),
     ])
     tb = s3.get("transmuted_breakdown") or {}
-    col_w = 190.0 / len(TRANSMUTED_BRACKETS)
+    col_w = _usable_w() / len(TRANSMUTED_BRACKETS)
     pdf.set_font("Helvetica", "B", 6.5)
     pdf.set_fill_color(30, 58, 138)
     pdf.set_text_color(255, 255, 255)
     for b in TRANSMUTED_BRACKETS:
-        pdf.cell(col_w, 5, b, border=1, align="C", fill=True)
+        pdf.cell(col_w, 4.8, b, border=1, align="C", fill=True)
     pdf.ln()
     pdf.set_font("Helvetica", "", 7)
     pdf.set_text_color(15, 23, 42)
     for b in TRANSMUTED_BRACKETS:
-        pdf.cell(col_w, 5, str(tb.get(b, 0)), border=1, align="C")
+        pdf.cell(col_w, 4.8, str(tb.get(b, 0)), border=1, align="C")
     pdf.ln()
 
     # 4. Attendance Summary
@@ -1451,8 +2040,8 @@ def export_semestral_report_pdf(report: Dict[str, Any]) -> bytes:
         pdf.set_font("Helvetica", "B", 7)
         pdf.set_fill_color(254, 242, 242)
         pdf.set_text_color(153, 27, 27)
-        pdf.cell(0, 5, "Recurring Weak CLOs (Top Missed Outcomes)", border=1, fill=True, new_x="LMARGIN", new_y="NEXT")
-        pdf.set_font("Helvetica", "", 6.8)
+        pdf.cell(0, 4.8, "Recurring Weak CLOs (Top Missed Outcomes)", border=1, fill=True, new_x="LMARGIN", new_y="NEXT")
+        pdf.set_font("Helvetica", "", 6.7)
         pdf.set_text_color(15, 23, 42)
         for item in weak:
             line = (
@@ -1460,7 +2049,7 @@ def export_semestral_report_pdf(report: Dict[str, Any]) -> bytes:
                 f"{item.get('pass_pct', 0):.1f}% vs {item.get('target_class_pass_pct', 75):.1f}% target "
                 f"(gap {item.get('gap_pct', 0):.1f}%) - {item.get('weakest_sa_label') or item.get('description', '')}"
             )
-            pdf.cell(0, 4.3, _latin1(line[:135]), border="LRB", new_x="LMARGIN", new_y="NEXT")
+            pdf.cell(0, 4.2, _latin1(line[:138]), border="LRB", new_x="LMARGIN", new_y="NEXT")
 
     # 6. CDIO & IGA Rollups
     _section_heading("6", "CDIO Syllabus 3.0 & USeP IGA Rollups")
@@ -1483,10 +2072,10 @@ def export_semestral_report_pdf(report: Dict[str, Any]) -> bytes:
     ])
     rev = s7.get("cqi_revisit_statuses") or {}
     if rev:
-        pdf.set_font("Helvetica", "", 7.5)
+        pdf.set_font("Helvetica", "", 7.3)
         pdf.set_text_color(51, 65, 85)
         rev_txt = ", ".join(f"{k.replace('_', ' ').title()}: {v}" for k, v in sorted(rev.items()))
-        pdf.multi_cell(0, 4.5, _latin1(f"CQI Revisit Statuses: {rev_txt}"))
+        pdf.multi_cell(0, 4.2, _latin1(f"CQI Revisit Statuses: {rev_txt}"))
 
     # 8. Student Academic Standing & Delinquency Rollup
     _section_heading("8", "Student Academic Standing & Delinquency Rollup")
@@ -1500,18 +2089,307 @@ def export_semestral_report_pdf(report: Dict[str, Any]) -> bytes:
         ("Warning", str(s8.get("warning", 0))),
         ("Probation", str(s8.get("probation", 0))),
         ("Dismissal / Advisement", str(s8.get("dismissal", 0))),
-        ("Residency Alerts", str(s8.get("residency_alert", 0))),
+        ("Residency / Approved LOAs", f"{s8.get('residency_alert', 0)} / {s8.get('approved_loa_count', 0)}"),
     ])
-    pdf.set_font("Helvetica", "I", 7)
+    pdf.set_font("Helvetica", "I", 6.9)
     pdf.set_text_color(71, 85, 105)
     s8_status = s8.get("status") or "Unavailable"
     pdf.multi_cell(
         0,
-        4.2,
-        _latin1(f"Status: {s8_status}. Note: Standing rollup includes live Class Record grades and Manual/External Transcript (TOR) entries."),
+        4.0,
+        _latin1(f"Status: {s8_status}. Approved LOAs: {s8.get('approved_loa_count', 0)}. Note: Standing rollup includes live Class Record grades and Manual/External Transcript (TOR) entries."),
     )
 
-    # Page 2 (Landscape): Per-Course Consolidated Matrix
+    # Embedded High-DPI Light-Palette Charts
+    resolved_charts = _resolve_report_charts_png(report, chart_images=chart_images)
+    if resolved_charts:
+        _section_heading("9", "Visual Outcome & Completeness Analytics")
+        for key, caption in _CHART_CAPTIONS:
+            png_bytes = resolved_charts.get(key)
+            if not png_bytes:
+                continue
+            img_w = _usable_w()
+            img_h = 74.0
+            try:
+                from PIL import Image
+                with Image.open(io.BytesIO(png_bytes)) as im:
+                    iw, ih = im.size
+                    if iw > 0 and ih > 0:
+                        img_h = min(84.0, max(52.0, img_w * (ih / float(iw))))
+            except Exception:
+                pass
+            _ensure_space(img_h + 12)
+            y_img = pdf.get_y()
+            pdf.set_draw_color(203, 213, 225)
+            pdf.set_fill_color(255, 255, 255)
+            pdf.rect(pdf.l_margin, y_img, img_w, img_h + 1.5, style="DF")
+            try:
+                pdf.image(io.BytesIO(png_bytes), x=pdf.l_margin + 0.8, y=y_img + 0.8, w=img_w - 1.6, h=img_h)
+            except Exception as exc:
+                logger.debug("PDF image embed failed for chart '%s': %s", key, exc)
+                pdf.set_xy(pdf.l_margin + 2, y_img + 4)
+                pdf.set_font("Helvetica", "I", 7)
+                pdf.cell(img_w - 4, 5, _latin1(f"[Chart '{key}' could not be rendered]"))
+            pdf.set_xy(pdf.l_margin, y_img + img_h + 2.2)
+            pdf.set_font("Helvetica", "I", 7.0)
+            pdf.set_text_color(71, 85, 105)
+            pdf.cell(0, 4.0, _latin1(caption), align="C", new_x="LMARGIN", new_y="NEXT")
+            pdf.ln(2.0)
+
+    # Per-Program Descriptive Report (6 Subsections)
+    desc = report.get("descriptive_report") if isinstance(report.get("descriptive_report"), dict) else {}
+    per_program = [s for s in (desc.get("per_program") or []) if isinstance(s, dict)]
+    if per_program:
+        _section_heading("10", "Per-Program Descriptive Report")
+        for sec in per_program:
+            sid = _safe_str(sec.get("id"))
+            title = _safe_str(sec.get("title"), _PROSE_SUBSECTION_FALLBACK_TITLES.get(sid, sid.replace("_", " ").title()))
+            badge = "Edited" if sec.get("is_edited") else ""
+            _sub_heading(title, badge=badge)
+            _prose_block(sec.get("content"))
+
+    # PGO-by-PGO & PI-by-PI Evaluation Tables
+    pgo_eval = report.get("pgo_pi_evaluation") if isinstance(report.get("pgo_pi_evaluation"), dict) else {}
+    pgos = [p for p in (pgo_eval.get("pgos") or []) if isinstance(p, dict)]
+    pis = [p for p in (pgo_eval.get("pis") or []) if isinstance(p, dict)]
+    unmapped_pgos = pgo_eval.get("unmapped_pgos") or []
+    unmapped_pis = pgo_eval.get("unmapped_pis") or []
+    if pgos or pis:
+        _section_heading("11", "PGO-by-PGO & PI-by-PI Evaluation")
+        cov = pgo_eval.get("coverage_summary") or {}
+        if cov:
+            _kv_row([
+                ("PGOs Total / Assessed", f"{len(pgos)} / {cov.get('assessed_pgos', sum(1 for p in pgos if p.get('attainment_pct') is not None))}"),
+                ("Unmapped PGOs", str(len(unmapped_pgos))),
+                ("PIs Total / Assessed", f"{len(pis)} / {cov.get('assessed_pis', sum(1 for p in pis if p.get('attainment_pct') is not None))}"),
+                ("Unmapped PIs", str(len(unmapped_pis))),
+            ])
+        if pgos:
+            _sub_heading("Program Graduate Outcomes (PGO) Evaluation")
+            p_widths = [18, 52, 22, 18, 16, 16, 22, 26]
+            p_headers = ["PGO", "Description / Focus", "Courses", "Actual", "Target", "Gap", "Status", "Strong/Weak"]
+            pdf.set_fill_color(30, 58, 138)
+            pdf.set_text_color(255, 255, 255)
+            _draw_table_row(p_headers, p_widths, line_h=3.6, fill=True, font_size=6.2, bold=True, aligns=["C", "L", "L", "C", "C", "C", "C", "L"])
+            pdf.set_text_color(15, 23, 42)
+            for idx, p in enumerate(pgos):
+                fill = (idx % 2 == 1)
+                pdf.set_fill_color(248, 250, 252) if fill else pdf.set_fill_color(255, 255, 255)
+                contribs = p.get("contributing_courses") or []
+                c_txt = ", ".join(
+                    str(c.get("course_code") if isinstance(c, dict) else c) for c in contribs[:5]
+                )
+                if len(contribs) > 5:
+                    c_txt += f" (+{len(contribs)-5})"
+                if not c_txt:
+                    c_txt = "None"
+                status_s = _safe_str(p.get("status"), "Unmapped / No Offered Courses" if not contribs else "Pending Submission / Unassessed")
+                act_s = _fmt_pct(p.get("attainment_pct")) if p.get("attainment_pct") is not None else "Pending"
+                tgt_s = _fmt_pct(p.get("target_pct")) if p.get("target_pct") is not None else "-"
+                gap_s = _fmt_signed_gap(p.get("gap_pct")) if p.get("gap_pct") is not None else "-"
+                sw_parts = []
+                if p.get("strongest_course"):
+                    sw_parts.append(f"+{p['strongest_course']}")
+                if p.get("weakest_course"):
+                    sw_parts.append(f"-{p['weakest_course']}")
+                _draw_table_row(
+                    [
+                        _safe_str(p.get("code") or p.get("pgo_code")),
+                        _safe_str(p.get("statement") or p.get("title") or p.get("description"))[:120],
+                        c_txt,
+                        act_s,
+                        tgt_s,
+                        gap_s,
+                        status_s,
+                        " / ".join(sw_parts) if sw_parts else "-",
+                    ],
+                    p_widths,
+                    line_h=3.4,
+                    fill=fill,
+                    font_size=5.8,
+                    aligns=["C", "L", "L", "C", "C", "C", "C", "L"],
+                )
+        if pis:
+            _sub_heading("Performance Indicators (PI) Evaluation")
+            pi_widths = [18, 16, 54, 24, 17, 15, 16, 30]
+            pi_headers = ["PI", "PGO", "Description", "Courses", "Actual", "Target", "Gap", "Status"]
+            pdf.set_fill_color(30, 58, 138)
+            pdf.set_text_color(255, 255, 255)
+            _draw_table_row(pi_headers, pi_widths, line_h=3.5, fill=True, font_size=6.1, bold=True, aligns=["C", "C", "L", "L", "C", "C", "C", "C"])
+            pdf.set_text_color(15, 23, 42)
+            for idx, p in enumerate(pis):
+                fill = (idx % 2 == 1)
+                pdf.set_fill_color(248, 250, 252) if fill else pdf.set_fill_color(255, 255, 255)
+                contribs = p.get("contributing_courses") or []
+                c_txt = ", ".join(str(c.get("course_code") if isinstance(c, dict) else c) for c in contribs[:4]) or "None"
+                if len(contribs) > 4:
+                    c_txt += f" (+{len(contribs)-4})"
+                status_s = _safe_str(p.get("status"), "Unmapped / No Offered Courses" if not contribs else "Pending Submission / Unassessed")
+                _draw_table_row(
+                    [
+                        _safe_str(p.get("code") or p.get("pi_code")),
+                        _safe_str(p.get("pgo_code") or p.get("pgo")),
+                        _safe_str(p.get("statement") or p.get("title") or p.get("description"))[:120],
+                        c_txt,
+                        _fmt_pct(p.get("attainment_pct")) if p.get("attainment_pct") is not None else "Pending",
+                        _fmt_pct(p.get("target_pct")) if p.get("target_pct") is not None else "-",
+                        _fmt_signed_gap(p.get("gap_pct")) if p.get("gap_pct") is not None else "-",
+                        status_s,
+                    ],
+                    pi_widths,
+                    line_h=3.3,
+                    fill=fill,
+                    font_size=5.7,
+                    aligns=["C", "C", "L", "L", "C", "C", "C", "C"],
+                )
+
+    # Full Per-Course Descriptive Reports (with CLO-by-CLO Tables)
+    per_course = [c for c in (desc.get("per_course") or []) if isinstance(c, dict)]
+    if per_course:
+        _section_heading("12", f"Per-Course Descriptive Reports ({len(per_course)} Courses)")
+        for c_rep in per_course:
+            _ensure_space(26)
+            ccode = _safe_str(c_rep.get("course_code"))
+            csec = _safe_str(c_rep.get("section"))
+            ctitle = _safe_str(c_rep.get("course_title"))
+            pdf.set_fill_color(226, 232, 240)
+            pdf.set_draw_color(30, 58, 138)
+            pdf.set_text_color(15, 23, 42)
+            pdf.set_font("Helvetica", "B", 8.2)
+            hdr_line = f"  {ccode} ({csec}) - {ctitle}"
+            pdf.cell(0, 5.6, _latin1(hdr_line[:115]), border="TLRB", fill=True, new_x="LMARGIN", new_y="NEXT")
+            _kv_row([
+                ("Instructor", _safe_str(c_rep.get("instructor"), "Unassigned")[:24]),
+                ("Year/Units", f"Y{_safe_str(c_rep.get('year_level'), '-')} / {_safe_str(c_rep.get('units'), '-')}u"),
+                ("Enrolled", str(c_rep.get("enrolled", 0))),
+                ("Readiness", _safe_str(c_rep.get("readiness_status"), _safe_str(c_rep.get("data_coverage_label"), "-"))[:22]),
+            ])
+            for sub in (c_rep.get("subsections") or []):
+                if not isinstance(sub, dict):
+                    continue
+                sid = _safe_str(sub.get("id"))
+                stitle = _safe_str(sub.get("title"), _PROSE_SUBSECTION_FALLBACK_TITLES.get(sid, sid.replace("_", " ").title()))
+                _sub_heading(stitle, badge="Edited" if sub.get("is_edited") else "")
+                _prose_block(sub.get("content"))
+
+                if sid == "clo_analysis":
+                    clos = [cl for cl in (c_rep.get("clo_items") or []) if isinstance(cl, dict)]
+                    if clos:
+                        cw = [15, 52, 34, 14, 14, 14, 21, 26]
+                        ch = ["CLO", "Statement", "Aligned Outcomes", "Tgt", "Act", "Gap", "Status", "Evidence"]
+                        pdf.set_fill_color(30, 58, 138)
+                        pdf.set_text_color(255, 255, 255)
+                        _draw_table_row(ch, cw, line_h=3.4, fill=True, font_size=5.8, bold=True, aligns=["C", "L", "L", "C", "C", "C", "C", "L"])
+                        pdf.set_text_color(15, 23, 42)
+                        for idx, cl in enumerate(clos):
+                            fill = (idx % 2 == 1)
+                            pdf.set_fill_color(248, 250, 252) if fill else pdf.set_fill_color(255, 255, 255)
+                            ev = _safe_str(cl.get("evidence_status") or cl.get("evidence_summary") or cl.get("assessment_summary"), "-")
+                            _draw_table_row(
+                                [
+                                    _safe_str(cl.get("co_id")),
+                                    _safe_str(cl.get("statement") or cl.get("description"))[:120],
+                                    _format_aligned_tags(cl),
+                                    _fmt_pct(cl.get("target_pct")) if cl.get("target_pct") is not None else "-",
+                                    _fmt_pct(cl.get("actual_pct") if cl.get("actual_pct") is not None else cl.get("pass_pct")) if (cl.get("actual_pct") is not None or cl.get("pass_pct") is not None) else "Pending",
+                                    _fmt_signed_gap(cl.get("gap_pct")) if cl.get("gap_pct") is not None else "-",
+                                    _safe_str(cl.get("status"), "Pending"),
+                                    ev[:70],
+                                ],
+                                cw,
+                                line_h=3.2,
+                                fill=fill,
+                                font_size=5.5,
+                                aligns=["C", "L", "L", "C", "C", "C", "C", "L"],
+                            )
+                        pdf.ln(1.0)
+            pdf.ln(1.5)
+
+    # Structured 7-Field Action Plans (Program + Course)
+    ap = report.get("action_plan") if isinstance(report.get("action_plan"), dict) else {}
+    prog_actions = [it for it in (ap.get("program_items") or []) if isinstance(it, dict) and not it.get("deleted")]
+    course_actions = [it for it in (ap.get("course_items") or []) if isinstance(it, dict) and not it.get("deleted")]
+
+    def _render_pdf_action_cards(items: List[Dict[str, Any]], include_course: bool = False):
+        for it in items:
+            _ensure_space(28)
+            prio = _safe_str(it.get("priority"), "Moderate / Enhancement")
+            status = _safe_str(it.get("status"), "Planned")
+            ref = _safe_str(it.get("outcome_ref"), "-")
+            tag = " [EDITED]" if it.get("is_edited") else ""
+            if it.get("is_custom"):
+                tag += " [CUSTOM]"
+            course_lbl = f"{_safe_str(it.get('course_code'))} ({_safe_str(it.get('section'))}) | " if include_course and it.get("course_code") else ""
+            if "critical" in prio.lower():
+                pdf.set_fill_color(254, 242, 242)
+                pdf.set_text_color(153, 27, 27)
+            elif "high" in prio.lower():
+                pdf.set_fill_color(255, 251, 235)
+                pdf.set_text_color(146, 64, 14)
+            else:
+                pdf.set_fill_color(239, 246, 255)
+                pdf.set_text_color(30, 58, 138)
+            pdf.set_draw_color(203, 213, 225)
+            pdf.set_font("Helvetica", "B", 7.0)
+            hdr = f"  {course_lbl}{ref}  |  Priority: {prio}  |  Status: {status}{tag}"
+            pdf.cell(0, 5.0, _latin1(hdr[:128]), border=1, fill=True, new_x="LMARGIN", new_y="NEXT")
+            pdf.set_text_color(15, 23, 42)
+            pdf.set_fill_color(255, 255, 255)
+            _draw_table_row(["1. Gap Evidence", _safe_str(it.get("gap_evidence"), "-")], [34, _usable_w() - 34], line_h=3.6, font_size=6.2)
+            _draw_table_row(["2. Specific Actions", _safe_str(it.get("specific_actions"), "-")], [34, _usable_w() - 34], line_h=3.6, font_size=6.2)
+            _draw_table_row(["3. Target Metric", _safe_str(it.get("target_metric"), "-"), "4. Responsible Owner", _safe_str(it.get("responsible_owner"), "-")], [34, 61, 34, _usable_w() - 129], line_h=3.5, font_size=6.1)
+            _draw_table_row(["5. Timeline", _safe_str(it.get("timeline"), "-"), "6. Required Resources", _safe_str(it.get("required_resources"), "-")], [34, 61, 34, _usable_w() - 129], line_h=3.5, font_size=6.1)
+            _draw_table_row(["7. Verification Method", _safe_str(it.get("verification_method"), "-")], [34, _usable_w() - 34], line_h=3.5, font_size=6.1)
+            pdf.ln(1.6)
+
+    if prog_actions or course_actions:
+        _section_heading("13", "Structured 7-Field Action Plans (Program & Course)")
+        if prog_actions:
+            _sub_heading(f"Program-Level Action Plan ({len(prog_actions)} Items)")
+            _render_pdf_action_cards(prog_actions, include_course=False)
+        if course_actions:
+            _sub_heading(f"Course-Level Action Plan ({len(course_actions)} Items)")
+            _render_pdf_action_cards(course_actions, include_course=True)
+
+    # Data Completeness & Pending Submissions Register
+    dcr = report.get("data_completeness_register") if isinstance(report.get("data_completeness_register"), dict) else {}
+    dcr_rows = [r for r in (dcr.get("rows") or []) if isinstance(r, dict)]
+    if dcr_rows:
+        _section_heading("14", "Data Completeness & Pending Submissions Register")
+        ov_pairs = _completeness_overall_pairs(dcr)
+        for i in range(0, len(ov_pairs), 3):
+            _kv_row(ov_pairs[i:i + 3])
+        dc_widths = [24, 15, 22, 17, 15, 15, 18, 17, 15, 16, 16]
+        dc_headers = ["Course", "Sec", "Instructor", "Syllabus", "MID02", "MID07", "ClassRec", "Attend.", "CLO", "FA/SA", "CQI"]
+        pdf.set_fill_color(30, 58, 138)
+        pdf.set_text_color(255, 255, 255)
+        _draw_table_row(dc_headers, dc_widths, line_h=3.5, fill=True, font_size=5.8, bold=True, aligns=["L", "C", "L", "C", "C", "C", "C", "C", "C", "C", "C"])
+        pdf.set_text_color(15, 23, 42)
+        for idx, row in enumerate(dcr_rows):
+            fill = (idx % 2 == 1)
+            pdf.set_fill_color(248, 250, 252) if fill else pdf.set_fill_color(255, 255, 255)
+            _draw_table_row(
+                [
+                    _safe_str(row.get("course_code")),
+                    _safe_str(row.get("section")),
+                    _safe_str(row.get("instructor"))[:18],
+                    _completeness_cell_str(row, "syllabus")[:12],
+                    _completeness_cell_str(row, "mid02")[:10],
+                    _completeness_cell_str(row, "mid07")[:10],
+                    _completeness_cell_str(row, "class_record")[:12],
+                    _completeness_cell_str(row, "attendance")[:11],
+                    _completeness_cell_str(row, "clo_report")[:10],
+                    _completeness_cell_str(row, "fa_sa_evidence")[:11],
+                    _completeness_cell_str(row, "cqi_plan")[:10],
+                ],
+                dc_widths,
+                line_h=3.2,
+                fill=fill,
+                font_size=5.4,
+                aligns=["L", "C", "L", "C", "C", "C", "C", "C", "C", "C", "C"],
+            )
+
+    # Landscape Page: Per-Course Consolidated Matrix
     pdf.add_page(orientation="L")
     pdf.set_font("Helvetica", "B", 9.5)
     pdf.set_text_color(30, 58, 138)
@@ -1552,6 +2430,38 @@ def export_semestral_report_pdf(report: Dict[str, Any]) -> bytes:
                 pdf.cell(w, 5.5, _latin1(v), border=1, align="L", fill=fill)
             pdf.ln()
 
+    # Formal Institutional Signatory Block (signature image slots STRICTLY BLANK)
+    pdf.ln(6)
+    _ensure_space(46, orientation="L")
+    pdf.set_font("Helvetica", "B", 8.5)
+    pdf.set_text_color(30, 58, 138)
+    pdf.cell(0, 5.2, "OFFICIAL REVIEW & ENDORSEMENT SIGNATORIES", new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(1)
+    sig_rows = _extract_signatory_rows(report)
+    sig_w = _usable_w() / 4.0
+    pdf.set_draw_color(148, 163, 184)
+    pdf.set_fill_color(248, 250, 252)
+    y_top = pdf.get_y()
+    for i, (role_lbl, name_lbl, date_lbl) in enumerate(sig_rows):
+        x = pdf.l_margin + i * sig_w
+        pdf.rect(x, y_top, sig_w, 30, style="DF")
+        pdf.set_xy(x + 2, y_top + 1.5)
+        pdf.set_font("Helvetica", "B", 6.5)
+        pdf.set_text_color(30, 58, 138)
+        pdf.cell(sig_w - 4, 4, _latin1(role_lbl), align="C")
+        # Strictly blank signature space (y+7 to y+17)
+        pdf.set_draw_color(100, 116, 139)
+        pdf.line(x + 6, y_top + 19, x + sig_w - 6, y_top + 19)
+        pdf.set_xy(x + 2, y_top + 20)
+        pdf.set_font("Helvetica", "B", 6.8)
+        pdf.set_text_color(15, 23, 42)
+        pdf.cell(sig_w - 4, 3.8, _latin1(name_lbl[:34]), align="C")
+        pdf.set_xy(x + 2, y_top + 24)
+        pdf.set_font("Helvetica", "", 6.2)
+        pdf.set_text_color(71, 85, 105)
+        pdf.cell(sig_w - 4, 3.5, _latin1(date_lbl[:34]), align="C")
+        pdf.set_draw_color(148, 163, 184)
+
     raw = pdf.output()
     return bytes(raw) if isinstance(raw, (bytes, bytearray)) else raw.encode("latin-1")
 
@@ -1560,27 +2470,114 @@ def export_semestral_report_pdf(report: Dict[str, Any]) -> bytes:
 # White-Paper Exporter 2: DOCX (python-docx)
 # ---------------------------------------------------------------------------
 
-def export_semestral_report_docx(report: Dict[str, Any]) -> bytes:
-    """Renders a clean white-paper institutional Word (.docx) report."""
+def export_semestral_report_docx(
+    report: Dict[str, Any],
+    chart_images: Optional[Dict[str, Any]] = None,
+) -> bytes:
+    """Renders a pure white-paper institutional Word (.docx) report with charts & signatories."""
     from docx import Document
+    from docx.enum.section import WD_ORIENT
     from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.oxml import OxmlElement, parse_xml
+    from docx.oxml.ns import nsdecls, qn
     from docx.shared import Inches, Pt, RGBColor
 
     doc = Document()
     for section in doc.sections:
-        section.top_margin = Inches(0.6)
-        section.bottom_margin = Inches(0.6)
-        section.left_margin = Inches(0.6)
-        section.right_margin = Inches(0.6)
+        section.top_margin = Inches(0.55)
+        section.bottom_margin = Inches(0.55)
+        section.left_margin = Inches(0.55)
+        section.right_margin = Inches(0.55)
 
     navy = RGBColor(30, 58, 138)
     slate = RGBColor(71, 85, 105)
+    dark = RGBColor(15, 23, 42)
+    white = RGBColor(255, 255, 255)
+
+    def _shade_cell(cell, hex_color: str):
+        shading = parse_xml(f'<w:shd {nsdecls("w")} w:fill="{hex_color}"/>')
+        cell._tc.get_or_add_tcPr().append(shading)
+
+    def _set_row_cant_split(row):
+        trPr = row._tr.get_or_add_trPr()
+        trPr.append(OxmlElement("w:cantSplit"))
+
+    def _set_header_repeat(row):
+        trPr = row._tr.get_or_add_trPr()
+        trPr.append(OxmlElement("w:tblHeader"))
+
+    def _style_cell_text(cell, text: str, bold: bool = False, size_pt: float = 8.0, color=dark, align=None):
+        cell.text = ""
+        p = cell.paragraphs[0]
+        if align is not None:
+            p.alignment = align
+        p.paragraph_format.space_before = Pt(1.5)
+        p.paragraph_format.space_after = Pt(1.5)
+        r = p.add_run(str(text))
+        r.bold = bold
+        r.font.size = Pt(size_pt)
+        r.font.color.rgb = color
+
+    def _add_sec_heading(title: str):
+        h = doc.add_heading(title, level=2)
+        h.paragraph_format.space_before = Pt(10)
+        h.paragraph_format.space_after = Pt(4)
+        for run in h.runs:
+            run.font.color.rgb = navy
+            run.font.size = Pt(11)
+
+    def _add_sub_heading(title: str):
+        p = doc.add_paragraph()
+        p.paragraph_format.space_before = Pt(6)
+        p.paragraph_format.space_after = Pt(2)
+        r = p.add_run(title)
+        r.bold = True
+        r.font.size = Pt(9.5)
+        r.font.color.rgb = dark
+
+    def _add_kv_section(title: str, items: List[Tuple[str, str]]):
+        _add_sec_heading(title)
+        tbl = doc.add_table(rows=len(items), cols=2)
+        tbl.style = "Table Grid"
+        tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+        for idx, (k, v) in enumerate(items):
+            _set_row_cant_split(tbl.rows[idx])
+            _shade_cell(tbl.cell(idx, 0), "F1F5F9")
+            _style_cell_text(tbl.cell(idx, 0), str(k), bold=True, size_pt=8.5, color=dark)
+            _style_cell_text(tbl.cell(idx, 1), str(v), bold=False, size_pt=8.5, color=dark)
+
+    def _add_prose(text: Any):
+        clean = _plain_prose(text)
+        if not clean:
+            p = doc.add_paragraph()
+            r = p.add_run("No narrative text recorded for this section.")
+            r.italic = True
+            r.font.size = Pt(8.5)
+            r.font.color.rgb = slate
+            return
+        for block in re.split(r"\n{2,}", clean):
+            b = block.strip()
+            if not b:
+                continue
+            p = doc.add_paragraph()
+            p.paragraph_format.space_before = Pt(1.5)
+            p.paragraph_format.space_after = Pt(3.5)
+            r = p.add_run(b)
+            r.font.size = Pt(8.8)
+            r.font.color.rgb = dark
+
+    nmeta = report.get("narrative_meta") if isinstance(report.get("narrative_meta"), dict) else {}
+    synthesis_mode = _safe_str(nmeta.get("synthesis_mode"), SYNTHESIS_MODE_DETERMINISTIC)
+    synthesis_note = _safe_str(nmeta.get("synthesis_note"), "")
+    revision_status = _safe_str(nmeta.get("revision_status"), "draft").title()
+    has_manual_edits = bool(nmeta.get("has_manual_edits"))
 
     p_hdr = doc.add_paragraph()
     p_hdr.alignment = 1
     r1 = p_hdr.add_run("UNIVERSITY OF SOUTHEASTERN PHILIPPINES\n")
     r1.bold = True
     r1.font.size = Pt(12)
+    r1.font.color.rgb = dark
     r2 = p_hdr.add_run("College of Engineering — Outcomes-Based Education Quality Assurance\n")
     r2.font.size = Pt(9.5)
     r2.font.color.rgb = slate
@@ -1589,32 +2586,26 @@ def export_semestral_report_docx(report: Dict[str, Any]) -> bytes:
     r3.font.size = Pt(13)
     r3.font.color.rgb = navy
 
-    meta_tbl = doc.add_table(rows=2, cols=2)
+    meta_tbl = doc.add_table(rows=3, cols=2)
     meta_tbl.style = "Table Grid"
     meta_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
     data_as_of = report.get("data_as_of_pst") or report.get("generated_at_pst") or ""
     meta_cells = [
-        (f"Program: {report.get('program_label', report.get('program_code', ''))}", f"Data As Of: {data_as_of}"),
+        (f"Program: {report.get('program_label', report.get('program_code', ''))} ({report.get('program_code', '')})", f"Data As Of: {data_as_of}"),
         (f"Term: {report.get('semester', '')} | A.Y. {report.get('academic_year', '')}", f"Prepared By: {report.get('generated_by', '')} ({report.get('scope', '')})"),
+        (f"Synthesis Mode: {synthesis_mode}", f"Revision Status: {revision_status}" + (" (Manual Edits Applied)" if has_manual_edits else "")),
     ]
     for r_idx, (left, right) in enumerate(meta_cells):
-        meta_tbl.cell(r_idx, 0).text = left
-        meta_tbl.cell(r_idx, 1).text = right
-
-    def _add_kv_section(title: str, items: List[Tuple[str, str]]):
-        h = doc.add_heading(title, level=2)
-        for run in h.runs:
-            run.font.color.rgb = navy
-            run.font.size = Pt(11)
-        tbl = doc.add_table(rows=len(items), cols=2)
-        tbl.style = "Table Grid"
-        for idx, (k, v) in enumerate(items):
-            c0 = tbl.cell(idx, 0)
-            c1 = tbl.cell(idx, 1)
-            c0.text = str(k)
-            c1.text = str(v)
-            if c0.paragraphs and c0.paragraphs[0].runs:
-                c0.paragraphs[0].runs[0].bold = True
+        _shade_cell(meta_tbl.cell(r_idx, 0), "F8FAFC" if r_idx < 2 else ("DBEAFE" if synthesis_mode == SYNTHESIS_MODE_AI else "F1F5F9"))
+        _shade_cell(meta_tbl.cell(r_idx, 1), "F8FAFC" if r_idx < 2 else "F1F5F9")
+        _style_cell_text(meta_tbl.cell(r_idx, 0), left, bold=(r_idx == 2), size_pt=8.5, color=(navy if (r_idx == 2 and synthesis_mode == SYNTHESIS_MODE_AI) else dark))
+        _style_cell_text(meta_tbl.cell(r_idx, 1), right, bold=(r_idx == 2), size_pt=8.5, color=dark)
+    if synthesis_note:
+        pn = doc.add_paragraph()
+        rn = pn.add_run(f"Note: {synthesis_note}")
+        rn.italic = True
+        rn.font.size = Pt(7.8)
+        rn.font.color.rgb = slate
 
     s1 = report.get("curriculum_syllabus_compliance") or {}
     s2 = report.get("student_acknowledgment") or {}
@@ -1623,6 +2614,7 @@ def export_semestral_report_docx(report: Dict[str, Any]) -> bytes:
     s5 = report.get("clo_assessment_rollups") or {}
     s6 = report.get("cdio_iga_rollups") or {}
     s7 = report.get("evidence_and_cqi") or {}
+    s8 = report.get("student_standing_rollup") or {}
 
     mid02 = s1.get("mid02_summary") or {}
     _add_kv_section("1. Curriculum & Syllabus Compliance", [
@@ -1650,8 +2642,9 @@ def export_semestral_report_docx(report: Dict[str, Any]) -> bytes:
     t_tbl = doc.add_table(rows=2, cols=len(TRANSMUTED_BRACKETS))
     t_tbl.style = "Table Grid"
     for i, b in enumerate(TRANSMUTED_BRACKETS):
-        t_tbl.cell(0, i).text = b
-        t_tbl.cell(1, i).text = str(tb.get(b, 0))
+        _shade_cell(t_tbl.cell(0, i), "1E3A8A")
+        _style_cell_text(t_tbl.cell(0, i), b, bold=True, size_pt=7.2, color=white, align=1)
+        _style_cell_text(t_tbl.cell(1, i), str(tb.get(b, 0)), size_pt=7.5, color=dark, align=1)
 
     _add_kv_section("4. Attendance Summary", [
         ("Status", str(s4.get("status", STATUS_NOT_YET_RECORDED))),
@@ -1683,7 +2676,6 @@ def export_semestral_report_docx(report: Dict[str, Any]) -> bytes:
         ("CQI Revisit Statuses", ", ".join(f"{k}: {v}" for k, v in (s7.get("cqi_revisit_statuses") or {}).items()) or "None"),
     ])
 
-    s8 = report.get("student_standing_rollup") or {}
     _add_kv_section("8. Student Academic Standing & Delinquency Rollup", [
         ("Total Students", str(s8.get("total_students", 0))),
         ("Regular", str(s8.get("regular", 0))),
@@ -1693,27 +2685,296 @@ def export_semestral_report_docx(report: Dict[str, Any]) -> bytes:
         ("Probation", str(s8.get("probation", 0))),
         ("Dismissal / Under Advisement", str(s8.get("dismissal", 0))),
         ("Residency Alerts", str(s8.get("residency_alert", 0))),
+        ("Approved LOAs", str(s8.get("approved_loa_count", 0))),
         ("Status", str(s8.get("status", "Unavailable"))),
         ("Note", "Includes live Class Record grades and Manual/External Transcript (TOR) entries."),
     ])
 
-    h_courses = doc.add_heading("Per-Course Consolidated Matrix", level=2)
-    for run in h_courses.runs:
-        run.font.color.rgb = navy
+    # Embedded High-DPI Light-Palette Charts
+    resolved_charts = _resolve_report_charts_png(report, chart_images=chart_images)
+    if resolved_charts:
+        _add_sec_heading("9. Visual Outcome & Completeness Analytics")
+        for key, caption in _CHART_CAPTIONS:
+            png_bytes = resolved_charts.get(key)
+            if not png_bytes:
+                continue
+            p_img = doc.add_paragraph()
+            p_img.alignment = 1
+            p_img.paragraph_format.space_before = Pt(4)
+            p_img.paragraph_format.space_after = Pt(1)
+            try:
+                p_img.add_run().add_picture(io.BytesIO(png_bytes), width=Inches(7.0))
+            except Exception as exc:
+                logger.debug("DOCX image embed failed for chart '%s': %s", key, exc)
+                p_img.add_run(f"[Chart '{key}' could not be embedded]")
+            p_cap = doc.add_paragraph()
+            p_cap.alignment = 1
+            rc = p_cap.add_run(caption)
+            rc.italic = True
+            rc.font.size = Pt(8.0)
+            rc.font.color.rgb = slate
+
+    # Per-Program Descriptive Report (6 Subsections)
+    desc = report.get("descriptive_report") if isinstance(report.get("descriptive_report"), dict) else {}
+    per_program = [s for s in (desc.get("per_program") or []) if isinstance(s, dict)]
+    if per_program:
+        _add_sec_heading("10. Per-Program Descriptive Report")
+        for sec in per_program:
+            sid = _safe_str(sec.get("id"))
+            title = _safe_str(sec.get("title"), _PROSE_SUBSECTION_FALLBACK_TITLES.get(sid, sid.replace("_", " ").title()))
+            if sec.get("is_edited"):
+                title += " [Edited]"
+            _add_sub_heading(title)
+            _add_prose(sec.get("content"))
+
+    # PGO/PI Evaluation Tables
+    pgo_eval = report.get("pgo_pi_evaluation") if isinstance(report.get("pgo_pi_evaluation"), dict) else {}
+    pgos = [p for p in (pgo_eval.get("pgos") or []) if isinstance(p, dict)]
+    pis = [p for p in (pgo_eval.get("pis") or []) if isinstance(p, dict)]
+    if pgos or pis:
+        _add_sec_heading("11. PGO-by-PGO & PI-by-PI Evaluation")
+        if pgos:
+            _add_sub_heading("Program Graduate Outcomes (PGO)")
+            p_headers = ["PGO", "Description", "Contributing Courses", "Actual", "Target", "Gap", "Status"]
+            pt = doc.add_table(rows=len(pgos) + 1, cols=len(p_headers))
+            pt.style = "Table Grid"
+            _set_header_repeat(pt.rows[0])
+            for i, h in enumerate(p_headers):
+                _shade_cell(pt.cell(0, i), "1E3A8A")
+                _style_cell_text(pt.cell(0, i), h, bold=True, size_pt=7.5, color=white, align=1)
+            for idx, p in enumerate(pgos, start=1):
+                _set_row_cant_split(pt.rows[idx])
+                contribs = p.get("contributing_courses") or []
+                c_txt = ", ".join(str(c.get("course_code") if isinstance(c, dict) else c) for c in contribs) or "None"
+                status_s = _safe_str(p.get("status"), "Unmapped / No Offered Courses" if not contribs else "Pending Submission / Unassessed")
+                bg = "F8FAFC" if idx % 2 == 0 else "FFFFFF"
+                vals = [
+                    _safe_str(p.get("code") or p.get("pgo_code")),
+                    _safe_str(p.get("statement") or p.get("title") or p.get("description")),
+                    c_txt,
+                    _fmt_pct(p.get("attainment_pct")) if p.get("attainment_pct") is not None else "Pending",
+                    _fmt_pct(p.get("target_pct")) if p.get("target_pct") is not None else "-",
+                    _fmt_signed_gap(p.get("gap_pct")) if p.get("gap_pct") is not None else "-",
+                    status_s,
+                ]
+                for c_i, val in enumerate(vals):
+                    if bg != "FFFFFF":
+                        _shade_cell(pt.cell(idx, c_i), bg)
+                    _style_cell_text(pt.cell(idx, c_i), val, size_pt=7.2, color=dark)
+
+        if pis:
+            _add_sub_heading("Performance Indicators (PI)")
+            pi_headers = ["PI", "PGO", "Description", "Contributing Courses", "Actual", "Target", "Gap", "Status"]
+            pit = doc.add_table(rows=len(pis) + 1, cols=len(pi_headers))
+            pit.style = "Table Grid"
+            _set_header_repeat(pit.rows[0])
+            for i, h in enumerate(pi_headers):
+                _shade_cell(pit.cell(0, i), "1E3A8A")
+                _style_cell_text(pit.cell(0, i), h, bold=True, size_pt=7.2, color=white, align=1)
+            for idx, p in enumerate(pis, start=1):
+                _set_row_cant_split(pit.rows[idx])
+                contribs = p.get("contributing_courses") or []
+                c_txt = ", ".join(str(c.get("course_code") if isinstance(c, dict) else c) for c in contribs) or "None"
+                status_s = _safe_str(p.get("status"), "Unmapped / No Offered Courses" if not contribs else "Pending Submission / Unassessed")
+                bg = "F8FAFC" if idx % 2 == 0 else "FFFFFF"
+                vals = [
+                    _safe_str(p.get("code") or p.get("pi_code")),
+                    _safe_str(p.get("pgo_code") or p.get("pgo")),
+                    _safe_str(p.get("statement") or p.get("title") or p.get("description")),
+                    c_txt,
+                    _fmt_pct(p.get("attainment_pct")) if p.get("attainment_pct") is not None else "Pending",
+                    _fmt_pct(p.get("target_pct")) if p.get("target_pct") is not None else "-",
+                    _fmt_signed_gap(p.get("gap_pct")) if p.get("gap_pct") is not None else "-",
+                    status_s,
+                ]
+                for c_i, val in enumerate(vals):
+                    if bg != "FFFFFF":
+                        _shade_cell(pit.cell(idx, c_i), bg)
+                    _style_cell_text(pit.cell(idx, c_i), val, size_pt=7.0, color=dark)
+
+    # Per-Course Descriptive Reports (with CLO-by-CLO Tables)
+    per_course = [c for c in (desc.get("per_course") or []) if isinstance(c, dict)]
+    if per_course:
+        _add_sec_heading(f"12. Per-Course Descriptive Reports ({len(per_course)} Courses)")
+        for c_rep in per_course:
+            hdr_txt = f"{_safe_str(c_rep.get('course_code'))} ({_safe_str(c_rep.get('section'))}) — {_safe_str(c_rep.get('course_title'))}"
+            p_c = doc.add_paragraph()
+            p_c.paragraph_format.space_before = Pt(8)
+            p_c.paragraph_format.space_after = Pt(2)
+            rc = p_c.add_run(hdr_txt)
+            rc.bold = True
+            rc.font.size = Pt(10)
+            rc.font.color.rgb = navy
+            pm = doc.add_paragraph()
+            pm.paragraph_format.space_after = Pt(2)
+            rm = pm.add_run(
+                f"Instructor: {_safe_str(c_rep.get('instructor'), 'Unassigned')}  |  "
+                f"Year Level: {_safe_str(c_rep.get('year_level'), '-')}  |  "
+                f"Units: {_safe_str(c_rep.get('units'), '-')}  |  "
+                f"Enrolled: {c_rep.get('enrolled', 0)}  |  "
+                f"Readiness: {_safe_str(c_rep.get('readiness_status'), '-')}"
+            )
+            rm.font.size = Pt(8.0)
+            rm.font.color.rgb = slate
+            for sub in (c_rep.get("subsections") or []):
+                if not isinstance(sub, dict):
+                    continue
+                sid = _safe_str(sub.get("id"))
+                stitle = _safe_str(sub.get("title"), _PROSE_SUBSECTION_FALLBACK_TITLES.get(sid, sid.replace("_", " ").title()))
+                if sub.get("is_edited"):
+                    stitle += " [Edited]"
+                _add_sub_heading(stitle)
+                _add_prose(sub.get("content"))
+                if sid == "clo_analysis":
+                    clos = [cl for cl in (c_rep.get("clo_items") or []) if isinstance(cl, dict)]
+                    if clos:
+                        ch = ["CLO", "Statement", "Aligned Tags", "Target", "Actual", "Gap", "Status", "Evidence"]
+                        ct = doc.add_table(rows=len(clos) + 1, cols=len(ch))
+                        ct.style = "Table Grid"
+                        _set_header_repeat(ct.rows[0])
+                        for i, h in enumerate(ch):
+                            _shade_cell(ct.cell(0, i), "1E3A8A")
+                            _style_cell_text(ct.cell(0, i), h, bold=True, size_pt=7.0, color=white, align=1)
+                        for r_i, cl in enumerate(clos, start=1):
+                            _set_row_cant_split(ct.rows[r_i])
+                            vals = [
+                                _safe_str(cl.get("co_id")),
+                                _safe_str(cl.get("statement") or cl.get("description")),
+                                _format_aligned_tags(cl),
+                                _fmt_pct(cl.get("target_pct")) if cl.get("target_pct") is not None else "-",
+                                _fmt_pct(cl.get("actual_pct") if cl.get("actual_pct") is not None else cl.get("pass_pct")) if (cl.get("actual_pct") is not None or cl.get("pass_pct") is not None) else "Pending",
+                                _fmt_signed_gap(cl.get("gap_pct")) if cl.get("gap_pct") is not None else "-",
+                                _safe_str(cl.get("status"), "Pending"),
+                                _safe_str(cl.get("evidence_status") or cl.get("evidence_summary") or cl.get("assessment_summary"), "-"),
+                            ]
+                            for c_i, v in enumerate(vals):
+                                if r_i % 2 == 0:
+                                    _shade_cell(ct.cell(r_i, c_i), "F8FAFC")
+                                _style_cell_text(ct.cell(r_i, c_i), v, size_pt=6.8, color=dark)
+
+    # Structured 7-Field Action Plans
+    ap = report.get("action_plan") if isinstance(report.get("action_plan"), dict) else {}
+    prog_actions = [it for it in (ap.get("program_items") or []) if isinstance(it, dict) and not it.get("deleted")]
+    course_actions = [it for it in (ap.get("course_items") or []) if isinstance(it, dict) and not it.get("deleted")]
+
+    def _add_docx_action_cards(items: List[Dict[str, Any]], include_course: bool = False):
+        for it in items:
+            prio = _safe_str(it.get("priority"), "Moderate / Enhancement")
+            status = _safe_str(it.get("status"), "Planned")
+            ref = _safe_str(it.get("outcome_ref"), "-")
+            badge = " [EDITED]" if it.get("is_edited") else ""
+            if it.get("is_custom"):
+                badge += " [CUSTOM]"
+            course_lbl = f"{_safe_str(it.get('course_code'))} ({_safe_str(it.get('section'))}) | " if include_course and it.get("course_code") else ""
+            tbl = doc.add_table(rows=5, cols=4)
+            tbl.style = "Table Grid"
+            hdr_cell = tbl.cell(0, 0).merge(tbl.cell(0, 3))
+            hdr_bg = "FEF2F2" if "critical" in prio.lower() else ("FFFBEB" if "high" in prio.lower() else "EFF6FF")
+            hdr_fg = RGBColor(153, 27, 27) if "critical" in prio.lower() else (RGBColor(146, 64, 14) if "high" in prio.lower() else navy)
+            _shade_cell(hdr_cell, hdr_bg)
+            _style_cell_text(hdr_cell, f"{course_lbl}{ref}  |  Priority: {prio}  |  Status: {status}{badge}", bold=True, size_pt=7.8, color=hdr_fg)
+            _set_row_cant_split(tbl.rows[0])
+
+            def _span_row(r_idx: int, label: str, val: str):
+                _set_row_cant_split(tbl.rows[r_idx])
+                _shade_cell(tbl.cell(r_idx, 0), "F8FAFC")
+                _style_cell_text(tbl.cell(r_idx, 0), label, bold=True, size_pt=7.4, color=dark)
+                mc = tbl.cell(r_idx, 1).merge(tbl.cell(r_idx, 3))
+                _style_cell_text(mc, val, size_pt=7.4, color=dark)
+
+            _span_row(1, "1. Gap Evidence", _safe_str(it.get("gap_evidence"), "-"))
+            _span_row(2, "2. Specific Actions", _safe_str(it.get("specific_actions"), "-"))
+
+            _set_row_cant_split(tbl.rows[3])
+            _shade_cell(tbl.cell(3, 0), "F8FAFC")
+            _shade_cell(tbl.cell(3, 2), "F8FAFC")
+            _style_cell_text(tbl.cell(3, 0), "3. Target Metric", bold=True, size_pt=7.4)
+            _style_cell_text(tbl.cell(3, 1), _safe_str(it.get("target_metric"), "-"), size_pt=7.4)
+            _style_cell_text(tbl.cell(3, 2), "4. Responsible Owner", bold=True, size_pt=7.4)
+            _style_cell_text(tbl.cell(3, 3), _safe_str(it.get("responsible_owner"), "-"), size_pt=7.4)
+
+            _set_row_cant_split(tbl.rows[4])
+            _shade_cell(tbl.cell(4, 0), "F8FAFC")
+            _shade_cell(tbl.cell(4, 2), "F8FAFC")
+            _style_cell_text(tbl.cell(4, 0), "5. Timeline / 6. Resources", bold=True, size_pt=7.2)
+            _style_cell_text(tbl.cell(4, 1), f"Timeline: {_safe_str(it.get('timeline'), '-')}\nResources: {_safe_str(it.get('required_resources'), '-')}", size_pt=7.2)
+            _style_cell_text(tbl.cell(4, 2), "7. Verification Method", bold=True, size_pt=7.2)
+            _style_cell_text(tbl.cell(4, 3), _safe_str(it.get("verification_method"), "-"), size_pt=7.2)
+            doc.add_paragraph().paragraph_format.space_after = Pt(2)
+
+    if prog_actions or course_actions:
+        _add_sec_heading("13. Structured 7-Field Action Plans")
+        if prog_actions:
+            _add_sub_heading(f"Program-Level Action Plan ({len(prog_actions)} Items)")
+            _add_docx_action_cards(prog_actions, include_course=False)
+        if course_actions:
+            _add_sub_heading(f"Course-Level Action Plan ({len(course_actions)} Items)")
+            _add_docx_action_cards(course_actions, include_course=True)
+
+    # Data Completeness & Pending Submissions Register
+    dcr = report.get("data_completeness_register") if isinstance(report.get("data_completeness_register"), dict) else {}
+    dcr_rows = [r for r in (dcr.get("rows") or []) if isinstance(r, dict)]
+    if dcr_rows:
+        _add_sec_heading("14. Data Completeness & Pending Submissions Register")
+        ov_pairs = _completeness_overall_pairs(dcr)
+        if ov_pairs:
+            ot = doc.add_table(rows=len(ov_pairs), cols=2)
+            ot.style = "Table Grid"
+            for idx, (k, v) in enumerate(ov_pairs):
+                _shade_cell(ot.cell(idx, 0), "F1F5F9")
+                _style_cell_text(ot.cell(idx, 0), k, bold=True, size_pt=8.0)
+                _style_cell_text(ot.cell(idx, 1), v, size_pt=8.0)
+        doc.add_paragraph().paragraph_format.space_after = Pt(2)
+        dh = ["Course", "Sec", "Instructor", "Syllabus", "MID-02", "MID-07", "Class Rec.", "Attendance", "CLO", "FA/SA", "CQI"]
+        dt = doc.add_table(rows=len(dcr_rows) + 1, cols=len(dh))
+        dt.style = "Table Grid"
+        _set_header_repeat(dt.rows[0])
+        for i, h in enumerate(dh):
+            _shade_cell(dt.cell(0, i), "1E3A8A")
+            _style_cell_text(dt.cell(0, i), h, bold=True, size_pt=7.0, color=white, align=1)
+        for r_i, row in enumerate(dcr_rows, start=1):
+            _set_row_cant_split(dt.rows[r_i])
+            vals = [
+                _safe_str(row.get("course_code")),
+                _safe_str(row.get("section")),
+                _safe_str(row.get("instructor")),
+                _completeness_cell_str(row, "syllabus"),
+                _completeness_cell_str(row, "mid02"),
+                _completeness_cell_str(row, "mid07"),
+                _completeness_cell_str(row, "class_record"),
+                _completeness_cell_str(row, "attendance"),
+                _completeness_cell_str(row, "clo_report"),
+                _completeness_cell_str(row, "fa_sa_evidence"),
+                _completeness_cell_str(row, "cqi_plan"),
+            ]
+            for c_i, val in enumerate(vals):
+                if r_i % 2 == 0:
+                    _shade_cell(dt.cell(r_i, c_i), "F8FAFC")
+                _style_cell_text(dt.cell(r_i, c_i), val, size_pt=6.7, color=dark)
+
+    # Landscape section for Per-Course Consolidated Matrix + Signatories
+    lsec = doc.add_section()
+    lsec.orientation = WD_ORIENT.LANDSCAPE
+    lsec.page_width, lsec.page_height = Inches(11.0), Inches(8.5)
+    lsec.top_margin = Inches(0.5)
+    lsec.bottom_margin = Inches(0.5)
+    lsec.left_margin = Inches(0.5)
+    lsec.right_margin = Inches(0.5)
+
+    _add_sec_heading("Per-Course Consolidated Matrix")
     rows = report.get("course_rows") or []
     headers = ["Course / Sec", "Instructor", "Syllabus", "MID-02", "MID-07", "Class Record", "Attendance", "CLO", "Uploads", "CQI"]
     c_tbl = doc.add_table(rows=max(1, len(rows)) + 1, cols=len(headers))
     c_tbl.style = "Table Grid"
+    _set_header_repeat(c_tbl.rows[0])
     for i, hdr in enumerate(headers):
-        cell = c_tbl.cell(0, i)
-        cell.text = hdr
-        if cell.paragraphs and cell.paragraphs[0].runs:
-            cell.paragraphs[0].runs[0].bold = True
-            cell.paragraphs[0].runs[0].font.size = Pt(8)
+        _shade_cell(c_tbl.cell(0, i), "1E3A8A")
+        _style_cell_text(c_tbl.cell(0, i), hdr, bold=True, size_pt=7.5, color=white, align=1)
     if not rows:
-        c_tbl.cell(1, 0).text = "No offered courses matched the selected criteria."
+        _style_cell_text(c_tbl.cell(1, 0), "No offered courses matched the selected criteria.", size_pt=7.5)
     else:
         for r_i, r in enumerate(rows, start=1):
+            _set_row_cant_split(c_tbl.rows[r_i])
             vals = [
                 f"{r.get('course_code', '')} ({r.get('section', '')})",
                 str(r.get("instructor") or ""),
@@ -1727,10 +2988,40 @@ def export_semestral_report_docx(report: Dict[str, Any]) -> bytes:
                 str(r.get("cqi_status") or ""),
             ]
             for c_i, val in enumerate(vals):
-                cell = c_tbl.cell(r_i, c_i)
-                cell.text = val
-                if cell.paragraphs and cell.paragraphs[0].runs:
-                    cell.paragraphs[0].runs[0].font.size = Pt(7.5)
+                if r_i % 2 == 0:
+                    _shade_cell(c_tbl.cell(r_i, c_i), "F8FAFC")
+                _style_cell_text(c_tbl.cell(r_i, c_i), val, size_pt=7.2, color=dark)
+
+    # Formal Signatory Block (strictly blank signature slots)
+    _add_sec_heading("Official Review & Endorsement Signatories")
+    sig_rows = _extract_signatory_rows(report)
+    stbl = doc.add_table(rows=2, cols=2)
+    stbl.style = "Table Grid"
+    stbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    for idx, (role_lbl, name_lbl, date_lbl) in enumerate(sig_rows):
+        rr, cc = divmod(idx, 2)
+        _set_row_cant_split(stbl.rows[rr])
+        cell = stbl.cell(rr, cc)
+        _shade_cell(cell, "F8FAFC")
+        cell.text = ""
+        p = cell.paragraphs[0]
+        p.alignment = 1
+        p.paragraph_format.space_before = Pt(4)
+        p.paragraph_format.space_after = Pt(2)
+        r_role = p.add_run(f"{role_lbl}\n\n\n")
+        r_role.bold = True
+        r_role.font.size = Pt(8.0)
+        r_role.font.color.rgb = navy
+        r_line = p.add_run("____________________________________\n")
+        r_line.font.size = Pt(8.0)
+        r_line.font.color.rgb = slate
+        r_name = p.add_run(f"{name_lbl}\n")
+        r_name.bold = True
+        r_name.font.size = Pt(8.5)
+        r_name.font.color.rgb = dark
+        r_date = p.add_run(date_lbl)
+        r_date.font.size = Pt(7.5)
+        r_date.font.color.rgb = slate
 
     buf = io.BytesIO()
     doc.save(buf)
@@ -1738,20 +3029,40 @@ def export_semestral_report_docx(report: Dict[str, Any]) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# White-Paper Exporter 3: XLSX (openpyxl, 5 sheets)
+# White-Paper Exporter 3: XLSX (openpyxl, 9 sheets full / 3 sheets action_plan)
 # ---------------------------------------------------------------------------
 
-def export_semestral_report_xlsx(report: Dict[str, Any]) -> bytes:
-    """Renders a clean multi-sheet white-paper Excel (.xlsx) workbook."""
+def export_semestral_report_xlsx(
+    report: Dict[str, Any],
+    export_scope: str = "full",
+) -> bytes:
+    """
+    Renders a clean multi-sheet white-paper Excel (.xlsx) workbook.
+      - export_scope='full': 5 core sheets + PGO & PI Evaluation, Program Action Plan,
+        Course Action Plan, Data Completeness (9 sheets total).
+      - export_scope='action_plan': focused tracking workbook with Summary & Data Coverage,
+        Program Action Plan, and Course Action Plan (3 sheets total).
+    """
     import openpyxl
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
+    scope_norm = str(export_scope or "full").strip().lower()
+    if scope_norm not in ("full", "action_plan"):
+        scope_norm = "full"
+
     wb = openpyxl.Workbook()
     header_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
     sub_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
+    crit_fill = PatternFill(start_color="FEE2E2", end_color="FEE2E2", fill_type="solid")
+    high_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
+    mod_fill = PatternFill(start_color="DBEAFE", end_color="DBEAFE", fill_type="solid")
     header_font = Font(color="FFFFFF", bold=True, size=10)
     bold_font = Font(bold=True, size=10)
+    crit_font = Font(color="991B1B", bold=True, size=9)
+    high_font = Font(color="92400E", bold=True, size=9)
+    mod_font = Font(color="1E3A8A", bold=True, size=9)
+    wrap_align = Alignment(vertical="top", wrap_text=True)
 
     def _style_header_row(ws, row_idx: int, num_cols: int):
         for c in range(1, num_cols + 1):
@@ -1760,14 +3071,199 @@ def export_semestral_report_xlsx(report: Dict[str, Any]) -> bytes:
             cell.font = header_font
             cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
+    def _style_priority_cell(cell, prio_text: str):
+        low = str(prio_text or "").lower()
+        if "critical" in low:
+            cell.fill = crit_fill
+            cell.font = crit_font
+        elif "high" in low:
+            cell.fill = high_fill
+            cell.font = high_font
+        else:
+            cell.fill = mod_fill
+            cell.font = mod_font
+        cell.alignment = Alignment(horizontal="center", vertical="top", wrap_text=True)
+
     def _auto_fit(ws, max_width: int = 44):
         for col in ws.columns:
             length = 0
             col_letter = get_column_letter(col[0].column)
             for cell in col:
                 if cell.value is not None:
-                    length = max(length, len(str(cell.value)))
+                    first_line_len = max((len(x) for x in str(cell.value).splitlines()), default=0)
+                    length = max(length, first_line_len)
             ws.column_dimensions[col_letter].width = min(max(length + 3, 12), max_width)
+
+    def _write_program_action_sheet(ws):
+        headers = [
+            "Item ID", "Outcome Ref", "Priority", "Status",
+            "Gap Evidence", "Specific Actions", "Target Metric",
+            "Responsible Owner", "Timeline", "Required Resources", "Verification Method",
+            "Edited Flag", "Custom Flag", "Edited By", "Updated At (PST)",
+        ]
+        ws.append(headers)
+        _style_header_row(ws, 1, len(headers))
+        ap = report.get("action_plan") if isinstance(report.get("action_plan"), dict) else {}
+        items = [it for it in (ap.get("program_items") or []) if isinstance(it, dict) and not it.get("deleted")]
+        for it in items:
+            ws.append([
+                _safe_str(it.get("item_id")),
+                _safe_str(it.get("outcome_ref")),
+                _safe_str(it.get("priority")),
+                _safe_str(it.get("status"), "Planned"),
+                _safe_str(it.get("gap_evidence")),
+                _safe_str(it.get("specific_actions")),
+                _safe_str(it.get("target_metric")),
+                _safe_str(it.get("responsible_owner")),
+                _safe_str(it.get("timeline")),
+                _safe_str(it.get("required_resources")),
+                _safe_str(it.get("verification_method")),
+                "Yes" if it.get("is_edited") else "No",
+                "Yes" if it.get("is_custom") else "No",
+                _safe_str(it.get("edited_by")),
+                _safe_str(it.get("updated_at_pst")),
+            ])
+            r_idx = ws.max_row
+            for c_i in range(1, len(headers) + 1):
+                ws.cell(r_idx, c_i).alignment = wrap_align
+            _style_priority_cell(ws.cell(r_idx, 3), _safe_str(it.get("priority")))
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{max(1, ws.max_row)}"
+        _auto_fit(ws, max_width=48)
+
+    def _write_course_action_sheet(ws):
+        headers = [
+            "Item ID", "Course Code", "Section", "Outcome Ref", "Priority", "Status",
+            "Gap Evidence", "Specific Actions", "Target Metric",
+            "Responsible Owner", "Timeline", "Required Resources", "Verification Method",
+            "Edited Flag", "Custom Flag", "Edited By", "Updated At (PST)",
+        ]
+        ws.append(headers)
+        _style_header_row(ws, 1, len(headers))
+        ap = report.get("action_plan") if isinstance(report.get("action_plan"), dict) else {}
+        items = [it for it in (ap.get("course_items") or []) if isinstance(it, dict) and not it.get("deleted")]
+        for it in items:
+            ws.append([
+                _safe_str(it.get("item_id")),
+                _safe_str(it.get("course_code")),
+                _safe_str(it.get("section")),
+                _safe_str(it.get("outcome_ref")),
+                _safe_str(it.get("priority")),
+                _safe_str(it.get("status"), "Planned"),
+                _safe_str(it.get("gap_evidence")),
+                _safe_str(it.get("specific_actions")),
+                _safe_str(it.get("target_metric")),
+                _safe_str(it.get("responsible_owner")),
+                _safe_str(it.get("timeline")),
+                _safe_str(it.get("required_resources")),
+                _safe_str(it.get("verification_method")),
+                "Yes" if it.get("is_edited") else "No",
+                "Yes" if it.get("is_custom") else "No",
+                _safe_str(it.get("edited_by")),
+                _safe_str(it.get("updated_at_pst")),
+            ])
+            r_idx = ws.max_row
+            for c_i in range(1, len(headers) + 1):
+                ws.cell(r_idx, c_i).alignment = wrap_align
+            _style_priority_cell(ws.cell(r_idx, 5), _safe_str(it.get("priority")))
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{max(1, ws.max_row)}"
+        _auto_fit(ws, max_width=48)
+
+    def _write_pgo_pi_sheet(ws):
+        pgo_eval = report.get("pgo_pi_evaluation") if isinstance(report.get("pgo_pi_evaluation"), dict) else {}
+        headers = [
+            "Level", "Code", "Parent PGO", "Statement / Description",
+            "Contributing Courses", "Actual %", "Target %", "Gap %",
+            "Status", "Strongest Course", "Weakest Course",
+        ]
+        ws.append(headers)
+        _style_header_row(ws, 1, len(headers))
+        for p in (pgo_eval.get("pgos") or []):
+            if not isinstance(p, dict):
+                continue
+            contribs = p.get("contributing_courses") or []
+            c_txt = ", ".join(str(c.get("course_code") if isinstance(c, dict) else c) for c in contribs) or "None"
+            status_s = _safe_str(p.get("status"), "Unmapped / No Offered Courses" if not contribs else "Pending Submission / Unassessed")
+            ws.append([
+                "PGO",
+                _safe_str(p.get("code") or p.get("pgo_code")),
+                "",
+                _safe_str(p.get("statement") or p.get("title") or p.get("description")),
+                c_txt,
+                p.get("attainment_pct") if p.get("attainment_pct") is not None else "Pending",
+                p.get("target_pct") if p.get("target_pct") is not None else "N/A",
+                p.get("gap_pct") if p.get("gap_pct") is not None else "N/A",
+                status_s,
+                _safe_str(p.get("strongest_course")),
+                _safe_str(p.get("weakest_course")),
+            ])
+            for c_i in range(1, len(headers) + 1):
+                ws.cell(ws.max_row, c_i).alignment = wrap_align
+        for p in (pgo_eval.get("pis") or []):
+            if not isinstance(p, dict):
+                continue
+            contribs = p.get("contributing_courses") or []
+            c_txt = ", ".join(str(c.get("course_code") if isinstance(c, dict) else c) for c in contribs) or "None"
+            status_s = _safe_str(p.get("status"), "Unmapped / No Offered Courses" if not contribs else "Pending Submission / Unassessed")
+            ws.append([
+                "PI",
+                _safe_str(p.get("code") or p.get("pi_code")),
+                _safe_str(p.get("pgo_code") or p.get("pgo")),
+                _safe_str(p.get("statement") or p.get("title") or p.get("description")),
+                c_txt,
+                p.get("attainment_pct") if p.get("attainment_pct") is not None else "Pending",
+                p.get("target_pct") if p.get("target_pct") is not None else "N/A",
+                p.get("gap_pct") if p.get("gap_pct") is not None else "N/A",
+                status_s,
+                _safe_str(p.get("strongest_course")),
+                _safe_str(p.get("weakest_course")),
+            ])
+            for c_i in range(1, len(headers) + 1):
+                ws.cell(ws.max_row, c_i).alignment = wrap_align
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{max(1, ws.max_row)}"
+        _auto_fit(ws, max_width=46)
+
+    def _write_data_completeness_sheet(ws):
+        dcr = report.get("data_completeness_register") if isinstance(report.get("data_completeness_register"), dict) else {}
+        ws.append(["Data Completeness Summary", "Coverage"])
+        _style_header_row(ws, 1, 2)
+        for k, v in _completeness_overall_pairs(dcr):
+            ws.append([k, v])
+            ws.cell(ws.max_row, 1).font = bold_font
+            ws.cell(ws.max_row, 1).fill = sub_fill
+        ws.append([])
+        headers = [
+            "Course Code", "Section", "Instructor", "Syllabus", "MID-02", "MID-07",
+            "Class Record", "Attendance", "CLO Report", "FA/SA Evidence", "CQI Plan",
+            "Readiness Status", "Missing Items",
+        ]
+        ws.append(headers)
+        _style_header_row(ws, ws.max_row, len(headers))
+        for row in (dcr.get("rows") or []):
+            if not isinstance(row, dict):
+                continue
+            missing = row.get("missing_items") or []
+            missing_txt = ", ".join(str(m) for m in missing) if isinstance(missing, list) else str(missing)
+            ws.append([
+                _safe_str(row.get("course_code")),
+                _safe_str(row.get("section")),
+                _safe_str(row.get("instructor")),
+                _completeness_cell_str(row, "syllabus"),
+                _completeness_cell_str(row, "mid02"),
+                _completeness_cell_str(row, "mid07"),
+                _completeness_cell_str(row, "class_record"),
+                _completeness_cell_str(row, "attendance"),
+                _completeness_cell_str(row, "clo_report"),
+                _completeness_cell_str(row, "fa_sa_evidence"),
+                _completeness_cell_str(row, "cqi_plan"),
+                _safe_str(row.get("readiness_status")),
+                missing_txt,
+            ])
+            for c_i in range(1, len(headers) + 1):
+                ws.cell(ws.max_row, c_i).alignment = wrap_align
+        _auto_fit(ws, max_width=42)
 
     s1 = report.get("curriculum_syllabus_compliance") or {}
     s2 = report.get("student_acknowledgment") or {}
@@ -1777,8 +3273,69 @@ def export_semestral_report_xlsx(report: Dict[str, Any]) -> bytes:
     s6 = report.get("cdio_iga_rollups") or {}
     s7 = report.get("evidence_and_cqi") or {}
     s8 = report.get("student_standing_rollup") or {}
+    nmeta = report.get("narrative_meta") if isinstance(report.get("narrative_meta"), dict) else {}
     data_as_of = report.get("data_as_of_pst") or report.get("generated_at_pst") or ""
 
+    if scope_norm == "action_plan":
+        ws_cov = wb.active
+        ws_cov.title = "Summary & Data Coverage"
+        ws_cov.append(["UNIVERSITY OF SOUTHEASTERN PHILIPPINES — COLLEGE OF ENGINEERING"])
+        ws_cov.cell(1, 1).font = Font(bold=True, size=13, color="1E3A8A")
+        ws_cov.append(["SEMESTRAL ACTION PLAN TRACKING WORKBOOK"])
+        ws_cov.cell(2, 1).font = Font(bold=True, size=11)
+        ws_cov.append([])
+        ws_cov.append(["Field", "Value"])
+        _style_header_row(ws_cov, 4, 2)
+        ap = report.get("action_plan") if isinstance(report.get("action_plan"), dict) else {}
+        prog_items = [it for it in (ap.get("program_items") or []) if isinstance(it, dict) and not it.get("deleted")]
+        course_items = [it for it in (ap.get("course_items") or []) if isinstance(it, dict) and not it.get("deleted")]
+        prio_c, stat_c = _compute_action_counts(prog_items + course_items)
+        meta_rows = [
+            ("Program", f"{report.get('program_label', '')} ({report.get('program_code', '')})"),
+            ("Academic Year", report.get("academic_year", "")),
+            ("Semester", report.get("semester", "")),
+            ("Data As Of (PST)", data_as_of),
+            ("Synthesis Mode", _safe_str(nmeta.get("synthesis_mode"), SYNTHESIS_MODE_DETERMINISTIC)),
+            ("Revision Status", _safe_str(nmeta.get("revision_status"), "draft").title()),
+            ("Program Action Items", len(prog_items)),
+            ("Course Action Items", len(course_items)),
+            ("Total Active Action Items", len(prog_items) + len(course_items)),
+            ("Manual Edits Applied", "Yes" if nmeta.get("has_manual_edits") else "No"),
+        ]
+        for k, v in meta_rows:
+            ws_cov.append([k, v])
+            ws_cov.cell(ws_cov.max_row, 1).font = bold_font
+            ws_cov.cell(ws_cov.max_row, 1).fill = sub_fill
+        if prio_c:
+            ws_cov.append([])
+            ws_cov.append(["Priority Breakdown", "Count"])
+            _style_header_row(ws_cov, ws_cov.max_row, 2)
+            for k, v in sorted(prio_c.items()):
+                ws_cov.append([k, v])
+        if stat_c:
+            ws_cov.append([])
+            ws_cov.append(["Status Breakdown", "Count"])
+            _style_header_row(ws_cov, ws_cov.max_row, 2)
+            for k, v in sorted(stat_c.items()):
+                ws_cov.append([k, v])
+        dcr = report.get("data_completeness_register") if isinstance(report.get("data_completeness_register"), dict) else {}
+        ov_pairs = _completeness_overall_pairs(dcr)
+        if ov_pairs:
+            ws_cov.append([])
+            ws_cov.append(["Overall Data Coverage", "Ratio"])
+            _style_header_row(ws_cov, ws_cov.max_row, 2)
+            for k, v in ov_pairs:
+                ws_cov.append([k, v])
+        _auto_fit(ws_cov)
+
+        _write_program_action_sheet(wb.create_sheet("Program Action Plan"))
+        _write_course_action_sheet(wb.create_sheet("Course Action Plan"))
+
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
+
+    # Full scope: 5 existing sheets + 4 new sheets = 9 sheets
     # Sheet 1: Summary
     ws1 = wb.active
     ws1.title = "Summary"
@@ -1797,6 +3354,9 @@ def export_semestral_report_xlsx(report: Dict[str, Any]) -> bytes:
         ("Generated By", report.get("generated_by", "")),
         ("Data As Of (PST)", data_as_of),
         ("Generated At (PST)", report.get("generated_at_pst", data_as_of)),
+        ("Synthesis Mode", _safe_str(nmeta.get("synthesis_mode"), SYNTHESIS_MODE_DETERMINISTIC)),
+        ("Revision Status", _safe_str(nmeta.get("revision_status"), "draft").title()),
+        ("Manual Edits Applied", "Yes" if nmeta.get("has_manual_edits") else "No"),
         ("Offered Courses", s1.get("offered_courses", 0)),
         ("Approved Syllabi", f"{s1.get('approved_count', 0)} ({s1.get('approved_pct', 0.0):.1f}%)"),
         ("Avg Review Turnaround (Days)", s1.get("avg_review_turnaround_days") if s1.get("avg_review_turnaround_days") is not None else "N/A"),
@@ -1816,6 +3376,7 @@ def export_semestral_report_xlsx(report: Dict[str, Any]) -> bytes:
         ("Section 8: Warning / Probation", f"{s8.get('warning', 0)} / {s8.get('probation', 0)}"),
         ("Section 8: Dismissal / Under Advisement", s8.get("dismissal", 0)),
         ("Section 8: Residency Alerts", s8.get("residency_alert", 0)),
+        ("Section 8: Approved LOAs", s8.get("approved_loa_count", 0)),
         ("Section 8: Status", s8.get("status", "Unavailable")),
         ("Section 8: Includes Manual/External TOR", "Yes" if s8.get("includes_manual_grades", True) else "No"),
     ]
@@ -1851,6 +3412,7 @@ def export_semestral_report_xlsx(report: Dict[str, Any]) -> bytes:
             r.get("uploads_status", ""),
             r.get("cqi_status", ""),
         ])
+    ws2.freeze_panes = "A2"
     _auto_fit(ws2)
 
     # Sheet 3: Grade Outcomes
@@ -1950,6 +3512,7 @@ def export_semestral_report_xlsx(report: Dict[str, Any]) -> bytes:
         ("Probation", s8.get("probation", 0)),
         ("Dismissal / Under Advisement", s8.get("dismissal", 0)),
         ("Residency Alerts", s8.get("residency_alert", 0)),
+        ("Approved LOAs", s8.get("approved_loa_count", 0)),
         ("Status", s8.get("status", "Unavailable")),
         ("Includes Manual/External TOR Entries", "Yes" if s8.get("includes_manual_grades", True) else "No"),
     ]
@@ -1958,6 +3521,18 @@ def export_semestral_report_xlsx(report: Dict[str, Any]) -> bytes:
         ws5.cell(ws5.max_row, 1).font = bold_font
         ws5.cell(ws5.max_row, 1).fill = sub_fill
     _auto_fit(ws5)
+
+    # Sheet 6: PGO & PI Evaluation
+    _write_pgo_pi_sheet(wb.create_sheet("PGO & PI Evaluation"))
+
+    # Sheet 7: Program Action Plan
+    _write_program_action_sheet(wb.create_sheet("Program Action Plan"))
+
+    # Sheet 8: Course Action Plan
+    _write_course_action_sheet(wb.create_sheet("Course Action Plan"))
+
+    # Sheet 9: Data Completeness
+    _write_data_completeness_sheet(wb.create_sheet("Data Completeness"))
 
     buf = io.BytesIO()
     wb.save(buf)

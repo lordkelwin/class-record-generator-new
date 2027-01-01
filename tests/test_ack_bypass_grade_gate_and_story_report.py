@@ -807,7 +807,7 @@ class TestAckBypassGradeGateAndStoryReport(unittest.TestCase):
         self.assertIn("openAckBypassDetailsModal", idx_html)
         self.assertIn("20270101a", idx_html)
         with open(os.path.join(base_dir, "static", "sw.js"), encoding="utf-8") as fh:
-            self.assertIn("usep-obe-static-v11", fh.read())
+            self.assertIn("usep-obe-static-v12", fh.read())
 
 
 if __name__ == "__main__":

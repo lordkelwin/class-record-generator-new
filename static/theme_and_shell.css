@@ -6566,6 +6566,84 @@ body.sm-body-scroll-lock {
     display: none !important;
   }
 
+  /* Semestral Report per Program 5-Tab Modal print resets */
+  .srr-tabs-bar,
+  .srr-outline-nav,
+  .srr-filter-bar,
+  .srr-edit-box,
+  .srr-regen-backdrop {
+    display: none !important;
+  }
+
+  .srr-chart-card,
+  .srr-prose-section,
+  .srr-course-accordion,
+  .srr-action-card {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    border-color: #94a3b8 !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .srr-prose-section h4,
+  .srr-prose-section h5,
+  .srr-prose-body,
+  .srr-chart-card h4,
+  .srr-chart-card h5,
+  .srr-course-acc-header,
+  .srr-course-acc-body,
+  .srr-action-grid-7,
+  .srr-action-grid-7 strong,
+  .srr-action-grid-7 label {
+    color: #0f172a !important;
+  }
+
+  .srr-course-acc-header {
+    background: #f1f5f9 !important;
+    border-bottom: 1px solid #94a3b8 !important;
+  }
+
+  .srr-course-acc-body {
+    display: block !important;
+    background: #ffffff !important;
+  }
+
+  .srr-mode-badge,
+  .srr-mode-badge--ai,
+  .srr-mode-badge--det,
+  .srr-rev-badge,
+  .srr-priority-badge,
+  .srr-priority-badge--critical,
+  .srr-priority-badge--high,
+  .srr-priority-badge--moderate,
+  .srr-status-badge {
+    background: #f8fafc !important;
+    color: #0f172a !important;
+    border-color: #64748b !important;
+  }
+
+  .srr-completeness-table,
+  .srr-pgo-table,
+  .srr-clo-mini-table,
+  .srr-completeness-table th,
+  .srr-completeness-table td,
+  .srr-pgo-table th,
+  .srr-pgo-table td,
+  .srr-clo-mini-table th,
+  .srr-clo-mini-table td {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    border-color: #94a3b8 !important;
+  }
+
+  .srr-completeness-table th,
+  .srr-pgo-table th,
+  .srr-clo-mini-table th {
+    background: #f1f5f9 !important;
+  }
+
   .ssr-modal-overlay {
     position: static !important;
     inset: auto !important;
@@ -8974,5 +9052,830 @@ html[data-theme="dark"] .ssr-loa-card {
   .srg-bypass-ineligible-pill {
     font-size: 0.68rem;
     padding: 3px 8px;
+  }
+}
+
+/* ==========================================================================
+   10. Semestral Report per Program — Upgraded 5-Tab Modal, Descriptive
+       Narrative, PGO/PI Tables, 7-Field Action Plan, Regen Dialog & Print
+   ========================================================================== */
+
+/* --- 10A. Modal Tabs Bar & Badges (Light Mode Base) --- */
+.srr-tabs-bar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 6px;
+  padding: 8px 18px 0;
+  background: #f1f5f9;
+  border-bottom: 1px solid #cbd5e1;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  flex-shrink: 0;
+}
+
+.srr-tab-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  border-bottom: 3px solid transparent;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  color: #334155;
+  padding: 9px 14px;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.srr-tab-btn:hover {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+
+.srr-tab-btn:focus-visible {
+  outline: 2px solid #1d4ed8;
+  outline-offset: -2px;
+}
+
+.srr-tab-btn.active {
+  background: #ffffff;
+  color: #1e3a8a;
+  border-color: #cbd5e1;
+  border-bottom-color: #1e3a8a;
+  box-shadow: 0 -2px 6px rgba(15, 23, 42, 0.05);
+}
+
+.srr-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #1e293b;
+  white-space: nowrap;
+}
+
+.srr-mode-badge--ai {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-color: #93c5fd;
+}
+
+.srr-mode-badge--det {
+  background: #f1f5f9;
+  color: #334155;
+  border-color: #94a3b8;
+}
+
+.srr-rev-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+  white-space: nowrap;
+}
+
+.srr-rev-badge.is-finalized,
+.srr-rev-badge--finalized {
+  background: #dcfce7;
+  color: #166534;
+  border-color: #86efac;
+}
+
+/* --- 10B. SVG Chart Grid & Cards --- */
+.srr-svg-chart-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.srr-chart-card {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 14px 16px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.srr-chart-card h4,
+.srr-chart-card h5 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.srr-chart-card svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+/* --- 10C. Outline Nav & Prose Sections --- */
+.srr-outline-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+}
+
+.srr-outline-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.srr-outline-pill:hover,
+.srr-outline-pill.active {
+  background: #eff6ff;
+  border-color: #2563eb;
+  color: #1e3a8a;
+}
+
+.srr-prose-section {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-left: 4px solid #1e3a8a;
+  border-radius: 10px;
+  padding: 16px 18px;
+  margin-bottom: 14px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.srr-prose-section h4,
+.srr-prose-section h5 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 800;
+  color: #1e3a8a;
+}
+
+.srr-prose-body {
+  font-size: 13px;
+  line-height: 1.65;
+  color: #1e293b;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.srr-prose-body p {
+  margin: 0 0 10px;
+}
+
+.srr-prose-body p:last-child {
+  margin-bottom: 0;
+}
+
+/* --- 10D. Per-Course Accordions --- */
+.srr-course-accordion {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  margin-bottom: 12px;
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.srr-course-acc-header {
+  width: 100%;
+  appearance: none;
+  border: none;
+  border-bottom: 1px solid transparent;
+  background: #f8fafc;
+  color: #0f172a;
+  padding: 12px 15px;
+  text-align: left;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+
+.srr-course-acc-header:hover {
+  background: #eff6ff;
+}
+
+.srr-course-acc-header[aria-expanded="true"],
+.srr-course-accordion.is-open .srr-course-acc-header {
+  background: #eff6ff;
+  border-bottom-color: #bfdbfe;
+  color: #1e3a8a;
+}
+
+.srr-course-acc-body {
+  padding: 14px 16px;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+/* --- 10E. Filters, Status Pills & 7-Field Action Plan Cards --- */
+.srr-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  margin-bottom: 14px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+}
+
+.srr-filter-bar input,
+.srr-filter-bar select {
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.srr-status-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.srr-action-card {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-left: 4px solid #1d4ed8;
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+}
+
+.srr-action-card--critical {
+  border-left-color: #b91c1c;
+}
+
+.srr-action-card--high {
+  border-left-color: #b45309;
+}
+
+.srr-action-card--moderate {
+  border-left-color: #0f766e;
+}
+
+.srr-action-grid-7 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #e2e8f0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #1e293b;
+}
+
+.srr-action-grid-7 > div {
+  min-width: 0;
+  word-break: break-word;
+}
+
+.srr-action-grid-7 strong,
+.srr-action-grid-7 label {
+  display: block;
+  font-size: 10.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #475569;
+  margin-bottom: 2px;
+}
+
+.srr-priority-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.25;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.srr-priority-badge--critical {
+  background: #fee2e2;
+  color: #991b1b;
+  border-color: #fca5a5;
+}
+
+.srr-priority-badge--high {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #fcd34d;
+}
+
+.srr-priority-badge--moderate {
+  background: #ccfbf1;
+  color: #115e59;
+  border-color: #5eead4;
+}
+
+.srr-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  background: #e2e8f0;
+  color: #1e293b;
+  border: 1px solid #cbd5e1;
+  white-space: nowrap;
+}
+
+/* --- 10F. Inline Narrative Edit Box & Regeneration Dialog --- */
+.srr-edit-box {
+  margin-top: 10px;
+  padding: 12px 14px;
+  background: #f8fafc;
+  border: 1px solid #93c5fd;
+  border-radius: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.srr-edit-box textarea,
+.srr-edit-box input,
+.srr-edit-box select {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #0f172a;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.srr-edit-box textarea {
+  min-height: 110px;
+  resize: vertical;
+}
+
+.srr-edit-box textarea:focus,
+.srr-edit-box input:focus,
+.srr-edit-box select:focus {
+  outline: 2px solid #2563eb;
+  outline-offset: 0;
+  border-color: #2563eb;
+}
+
+.srr-regen-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10200;
+  background: rgba(15, 23, 42, 0.64);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.srr-regen-dialog {
+  width: min(520px, 100%);
+  max-height: 90dvh;
+  overflow-y: auto;
+  background: #ffffff;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  border-radius: 14px;
+  padding: 20px 22px;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.35);
+}
+
+.srr-regen-dialog h3,
+.srr-regen-dialog h4 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+/* --- 10G. Completeness, PGO/PI & CLO Mini Tables --- */
+.srr-completeness-table,
+.srr-pgo-table,
+.srr-clo-mini-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  line-height: 1.38;
+  font-variant-numeric: tabular-nums;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.srr-completeness-table th,
+.srr-completeness-table td,
+.srr-pgo-table th,
+.srr-pgo-table td,
+.srr-clo-mini-table th,
+.srr-clo-mini-table td {
+  border: 1px solid #cbd5e1;
+  padding: 7px 9px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.srr-completeness-table th,
+.srr-pgo-table th,
+.srr-clo-mini-table th {
+  background: #f1f5f9;
+  color: #0f172a;
+  font-weight: 800;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.srr-completeness-table tbody tr:nth-child(even),
+.srr-pgo-table tbody tr:nth-child(even),
+.srr-clo-mini-table tbody tr:nth-child(even) {
+  background: #f8fafc;
+}
+
+.srr-clo-mini-table {
+  margin-top: 8px;
+  font-size: 11.5px;
+}
+
+/* --- 10H. Dark Mode Overrides (@media screen ONLY) --- */
+@media screen {
+  html[data-theme="dark"] .srr-tabs-bar {
+    background: #0f172a !important;
+    border-bottom-color: #334155 !important;
+  }
+
+  html[data-theme="dark"] .srr-tab-btn {
+    color: #cbd5e1 !important;
+    background: transparent !important;
+  }
+
+  html[data-theme="dark"] .srr-tab-btn:hover {
+    background: #1e293b !important;
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .srr-tab-btn.active {
+    background: #1e293b !important;
+    color: #93c5fd !important;
+    border-color: #334155 !important;
+    border-bottom-color: #60a5fa !important;
+  }
+
+  html[data-theme="dark"] .srr-mode-badge {
+    background: #1e293b !important;
+    color: #cbd5e1 !important;
+    border-color: #475569 !important;
+  }
+
+  html[data-theme="dark"] .srr-mode-badge--ai {
+    background: rgba(37, 99, 235, 0.24) !important;
+    color: #bfdbfe !important;
+    border-color: rgba(96, 165, 250, 0.5) !important;
+  }
+
+  html[data-theme="dark"] .srr-mode-badge--det {
+    background: #273549 !important;
+    color: #e2e8f0 !important;
+    border-color: #475569 !important;
+  }
+
+  html[data-theme="dark"] .srr-rev-badge {
+    background: rgba(245, 158, 11, 0.2) !important;
+    color: #fde68a !important;
+    border-color: rgba(251, 191, 36, 0.45) !important;
+  }
+
+  html[data-theme="dark"] .srr-rev-badge.is-finalized,
+  html[data-theme="dark"] .srr-rev-badge--finalized {
+    background: rgba(16, 185, 129, 0.2) !important;
+    color: #6ee7b7 !important;
+    border-color: rgba(52, 211, 153, 0.45) !important;
+  }
+
+  html[data-theme="dark"] .srr-chart-card {
+    background: #1e293b !important;
+    border-color: #334155 !important;
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .srr-chart-card h4,
+  html[data-theme="dark"] .srr-chart-card h5 {
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .srr-outline-nav {
+    background: #0f172a !important;
+    border-color: #334155 !important;
+  }
+
+  html[data-theme="dark"] .srr-outline-pill {
+    background: #1e293b !important;
+    border-color: #334155 !important;
+    color: #cbd5e1 !important;
+  }
+
+  html[data-theme="dark"] .srr-outline-pill:hover,
+  html[data-theme="dark"] .srr-outline-pill.active {
+    background: #273549 !important;
+    border-color: #60a5fa !important;
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .srr-prose-section {
+    background: #1e293b !important;
+    border-color: #334155 !important;
+    border-left-color: #60a5fa !important;
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .srr-prose-section h4,
+  html[data-theme="dark"] .srr-prose-section h5 {
+    color: #93c5fd !important;
+  }
+
+  html[data-theme="dark"] .srr-prose-body {
+    color: #cbd5e1 !important;
+  }
+
+  html[data-theme="dark"] .srr-course-accordion {
+    background: #1e293b !important;
+    border-color: #334155 !important;
+  }
+
+  html[data-theme="dark"] .srr-course-acc-header {
+    background: #273549 !important;
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .srr-course-acc-header:hover,
+  html[data-theme="dark"] .srr-course-acc-header[aria-expanded="true"],
+  html[data-theme="dark"] .srr-course-accordion.is-open .srr-course-acc-header {
+    background: #1e3a8a !important;
+    border-bottom-color: #3b82f6 !important;
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .srr-course-acc-body {
+    background: #1e293b !important;
+    color: #cbd5e1 !important;
+  }
+
+  html[data-theme="dark"] .srr-filter-bar {
+    background: #0f172a !important;
+    border-color: #334155 !important;
+    color: #cbd5e1 !important;
+  }
+
+  html[data-theme="dark"] .srr-filter-bar input,
+  html[data-theme="dark"] .srr-filter-bar select {
+    background: #1e293b !important;
+    border-color: #334155 !important;
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .srr-action-card {
+    background: #1e293b !important;
+    border-color: #334155 !important;
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .srr-action-card--critical {
+    border-left-color: #f87171 !important;
+  }
+
+  html[data-theme="dark"] .srr-action-card--high {
+    border-left-color: #fbbf24 !important;
+  }
+
+  html[data-theme="dark"] .srr-action-card--moderate {
+    border-left-color: #2dd4bf !important;
+  }
+
+  html[data-theme="dark"] .srr-action-grid-7 {
+    border-top-color: #334155 !important;
+    color: #cbd5e1 !important;
+  }
+
+  html[data-theme="dark"] .srr-action-grid-7 strong,
+  html[data-theme="dark"] .srr-action-grid-7 label {
+    color: #94a3b8 !important;
+  }
+
+  html[data-theme="dark"] .srr-priority-badge--critical {
+    background: rgba(239, 68, 68, 0.22) !important;
+    color: #fecaca !important;
+    border-color: rgba(248, 113, 113, 0.5) !important;
+  }
+
+  html[data-theme="dark"] .srr-priority-badge--high {
+    background: rgba(245, 158, 11, 0.22) !important;
+    color: #fde68a !important;
+    border-color: rgba(251, 191, 36, 0.5) !important;
+  }
+
+  html[data-theme="dark"] .srr-priority-badge--moderate {
+    background: rgba(20, 184, 166, 0.22) !important;
+    color: #99f6e4 !important;
+    border-color: rgba(45, 212, 191, 0.5) !important;
+  }
+
+  html[data-theme="dark"] .srr-status-badge {
+    background: #273549 !important;
+    color: #f8fafc !important;
+    border-color: #475569 !important;
+  }
+
+  html[data-theme="dark"] .srr-edit-box {
+    background: #0f172a !important;
+    border-color: #3b82f6 !important;
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .srr-edit-box textarea,
+  html[data-theme="dark"] .srr-edit-box input,
+  html[data-theme="dark"] .srr-edit-box select {
+    background: #1e293b !important;
+    border-color: #334155 !important;
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .srr-regen-dialog {
+    background: #1e293b !important;
+    color: #f8fafc !important;
+    border-color: #334155 !important;
+  }
+
+  html[data-theme="dark"] .srr-regen-dialog h3,
+  html[data-theme="dark"] .srr-regen-dialog h4 {
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .srr-completeness-table,
+  html[data-theme="dark"] .srr-pgo-table,
+  html[data-theme="dark"] .srr-clo-mini-table {
+    background: #1e293b !important;
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .srr-completeness-table th,
+  html[data-theme="dark"] .srr-completeness-table td,
+  html[data-theme="dark"] .srr-pgo-table th,
+  html[data-theme="dark"] .srr-pgo-table td,
+  html[data-theme="dark"] .srr-clo-mini-table th,
+  html[data-theme="dark"] .srr-clo-mini-table td {
+    border-color: #334155 !important;
+    color: #cbd5e1 !important;
+  }
+
+  html[data-theme="dark"] .srr-completeness-table th,
+  html[data-theme="dark"] .srr-pgo-table th,
+  html[data-theme="dark"] .srr-clo-mini-table th {
+    background: #0f172a !important;
+    color: #f8fafc !important;
+  }
+
+  html[data-theme="dark"] .srr-completeness-table tbody tr:nth-child(even),
+  html[data-theme="dark"] .srr-pgo-table tbody tr:nth-child(even),
+  html[data-theme="dark"] .srr-clo-mini-table tbody tr:nth-child(even) {
+    background: #273549 !important;
+  }
+}
+
+/* --- 10I. Responsive Mobile Layout (375px safe) --- */
+@media (max-width: 900px) {
+  .srr-svg-chart-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .srr-action-grid-7 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .srr-tabs-bar {
+    padding: 6px 10px 0;
+    gap: 4px;
+  }
+
+  .srr-tab-btn {
+    padding: 8px 10px;
+    font-size: 11.5px;
+  }
+
+  .srr-filter-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .srr-filter-bar input,
+  .srr-filter-bar select {
+    width: 100%;
+  }
+
+  .srr-prose-section,
+  .srr-action-card,
+  .srr-chart-card {
+    padding: 12px 13px;
+  }
+
+  .srr-regen-dialog {
+    padding: 16px;
+  }
+}
+
+@media (max-width: 480px) {
+  .srr-action-grid-7 {
+    grid-template-columns: 1fr;
+  }
+
+  .srr-outline-nav {
+    gap: 5px;
+    padding: 8px 10px;
+  }
+
+  .srr-outline-pill {
+    font-size: 11px;
+    padding: 4px 9px;
+  }
+
+  .srr-course-acc-header {
+    padding: 10px 12px;
+    font-size: 12px;
+  }
+
+  .srr-course-acc-body {
+    padding: 11px 12px;
+  }
+
+  .srr-completeness-table,
+  .srr-pgo-table,
+  .srr-clo-mini-table {
+    font-size: 11px;
   }
 }

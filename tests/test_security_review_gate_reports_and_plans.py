@@ -388,7 +388,7 @@ class TestSecurityReviewGateReportsAndPlans(unittest.TestCase):
             self.assertEqual(chk.returncode, 0, f"{js_name} failed node --check: {chk.stderr}")
 
         sw_text = (REPO_ROOT / "static" / "sw.js").read_text(encoding="utf-8")
-        self.assertIn("usep-obe-static-v11", sw_text)
+        self.assertIn("usep-obe-static-v12", sw_text)
         self.assertIn("cache: 'no-store'", sw_text)
 
         cleanup_text = (REPO_ROOT / "static" / "auth_session_cleanup.js").read_text(encoding="utf-8")
@@ -699,7 +699,9 @@ class TestSecurityReviewGateReportsAndPlans(unittest.TestCase):
         self.assertIn("Data As Of:", doc_xml)
         self.assertIn("Student Academic Standing", doc_xml)
         wb = openpyxl.load_workbook(io.BytesIO(xlsx_b))
-        self.assertEqual(len(wb.sheetnames), 5)
+        self.assertEqual(len(wb.sheetnames), 9)
+        for req_sheet in ("PGO & PI Evaluation", "Program Action Plan", "Course Action Plan", "Data Completeness"):
+            self.assertIn(req_sheet, wb.sheetnames)
         ws1_text = "\n".join(str(c.value) for row in wb["Summary"].iter_rows() for c in row if c.value is not None)
         self.assertIn("Data As Of (PST)", ws1_text)
         self.assertIn("Section 8: Total Students", ws1_text)

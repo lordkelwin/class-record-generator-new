@@ -8,6 +8,7 @@ Provides relational table schemas, automated migration from JSON files, and atom
 
 import os
 import re
+import copy
 import json
 import time
 import secrets
@@ -534,6 +535,26 @@ def init_db() -> None:
             )
         """)
 
+        # 20. Semestral Program Report narrative & action-plan manual edit overlays
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS semestral_report_narratives (
+                narrative_key TEXT PRIMARY KEY,
+                program_code TEXT NOT NULL,
+                academic_year TEXT NOT NULL,
+                semester TEXT NOT NULL,
+                revision_status TEXT NOT NULL DEFAULT 'draft',
+                synthesis_mode TEXT NOT NULL DEFAULT 'Deterministic Analytical Summary',
+                edited_by_username TEXT,
+                edited_by_name TEXT,
+                edited_by_role TEXT,
+                created_at_pst TEXT,
+                updated_at_pst TEXT,
+                finalized_at_pst TEXT,
+                finalized_by TEXT,
+                payload_json TEXT NOT NULL
+            )
+        """)
+
         # Create helpful indexes
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cr_owner ON course_records(owner);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_cr_code ON course_records(course_code);")
@@ -554,6 +575,7 @@ def init_db() -> None:
         cur.execute("CREATE INDEX IF NOT EXISTS idx_sto_sid ON student_transcript_overrides(student_id);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_dn_sid ON delinquency_notices(student_id);")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_student_loa_student_id ON student_loa_records(student_id);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_srn_program_code ON semestral_report_narratives(program_code);")
 
         # Dynamic schema migrations
         try:
@@ -4568,6 +4590,365 @@ def delete_student_loa_blob_db(blob_id: str) -> bool:
     try:
         cur = conn.execute("DELETE FROM student_loa_blobs WHERE blob_id = ?", (bid,))
         conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+# ==============================================================================
+# SEMESTRAL REPORT NARRATIVES OVERLAY (SQLite: semestral_report_narratives)
+# ==============================================================================
+
+_SEMESTRAL_REVISION_STATUSES = {"draft", "finalized"}
+_SEMESTRAL_SYNTHESIS_MODES = {
+    "AI-Enhanced Synthesis",
+    "Deterministic Analytical Summary",
+}
+
+
+def make_semestral_narrative_key(
+    program_code: str,
+    academic_year: str,
+    semester: str,
+) -> str:
+    """Builds the canonical narrative_key primary key for a semestral report overlay."""
+    pc = str(program_code or "").strip().upper()
+    ay = str(academic_year or "").strip()
+    sem = str(semester or "").strip()
+    return f"{pc}__{ay}__{sem}"
+
+
+def _parse_json_dict(raw_val: Any) -> Dict[str, Any]:
+    if isinstance(raw_val, dict):
+        return copy.deepcopy(raw_val)
+    if isinstance(raw_val, str) and raw_val.strip():
+        try:
+            parsed = json.loads(raw_val)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+    return {}
+
+
+def _clean_str_list(raw_val: Any) -> List[str]:
+    if isinstance(raw_val, str) and raw_val.strip():
+        try:
+            parsed = json.loads(raw_val)
+            raw_val = parsed if isinstance(parsed, list) else []
+        except Exception:
+            raw_val = []
+    if not isinstance(raw_val, list):
+        return []
+    out: List[str] = []
+    seen = set()
+    for item in raw_val:
+        s = str(item or "").strip()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+def _normalize_semestral_narrative_record(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalizes a semestral report narrative overlay record for SQLite and Firestore."""
+    data = dict(record or {})
+    embedded = _parse_json_dict(data.get("payload_json"))
+    merged = {**embedded, **{k: v for k, v in data.items() if k != "payload_json" and v is not None}}
+
+    program_code = str(merged.get("program_code") or "").strip().upper()
+    academic_year = str(merged.get("academic_year") or "").strip()
+    semester = str(merged.get("semester") or "").strip()
+    if not program_code or not academic_year or not semester:
+        raise ValueError(
+            "program_code, academic_year, and semester are required to save a semestral report narrative."
+        )
+
+    narrative_key = make_semestral_narrative_key(program_code, academic_year, semester)
+
+    rev_raw = str(merged.get("revision_status") or "draft").strip().lower()
+    revision_status = rev_raw if rev_raw in _SEMESTRAL_REVISION_STATUSES else "draft"
+
+    mode_raw = str(merged.get("synthesis_mode") or "").strip()
+    synthesis_mode = (
+        mode_raw
+        if mode_raw in _SEMESTRAL_SYNTHESIS_MODES
+        else "Deterministic Analytical Summary"
+    )
+
+    raw_pp = _parse_json_dict(merged.get("per_program_overrides"))
+    per_program_overrides: Dict[str, str] = {
+        str(k): str(v) for k, v in raw_pp.items() if str(k).strip()
+    }
+
+    raw_pc = _parse_json_dict(merged.get("per_course_overrides"))
+    per_course_overrides: Dict[str, Dict[str, str]] = {}
+    for cid, sub_map in raw_pc.items():
+        cid_s = str(cid).strip()
+        if not cid_s or not isinstance(sub_map, dict):
+            continue
+        per_course_overrides[cid_s] = {
+            str(sk): str(sv) for sk, sv in sub_map.items() if str(sk).strip()
+        }
+
+    raw_ap = _parse_json_dict(merged.get("action_plan_overrides"))
+    action_plan_overrides: Dict[str, Dict[str, Any]] = {}
+    for item_id, item_val in raw_ap.items():
+        iid_s = str(item_id).strip()
+        if not iid_s or not isinstance(item_val, dict):
+            continue
+        action_plan_overrides[iid_s] = copy.deepcopy(item_val)
+
+    manual_edited_sections = _clean_str_list(merged.get("manual_edited_sections"))
+    manual_edited_action_ids = _clean_str_list(merged.get("manual_edited_action_ids"))
+
+    now_pst = time_utils.now_iso()
+    created_at_pst = str(merged.get("created_at_pst") or "").strip() or now_pst
+    updated_at_pst = str(merged.get("updated_at_pst") or "").strip() or now_pst
+    finalized_at_pst = str(merged.get("finalized_at_pst") or "").strip()
+    if revision_status == "finalized" and not finalized_at_pst:
+        finalized_at_pst = now_pst
+
+    return {
+        "narrative_key": narrative_key,
+        "program_code": program_code,
+        "academic_year": academic_year,
+        "semester": semester,
+        "revision_status": revision_status,
+        "synthesis_mode": synthesis_mode,
+        "per_program_overrides": per_program_overrides,
+        "per_course_overrides": per_course_overrides,
+        "action_plan_overrides": action_plan_overrides,
+        "manual_edited_sections": manual_edited_sections,
+        "manual_edited_action_ids": manual_edited_action_ids,
+        "edited_by_username": str(merged.get("edited_by_username") or "").strip(),
+        "edited_by_name": str(merged.get("edited_by_name") or "").strip(),
+        "edited_by_role": str(merged.get("edited_by_role") or "").strip(),
+        "created_at_pst": created_at_pst,
+        "updated_at_pst": updated_at_pst,
+        "finalized_at_pst": finalized_at_pst,
+        "finalized_by": str(merged.get("finalized_by") or "").strip(),
+    }
+
+
+def _row_to_semestral_narrative_dict(r: sqlite3.Row) -> Dict[str, Any]:
+    embedded = _parse_json_dict(r["payload_json"])
+    row_dict = {
+        **embedded,
+        "narrative_key": str(r["narrative_key"] or "").strip(),
+        "program_code": str(r["program_code"] or "").strip().upper(),
+        "academic_year": str(r["academic_year"] or "").strip(),
+        "semester": str(r["semester"] or "").strip(),
+        "revision_status": str(r["revision_status"] or "draft").strip(),
+        "synthesis_mode": str(r["synthesis_mode"] or "Deterministic Analytical Summary").strip(),
+        "edited_by_username": r["edited_by_username"] or "",
+        "edited_by_name": r["edited_by_name"] or "",
+        "edited_by_role": r["edited_by_role"] or "",
+        "created_at_pst": r["created_at_pst"] or "",
+        "updated_at_pst": r["updated_at_pst"] or "",
+        "finalized_at_pst": r["finalized_at_pst"] or "",
+        "finalized_by": r["finalized_by"] or "",
+    }
+    return _normalize_semestral_narrative_record(row_dict)
+
+
+def invalidate_semestral_narratives_cache(narrative_key: Optional[str] = None) -> None:
+    """Clears semestral report narrative cache in the active persistence backend."""
+    if _use_firebase():
+        import firebase_persistence
+        firebase_persistence.invalidate_semestral_narratives_cache(narrative_key=narrative_key)
+
+
+def get_semestral_report_narrative_db(
+    program_code: str,
+    academic_year: str,
+    semester: str,
+) -> Optional[Dict[str, Any]]:
+    """Loads a single semestral report narrative overlay (strictly read-only `?mode=ro` on SQLite)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.get_semestral_report_narrative_db(
+            program_code, academic_year, semester
+        )
+
+    pc = str(program_code or "").strip().upper()
+    ay = str(academic_year or "").strip()
+    sem = str(semester or "").strip()
+    if not pc or not ay or not sem:
+        return None
+    nkey = make_semestral_narrative_key(pc, ay, sem)
+
+    conn = _open_readonly_sqlite_connection()
+    if conn is None:
+        return None
+    try:
+        tbl = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='semestral_report_narratives'"
+        ).fetchone()
+        if not tbl:
+            return None
+        row = conn.execute(
+            "SELECT * FROM semestral_report_narratives WHERE narrative_key = ?",
+            (nkey,),
+        ).fetchone()
+        return _row_to_semestral_narrative_dict(row) if row else None
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        conn.close()
+
+
+def save_semestral_report_narrative_db(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Upserts a semestral report narrative overlay in SQLite (or Firestore) with PST timestamps."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.save_semestral_report_narrative_db(record)
+
+    norm = _normalize_semestral_narrative_record(record)
+    now_pst = time_utils.now_iso()
+    norm["updated_at_pst"] = now_pst
+    if norm["revision_status"] == "finalized" and not norm["finalized_at_pst"]:
+        norm["finalized_at_pst"] = now_pst
+    payload_json = json.dumps(norm, ensure_ascii=False)
+
+    init_db()
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO semestral_report_narratives (
+                narrative_key, program_code, academic_year, semester,
+                revision_status, synthesis_mode,
+                edited_by_username, edited_by_name, edited_by_role,
+                created_at_pst, updated_at_pst, finalized_at_pst, finalized_by,
+                payload_json
+            ) VALUES (
+                ?, ?, ?, ?,
+                ?, ?,
+                ?, ?, ?,
+                ?, ?, ?, ?,
+                ?
+            )
+            ON CONFLICT(narrative_key) DO UPDATE SET
+                program_code = excluded.program_code,
+                academic_year = excluded.academic_year,
+                semester = excluded.semester,
+                revision_status = excluded.revision_status,
+                synthesis_mode = excluded.synthesis_mode,
+                edited_by_username = excluded.edited_by_username,
+                edited_by_name = excluded.edited_by_name,
+                edited_by_role = excluded.edited_by_role,
+                created_at_pst = COALESCE(NULLIF(semestral_report_narratives.created_at_pst, ''), excluded.created_at_pst),
+                updated_at_pst = excluded.updated_at_pst,
+                finalized_at_pst = excluded.finalized_at_pst,
+                finalized_by = excluded.finalized_by,
+                payload_json = excluded.payload_json
+            """,
+            (
+                norm["narrative_key"],
+                norm["program_code"],
+                norm["academic_year"],
+                norm["semester"],
+                norm["revision_status"],
+                norm["synthesis_mode"],
+                norm["edited_by_username"],
+                norm["edited_by_name"],
+                norm["edited_by_role"],
+                norm["created_at_pst"],
+                norm["updated_at_pst"],
+                norm["finalized_at_pst"],
+                norm["finalized_by"],
+                payload_json,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM semestral_report_narratives WHERE narrative_key = ?",
+            (norm["narrative_key"],),
+        ).fetchone()
+        invalidate_semestral_narratives_cache(narrative_key=norm["narrative_key"])
+        return _row_to_semestral_narrative_dict(row) if row else norm
+    finally:
+        conn.close()
+
+
+def list_semestral_report_narratives_db(
+    program_code: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Lists semestral report narrative overlays (strictly read-only `?mode=ro` on SQLite)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.list_semestral_report_narratives_db(
+            program_code=program_code
+        )
+
+    pc: Optional[str] = None
+    if program_code is not None:
+        pc = str(program_code or "").strip().upper()
+        if not pc:
+            return []
+
+    conn = _open_readonly_sqlite_connection()
+    if conn is None:
+        return []
+    try:
+        tbl = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='semestral_report_narratives'"
+        ).fetchone()
+        if not tbl:
+            return []
+
+        if pc is not None:
+            rows = conn.execute(
+                """
+                SELECT * FROM semestral_report_narratives
+                WHERE UPPER(TRIM(program_code)) = ?
+                ORDER BY academic_year DESC, semester ASC, narrative_key ASC
+                """,
+                (pc,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM semestral_report_narratives
+                ORDER BY program_code ASC, academic_year DESC, semester ASC, narrative_key ASC
+                """
+            ).fetchall()
+        return [_row_to_semestral_narrative_dict(r) for r in rows]
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        conn.close()
+
+
+def delete_semestral_report_narrative_db(
+    program_code: str,
+    academic_year: str,
+    semester: str,
+) -> bool:
+    """Deletes a semestral report narrative overlay from SQLite (or Firestore)."""
+    if _use_firebase():
+        import firebase_persistence
+        return firebase_persistence.delete_semestral_report_narrative_db(
+            program_code, academic_year, semester
+        )
+
+    pc = str(program_code or "").strip().upper()
+    ay = str(academic_year or "").strip()
+    sem = str(semester or "").strip()
+    if not pc or not ay or not sem:
+        return False
+    nkey = make_semestral_narrative_key(pc, ay, sem)
+
+    init_db()
+    conn = get_db_connection()
+    try:
+        cur = conn.execute(
+            "DELETE FROM semestral_report_narratives WHERE narrative_key = ?",
+            (nkey,),
+        )
+        conn.commit()
+        invalidate_semestral_narratives_cache(narrative_key=nkey)
         return cur.rowcount > 0
     finally:
         conn.close()
