@@ -47,6 +47,7 @@ RUN mkdir -p /app/models/paddleocr && python paddle_ocr_engine.py --download-mod
 
 # Copy application source, templates, bundled controlled-form fonts (Cinzel-Bold.otf), and curriculum bundles
 COPY . .
+RUN test -f "/app/samples/class record.xlsx" || test -f "/app/Samples/class record.xlsx"
 
 # Ensure writable runtime directories exist
 RUN mkdir -p /app/data /app/static/signatures /app/exports

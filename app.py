@@ -1470,7 +1470,7 @@ def api_export_excel():
 
     if not data or "blueprint" not in data:
 
-        return jsonify({"error": "Missing syllabus blueprint data."}), 400
+        return _apply_no_store_headers(jsonify({"error": "Missing syllabus blueprint data."})), 400
 
 
 
@@ -1486,41 +1486,98 @@ def api_export_excel():
     if doc:
         err = check_syllabus_approved_for_step(doc, 3)
         if err:
+            if isinstance(err, tuple) and len(err) == 2:
+                return _apply_no_store_headers(err[0]), err[1]
             return err
 
-    hydrated_bp = _hydrate_blueprint_metadata_for_export(data["blueprint"], doc=doc)
-    cr_wf_for_export = (
-        copy.deepcopy(doc.get("class_record_workflow"))
-        if isinstance(doc, dict) and isinstance(doc.get("class_record_workflow"), dict)
-        else (
-            copy.deepcopy(hydrated_bp.get("_class_record_workflow"))
-            if isinstance(hydrated_bp.get("_class_record_workflow"), dict)
-            else None
+    error_id = uuid.uuid4().hex[:8]
+    raw_bp = data.get("blueprint")
+    raw_meta = raw_bp.get("metadata") if isinstance(raw_bp, dict) and isinstance(raw_bp.get("metadata"), dict) else {}
+    doc_meta = doc.get("metadata") if isinstance(doc, dict) and isinstance(doc.get("metadata"), dict) else {}
+    course_code_for_log = str(raw_meta.get("course_code") or doc_meta.get("course_code") or "").strip()
+
+    try:
+        hydrated_bp = _hydrate_blueprint_metadata_for_export(raw_bp, doc=doc)
+        if isinstance(hydrated_bp, dict) and isinstance(hydrated_bp.get("metadata"), dict):
+            course_code_for_log = str(hydrated_bp["metadata"].get("course_code") or course_code_for_log).strip()
+        cr_wf_for_export = (
+            copy.deepcopy(doc.get("class_record_workflow"))
+            if isinstance(doc, dict) and isinstance(doc.get("class_record_workflow"), dict)
+            else (
+                copy.deepcopy(hydrated_bp.get("_class_record_workflow"))
+                if isinstance(hydrated_bp, dict) and isinstance(hydrated_bp.get("_class_record_workflow"), dict)
+                else None
+            )
         )
-    )
-    if cr_wf_for_export is not None:
-        hydrated_bp["_class_record_workflow"] = cr_wf_for_export
-    bp = SyllabusBlueprint.from_dict(hydrated_bp)
-    if cr_wf_for_export is not None:
-        setattr(bp, "_class_record_workflow", cr_wf_for_export)
+        if cr_wf_for_export is not None:
+            hydrated_bp["_class_record_workflow"] = cr_wf_for_export
+        bp = SyllabusBlueprint.from_dict(hydrated_bp)
+        if getattr(bp, "metadata", None) and getattr(bp.metadata, "course_code", None):
+            course_code_for_log = str(bp.metadata.course_code).strip()
+        if cr_wf_for_export is not None:
+            setattr(bp, "_class_record_workflow", cr_wf_for_export)
 
-    gen_params = inspect.signature(generate_class_record_workbook).parameters
-    if "cr_workflow" in gen_params:
-        xlsx_bytes = generate_class_record_workbook(bp, doc=doc, cr_workflow=cr_wf_for_export)
-    elif "doc" in gen_params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in gen_params.values()):
-        xlsx_bytes = generate_class_record_workbook(bp, doc=doc)
-    else:
-        xlsx_bytes = generate_class_record_workbook(bp)
+        gen_params = inspect.signature(generate_class_record_workbook).parameters
+        if "cr_workflow" in gen_params:
+            xlsx_bytes = generate_class_record_workbook(bp, doc=doc, cr_workflow=cr_wf_for_export)
+        elif "doc" in gen_params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in gen_params.values()):
+            xlsx_bytes = generate_class_record_workbook(bp, doc=doc)
+        else:
+            xlsx_bytes = generate_class_record_workbook(bp)
+    except FileNotFoundError:
+        app.logger.exception(
+            "Class Record export failed [error_id=%s] missing template course_id=%s",
+            error_id,
+            course_id,
+        )
+        return _apply_no_store_headers(jsonify({
+            "error": "Class record template file is unavailable on the server.",
+            "reason": "missing_template",
+            "error_id": error_id,
+        })), 500
+    except (ValueError, TypeError):
+        app.logger.exception(
+            "Class Record export failed [error_id=%s] invalid data course_id=%s",
+            error_id,
+            course_id,
+        )
+        return _apply_no_store_headers(jsonify({
+            "error": "Invalid class record data supplied for Excel export.",
+            "reason": "invalid_data",
+            "error_id": error_id,
+        })), 400
+    except Exception:
+        app.logger.exception(
+            "Class Record export failed [error_id=%s] course_id=%s code=%s",
+            error_id,
+            course_id,
+            course_code_for_log,
+        )
+        return _apply_no_store_headers(jsonify({
+            "error": "Failed to generate Excel workbook.",
+            "reason": "workbook_generation_error",
+            "error_id": error_id,
+        })), 500
 
+    if not isinstance(xlsx_bytes, (bytes, bytearray)) or len(xlsx_bytes) == 0 or bytes(xlsx_bytes[:2]) != b"PK":
+        app.logger.error(
+            "Class Record export failed [error_id=%s] invalid workbook stream course_id=%s code=%s size=%s",
+            error_id,
+            course_id,
+            course_code_for_log,
+            len(xlsx_bytes) if isinstance(xlsx_bytes, (bytes, bytearray)) else type(xlsx_bytes).__name__,
+        )
+        return _apply_no_store_headers(jsonify({
+            "error": "Generated Excel workbook stream is invalid.",
+            "reason": "invalid_workbook_stream",
+            "error_id": error_id,
+        })), 500
 
+    xlsx_bytes = bytes(xlsx_bytes)
 
+    safe_code = re.sub(r"[^A-Za-z0-9_-]+", "_", (bp.metadata.course_code or "").strip()) or "Course"
 
-
-
-
-    safe_code = re.sub(r"[^A-Za-z0-9_-]+", "_", bp.metadata.course_code.strip()) or "Course"
-
-    safe_sec = re.sub(r"[^A-Za-z0-9_-]+", "_", bp.metadata.section.strip()) or "Section"
+    safe_sec = re.sub(r"[^A-Za-z0-9_-]+", "_", (bp.metadata.section or "").strip()) or "Section"
 
     filename = f"{safe_code}_{safe_sec}_OBE_Class_Record.xlsx"
 
@@ -1530,22 +1587,22 @@ def api_export_excel():
 
 
 
-    # Also save a local copy in exports/
-
-    os.makedirs(EXPORTS_DIR, exist_ok=True)
-    local_out = os.path.join(EXPORTS_DIR, filename)
-
-    with open(local_out, "wb") as f_out:
-
-        f_out.write(xlsx_bytes)
-
-
+    # Also save a local copy in exports/ (non-fatal on read-only filesystems)
+    try:
+        os.makedirs(EXPORTS_DIR, exist_ok=True)
+        local_out = os.path.join(EXPORTS_DIR, filename)
+        with open(local_out, "wb") as f_out:
+            f_out.write(xlsx_bytes)
+    except Exception as exc:
+        app.logger.warning("Skipping local exports/ copy [error_id=%s]: %s", error_id, exc)
 
 
 
 
 
-    return send_file(
+
+
+    resp = make_response(send_file(
 
         io.BytesIO(xlsx_bytes),
 
@@ -1555,7 +1612,8 @@ def api_export_excel():
 
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 
-    )
+    ))
+    return _apply_no_store_headers(resp)
 
 
 

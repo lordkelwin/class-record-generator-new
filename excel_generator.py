@@ -1,8 +1,11 @@
 import copy
+import datetime
 import io
+import json
 import math
 import os
 import re
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import openpyxl
@@ -21,22 +24,73 @@ from models import (
 )
 
 
+_ILLEGAL_XML_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_FORMULA_PREFIX_CHARS = ("=", "+", "-", "@")
+_NOTHING_FOLLOWS_TEXT = "---nothing follows---"
+
+
+def _safe_excel_text(val: Any, escape_formula: bool = True) -> str:
+    """
+    Sanitizes untrusted text for safe Excel cell serialization:
+    - None -> ""
+    - dict/list/tuple/set -> clean string fallback
+    - timezone-aware datetime -> naive formatted string
+    - strips illegal XML 1.0 control characters ([\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f])
+    - when escape_formula=True, prefixes values starting with =, +, -, @
+      (except the deliberate "---nothing follows---" marker) with a leading "'"
+      to prevent formula injection or Excel repair prompts.
+    """
+    if val is None:
+        return ""
+    if isinstance(val, datetime.datetime):
+        if val.tzinfo is not None:
+            s = val.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+        else:
+            s = val.strftime("%Y-%m-%d %H:%M:%S")
+    elif isinstance(val, datetime.date):
+        s = val.isoformat()
+    elif isinstance(val, dict):
+        try:
+            s = json.dumps(val, ensure_ascii=False, default=str)
+        except Exception:
+            s = str(val)
+    elif isinstance(val, (list, tuple, set)):
+        parts = [
+            _safe_excel_text(item, escape_formula=False).strip()
+            for item in val
+            if item is not None
+        ]
+        s = ", ".join(p for p in parts if p)
+    elif isinstance(val, float) and not math.isfinite(val):
+        return ""
+    else:
+        s = str(val)
+
+    s = _ILLEGAL_XML_RE.sub("", s)
+
+    if escape_formula and s != _NOTHING_FOLLOWS_TEXT:
+        stripped = s.lstrip()
+        if stripped and stripped != _NOTHING_FOLLOWS_TEXT and stripped.startswith(_FORMULA_PREFIX_CHARS):
+            s = "'" + s
+    return s
+
+
 def resolve_class_record_template_path() -> str:
     """
     Resolves the read-only institutional Class Record template path relative to this module,
     supporting both 'Samples/class record.xlsx' and 'samples/class record.xlsx' on case-sensitive
     filesystems. Never writes to the returned path.
     """
-    base_dir = os.path.dirname(os.path.abspath(__file__))
+    base_dir = Path(__file__).resolve().parent
     candidates = [
-        os.path.join(base_dir, "Samples", "class record.xlsx"),
-        os.path.join(base_dir, "samples", "class record.xlsx"),
+        base_dir / "Samples" / "class record.xlsx",
+        base_dir / "samples" / "class record.xlsx",
     ]
     for path in candidates:
-        if os.path.isfile(path):
-            return path
+        if path.is_file():
+            return str(path)
     raise FileNotFoundError(
-        "Class record template not found. Checked: " + ", ".join(candidates)
+        "Class record template not found. Checked: " + ", ".join(str(p) for p in candidates)
     )
 
 
@@ -113,7 +167,7 @@ def _format_clo_points(it: AssessmentItem) -> str:
 
 def _coerce_score_number(val: Any):
     """Coerces numeric values or numeric strings to int (if exact integer) or float; returns None otherwise."""
-    if val is None or isinstance(val, bool):
+    if val is None or isinstance(val, (bool, dict, list, tuple, set)):
         return None
     if isinstance(val, (int, float)):
         f = float(val)
@@ -263,7 +317,9 @@ def _resolve_cr_signatory_dates(cr_wf: Optional[Dict[str, Any]]) -> Tuple[str, s
 
 
 def _safe_sheet_name(course_code: str, section: str) -> str:
-    raw = f"{(course_code or 'Course').strip()}_{(section or 'Section').strip()}"
+    code_clean = _safe_excel_text(course_code or "Course", escape_formula=False).strip() or "Course"
+    sec_clean = _safe_excel_text(section or "Section", escape_formula=False).strip() or "Section"
+    raw = f"{code_clean}_{sec_clean}"
     cleaned = re.sub(r"[\\/*?:\[\]]", "_", raw).strip("'")
     return (cleaned or "Class_Record")[:31]
 
@@ -405,16 +461,22 @@ def generate_class_record_workbook(
 
     def _resolve_meta(attr: str, *doc_keys: str, default: str = "") -> str:
         val = getattr(meta, attr, None)
-        if val is not None and str(val).strip() != "":
-            return str(val).strip()
+        if val is not None:
+            s = _safe_excel_text(val, escape_formula=False).strip()
+            if s != "":
+                return s
         if isinstance(doc_meta, dict):
             dval = doc_meta.get(attr)
-            if dval is not None and str(dval).strip() != "":
-                return str(dval).strip()
+            if dval is not None:
+                s = _safe_excel_text(dval, escape_formula=False).strip()
+                if s != "":
+                    return s
         for dk in doc_keys:
             dval = doc_dict.get(dk)
-            if dval is not None and str(dval).strip() != "":
-                return str(dval).strip()
+            if dval is not None:
+                s = _safe_excel_text(dval, escape_formula=False).strip()
+                if s != "":
+                    return s
         return default
 
     course_code_val = _resolve_meta("course_code", "course_code", default="COURSE")
@@ -531,20 +593,25 @@ def generate_class_record_workbook(
 
     # 5. Build Left Metadata Block (A7:C16) and Row 17 (#, ID #, Name)
     ws.merge_cells("A7:B8")
-    ws["A7"] = course_code_val.upper()
+    ws["A7"] = _safe_excel_text(course_code_val.upper())
     _apply_style_range(ws, 7, 1, 8, 2, styles["A7"])
 
     ws.merge_cells("C7:C8")
-    ws["C7"] = course_title_val.upper()
+    ws["C7"] = _safe_excel_text(course_title_val.upper())
     _apply_style_range(ws, 7, 3, 8, 3, styles["C7"])
 
+    safe_units_cell_val = (
+        credit_units_val
+        if isinstance(credit_units_val, (int, float)) and not isinstance(credit_units_val, bool)
+        else _safe_excel_text(credit_units_val)
+    )
     left_meta_rows = [
-        (9, "TIME", schedule_val),
-        (10, "ROOM", room_val),
-        (11, "SECTION", section_val),
-        (12, "PROGRAM", program_display_val),
-        (15, "UNITS", credit_units_val),
-        (16, "SEM/YEAR", semester_ay_val.upper()),
+        (9, "TIME", _safe_excel_text(schedule_val)),
+        (10, "ROOM", _safe_excel_text(room_val)),
+        (11, "SECTION", _safe_excel_text(section_val)),
+        (12, "PROGRAM", _safe_excel_text(program_display_val)),
+        (15, "UNITS", safe_units_cell_val),
+        (16, "SEM/YEAR", _safe_excel_text(semester_ay_val.upper())),
     ]
     for r_i, lbl_a, val_c in left_meta_rows:
         ws.merge_cells(start_row=r_i, start_column=1, end_row=r_i, end_column=2)
@@ -618,12 +685,13 @@ def generate_class_record_workbook(
                 item_start_let = get_column_letter(item_start_col)
                 item_end_let = get_column_letter(item_end_col)
 
-                it_date_val = str(getattr(it, "date", "") or "").strip()
-                item_hdr_txt = f"{it.item_id}\n({it_date_val})" if it_date_val else it.item_id
+                it_date_val = _safe_excel_text(getattr(it, "date", ""), escape_formula=False).strip()
+                item_id_clean = _safe_excel_text(it.item_id, escape_formula=False)
+                item_hdr_txt = f"{item_id_clean}\n({it_date_val})" if it_date_val else item_id_clean
                 item_hdr_align = center_wrap_align if it_date_val else center_nowrap_align
 
                 ws.merge_cells(start_row=10, start_column=item_start_col, end_row=11, end_column=item_end_col)
-                ws.cell(row=10, column=item_start_col, value=item_hdr_txt)
+                ws.cell(row=10, column=item_start_col, value=_safe_excel_text(item_hdr_txt))
                 _apply_style_range(ws, 10, item_start_col, 11, item_end_col, styles["D10"], alignment=item_hdr_align)
 
                 wt_display = int(round(it_wt)) if abs(it_wt - round(it_wt)) < 1e-6 else float(it_wt)
@@ -648,7 +716,7 @@ def generate_class_record_workbook(
                         else round(it_wt / n_clos_for_it, 4)
                     )
 
-                    c13 = ws.cell(row=13, column=curr_col, value=clo_id)
+                    c13 = ws.cell(row=13, column=curr_col, value=_safe_excel_text(clo_id))
                     _apply_style(c13, styles["D13"])
 
                     pts_display = int(round(clo_pts)) if abs(clo_pts - round(clo_pts)) < 1e-6 else float(clo_pts)
@@ -691,12 +759,12 @@ def generate_class_record_workbook(
             })
 
             ws.merge_cells(start_row=9, start_column=cat_start_col, end_row=9, end_column=grd_col)
-            ws.cell(row=9, column=cat_start_col, value=cat.assessment_code)
+            ws.cell(row=9, column=cat_start_col, value=_safe_excel_text(cat.assessment_code))
             _apply_style_range(ws, 9, cat_start_col, 9, grd_col, styles["D9"])
 
             cat_hdr_lbl = _map_category_grade_header(cat.name, cat.assessment_code, cat.assessment_type)
             ws.merge_cells(start_row=10, start_column=grd_col, end_row=11, end_column=grd_col)
-            ws.cell(row=10, column=grd_col, value=cat_hdr_lbl)
+            ws.cell(row=10, column=grd_col, value=_safe_excel_text(cat_hdr_lbl))
             _apply_style_range(ws, 10, grd_col, 11, grd_col, styles["F10"], alignment=center_wrap_align)
 
             _apply_style(ws.cell(row=12, column=grd_col), styles["D15"], fill=hdr_gray_fill, border=grid_border)
@@ -866,7 +934,7 @@ def generate_class_record_workbook(
             sa_clo_col_indices.append(curr_col)
 
             ws.merge_cells(start_row=15, start_column=curr_col, end_row=16, end_column=curr_col)
-            ws.cell(row=15, column=curr_col, value=co.co_id)
+            ws.cell(row=15, column=curr_col, value=_safe_excel_text(co.co_id))
             _apply_style_range(ws, 15, curr_col, 16, curr_col, styles["AC15"])
             ws.column_dimensions[col_let].width = 8.88671875
 
@@ -900,7 +968,7 @@ def generate_class_record_workbook(
             ws.cell(
                 row=7,
                 column=sa_start_col,
-                value=_map_sa_clo_header(sa_code_names.get(sa_code, ""), sa_code),
+                value=_safe_excel_text(_map_sa_clo_header(sa_code_names.get(sa_code, ""), sa_code)),
             )
             _apply_style_range(ws, 7, sa_start_col, 14, curr_col - 1, styles["AC7"], alignment=center_wrap_align)
 
@@ -918,7 +986,7 @@ def generate_class_record_workbook(
         clo_final_col_indices.append(curr_col)
 
         ws.merge_cells(start_row=15, start_column=curr_col, end_row=16, end_column=curr_col)
-        ws.cell(row=15, column=curr_col, value=co.co_id)
+        ws.cell(row=15, column=curr_col, value=_safe_excel_text(co.co_id))
         _apply_style_range(ws, 15, curr_col, 16, curr_col, styles["AC15"])
         ws.column_dimensions[col_let].width = 6.5
 
@@ -1025,8 +1093,8 @@ def generate_class_record_workbook(
         st_obj = students[s_idx] if s_idx < len(students) else None
 
         c_no = ws.cell(row=r_num, column=1, value=s_idx + 1)
-        c_id = ws.cell(row=r_num, column=2, value=(st_obj.student_id or "") if st_obj else None)
-        c_nm = ws.cell(row=r_num, column=3, value=(st_obj.full_name or "") if st_obj else None)
+        c_id = ws.cell(row=r_num, column=2, value=_safe_excel_text(st_obj.student_id) if st_obj else None)
+        c_nm = ws.cell(row=r_num, column=3, value=_safe_excel_text(st_obj.full_name) if st_obj else None)
         _apply_style(c_no, styles["A18"])
         _apply_style(c_id, styles["B18"])
         _apply_style(c_nm, styles["C18"], alignment=left_center_align)
@@ -1195,10 +1263,11 @@ def generate_class_record_workbook(
     ws.merge_cells(start_row=sub_row, start_column=1, end_row=sub_row, end_column=2)
     _apply_style(ws.cell(row=sub_row, column=1, value="SUBMITTED BY:"), styles["A51"])
 
-    c_fac = ws.cell(row=sub_row, column=3, value=faculty_name_val.upper())
+    c_fac = ws.cell(row=sub_row, column=3, value=_safe_excel_text(faculty_name_val.upper()))
     _apply_style(c_fac, styles["C51"], border=bottom_border)
 
-    fac_role_text = f"Faculty\n{faculty_rank_val}" if faculty_rank_val else "Faculty"
+    fac_rank_clean = _safe_excel_text(faculty_rank_val, escape_formula=False)
+    fac_role_text = f"Faculty\n{fac_rank_clean}" if fac_rank_clean else "Faculty"
     c_fac_lbl = ws.cell(row=sub_row + 1, column=3, value=fac_role_text)
     _apply_style(
         c_fac_lbl,
@@ -1207,7 +1276,7 @@ def generate_class_record_workbook(
     )
 
     ws.merge_cells(start_row=sub_row, start_column=6, end_row=sub_row, end_column=8)
-    ws.cell(row=sub_row, column=6, value=fac_sig_date)
+    ws.cell(row=sub_row, column=6, value=_safe_excel_text(fac_sig_date))
     _apply_style_range(ws, sub_row, 6, sub_row, 8, styles["F51"], border=bottom_border, number_format="mm-dd-yy")
 
     ws.merge_cells(start_row=sub_row + 1, start_column=6, end_row=sub_row + 1, end_column=8)
@@ -1215,7 +1284,7 @@ def generate_class_record_workbook(
     _apply_style_range(ws, sub_row + 1, 6, sub_row + 1, 8, styles["F52"], border=top_border)
 
     ws.merge_cells(start_row=sub_row, start_column=12, end_row=sub_row, end_column=15)
-    ws.cell(row=sub_row, column=12, value=program_head_val.upper())
+    ws.cell(row=sub_row, column=12, value=_safe_excel_text(program_head_val.upper()))
     _apply_style_range(ws, sub_row, 12, sub_row, 15, styles["L51"], border=bottom_border)
 
     ws.merge_cells(start_row=sub_row + 1, start_column=12, end_row=sub_row + 1, end_column=15)
@@ -1223,14 +1292,14 @@ def generate_class_record_workbook(
     _apply_style_range(ws, sub_row + 1, 12, sub_row + 1, 15, styles["L52"], border=top_border)
 
     ws.merge_cells(start_row=sub_row, start_column=18, end_row=sub_row, end_column=20)
-    ws.cell(row=sub_row, column=18, value=ph_sig_date)
+    ws.cell(row=sub_row, column=18, value=_safe_excel_text(ph_sig_date))
     _apply_style_range(ws, sub_row, 18, sub_row, 20, styles["R51"], border=bottom_border, number_format="mm-dd-yy")
 
     ws.merge_cells(start_row=sub_row + 1, start_column=18, end_row=sub_row + 1, end_column=20)
     ws.cell(row=sub_row + 1, column=18, value="Date")
     _apply_style_range(ws, sub_row + 1, 18, sub_row + 1, 20, styles["R52"], border=top_border)
 
-    dean_upper = dean_name_val.upper()
+    dean_upper = _safe_excel_text(dean_name_val.upper())
     if last_main_col >= 28:
         ws.merge_cells(start_row=sub_row, start_column=22, end_row=sub_row, end_column=25)
         ws.cell(row=sub_row, column=22, value=dean_upper)
@@ -1241,7 +1310,7 @@ def generate_class_record_workbook(
         _apply_style_range(ws, sub_row + 1, 22, sub_row + 1, 25, styles["L52"], border=top_border, alignment=Alignment(horizontal="center", vertical="top", wrap_text=True))
 
         ws.merge_cells(start_row=sub_row, start_column=26, end_row=sub_row, end_column=last_main_col)
-        ws.cell(row=sub_row, column=26, value=dean_sig_date)
+        ws.cell(row=sub_row, column=26, value=_safe_excel_text(dean_sig_date))
         _apply_style_range(ws, sub_row, 26, sub_row, last_main_col, styles["R51"], border=bottom_border, number_format="mm-dd-yy")
 
         ws.merge_cells(start_row=sub_row + 1, start_column=26, end_row=sub_row + 1, end_column=last_main_col)
@@ -1262,7 +1331,7 @@ def generate_class_record_workbook(
             alignment=Alignment(horizontal="center", vertical="top", wrap_text=True),
         )
         ws.merge_cells(start_row=dean_row, start_column=6, end_row=dean_row, end_column=8)
-        ws.cell(row=dean_row, column=6, value=dean_sig_date)
+        ws.cell(row=dean_row, column=6, value=_safe_excel_text(dean_sig_date))
         _apply_style_range(ws, dean_row, 6, dean_row, 8, styles["F51"], border=bottom_border, number_format="mm-dd-yy")
         ws.merge_cells(start_row=dean_row + 1, start_column=6, end_row=dean_row + 1, end_column=8)
         ws.cell(row=dean_row + 1, column=6, value="Date")
@@ -1374,4 +1443,7 @@ def generate_class_record_workbook(
     out = io.BytesIO()
     wb.save(out)
     out.seek(0)
-    return out.getvalue()
+    xlsx_bytes = out.getvalue()
+    if not xlsx_bytes or not xlsx_bytes.startswith(b"PK"):
+        raise RuntimeError("Generated Excel workbook stream is invalid (missing PK header).")
+    return xlsx_bytes

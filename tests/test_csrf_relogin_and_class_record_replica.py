@@ -490,6 +490,69 @@ class TestCsrfReloginAndClassRecordReplica(unittest.TestCase):
             except Exception:
                 pass
 
+    def test_07_packaging_guard_edge_sanitization_and_api_diagnostics(self):
+        # 1. Verify .gcloudignore explicitly retains samples/class record.xlsx & Dockerfile guards it
+        gi_txt = (REPO_ROOT / ".gcloudignore").read_text(encoding="utf-8")
+        self.assertIn("samples/*", gi_txt)
+        self.assertIn("!samples/class record.xlsx", gi_txt)
+        df_txt = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn('/app/samples/class record.xlsx', df_txt)
+
+        # 2. Edge cases: 0 students + None metadata + formula injection + control char + NaN/Inf
+        from models import SyllabusBlueprint
+        bp_zero = SyllabusBlueprint.from_dict({
+            "metadata": {"course_code": "EE 101", "course_title": "Intro\x07Course", "section": "1A", "faculty_name": None, "program_head_name": None, "dean_name": None},
+            "students": [],
+            "categories": [],
+        })
+        b_zero = self.eg.generate_class_record_workbook(bp_zero)
+        self.assertTrue(b_zero.startswith(b"PK"))
+        wb_z = openpyxl.load_workbook(io.BytesIO(b_zero), data_only=False)
+        self.assertEqual(len(wb_z.active._images), 2)
+        self.assertNotIn("\x07", str(wb_z.active["C7"].value or ""))
+
+        bp_edge = _make_mock_blueprint(num_students=3, include_special=True)
+        bp_edge.students[0].last_name = "=CMD|' /C calc'!A0"
+        bp_edge.students[0].first_name = "Test"
+        bp_edge.students[0].scores["Q1"] = float("nan")
+        bp_edge.students[1].last_name = "+Malicious Name"
+        bp_edge.students[1].first_name = "Test"
+        bp_edge.students[1].scores["Q1"] = float("inf")
+        b_edge = self.eg.generate_class_record_workbook(bp_edge)
+        self.assertTrue(b_edge.startswith(b"PK"))
+        wb_e = openpyxl.load_workbook(io.BytesIO(b_edge), data_only=False)
+        self.assertTrue(str(wb_e.active["C18"].value).startswith("'="))
+        self.assertTrue(str(wb_e.active["C19"].value).startswith("'+"))
+
+        # 3. POST /api/export-excel 200 MIME + no-store + PK header & 500 structured error_id
+        client = self.app_mod.app.test_client()
+        bp_ok = _make_mock_blueprint(num_students=4, include_special=True)
+        with mock.patch.object(self.app_mod, "current_user", return_value=self.mock_users["mock_fac_a"]), \
+             mock.patch.object(self.auth_mod, "current_user", return_value=self.mock_users["mock_fac_a"]), \
+             mock.patch.object(self.app_mod, "EXPORTS_DIR", self._tmp.name):
+            r_ok = client.post("/api/export-excel", json={"course_id": "", "blueprint": bp_ok.to_dict()})
+            self.assertEqual(r_ok.status_code, 200)
+            self.assertEqual(
+                r_ok.mimetype,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+            self.assertIn("attachment", r_ok.headers.get("Content-Disposition", ""))
+            self.assertIn("no-store", r_ok.headers.get("Cache-Control", ""))
+            self.assertTrue(r_ok.data.startswith(b"PK"))
+
+            with mock.patch.object(
+                self.app_mod,
+                "generate_class_record_workbook",
+                side_effect=FileNotFoundError("Class record template not found"),
+            ):
+                r_err = client.post("/api/export-excel", json={"course_id": "c_mock", "blueprint": bp_ok.to_dict()})
+            self.assertEqual(r_err.status_code, 500)
+            self.assertIn("no-store", r_err.headers.get("Cache-Control", ""))
+            err_json = r_err.get_json()
+            self.assertEqual(err_json.get("reason"), "missing_template")
+            self.assertTrue(len(err_json.get("error_id") or "") >= 6)
+            self.assertNotIn("Traceback", r_err.get_data(as_text=True))
+
 
 if __name__ == "__main__":
     unittest.main()

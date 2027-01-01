@@ -16665,26 +16665,83 @@
     }
     await flushPendingCourseChangesBeforeAction();
     syncMetaFromInputs();
-    const res = await fetch("/api/export-excel", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ course_id: currentCourseId || "", blueprint })
-    });
-    if (!res.ok) {
-      alert("Failed to generate Excel workbook.");
-      return;
+    try {
+      const res = await fetch("/api/export-excel", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": window.CSRF_TOKEN || ""
+        },
+        body: JSON.stringify({ course_id: currentCourseId || "", blueprint })
+      });
+      const contentType = (res.headers.get("Content-Type") || "").toLowerCase();
+      if (!res.ok || contentType.includes("application/json") || contentType.includes("text/html")) {
+        let errMsg = "";
+        let errId = "";
+        let errReason = "";
+        try {
+          const payload = await res.json();
+          if (payload && typeof payload === "object") {
+            errMsg = String(payload.error || payload.message || "").trim();
+            errId = String(payload.error_id || "").trim();
+            errReason = String(payload.reason || "").trim();
+          }
+        } catch (_jsonErr) {
+          // Non-JSON error or unexpected HTML response
+        }
+        if (!errMsg) {
+          if (contentType.includes("text/html")) {
+            errMsg = res.ok
+              ? "Received an HTML page instead of an Excel workbook. Your session may have expired—please reload and sign in."
+              : `Server returned an unexpected HTML response (HTTP ${res.status}).`;
+          } else if (!res.ok) {
+            errMsg = `Failed to generate Excel workbook (HTTP ${res.status}${res.statusText ? " " + res.statusText : ""}).`;
+          } else {
+            errMsg = `Server returned an unexpected content type (${contentType || "unknown"}) instead of an Excel workbook.`;
+          }
+        }
+        const refParts = [];
+        if (errReason && !errMsg.includes(errReason)) refParts.push(errReason);
+        if (errId) refParts.push(`Ref: ${errId}`);
+        alert(`${errMsg}${refParts.length ? " (" + refParts.join(", ") + ")" : ""}`);
+        return;
+      }
+      const blob = await res.blob();
+      if (!blob || blob.size === 0) {
+        alert("Failed to generate Excel workbook: received an empty file from the server.");
+        return;
+      }
+      const fallbackCode = ((blueprint.metadata && blueprint.metadata.course_code) || "Course").replace(/[^A-Za-z0-9_-]+/g, "_") || "Course";
+      const fallbackSec = ((blueprint.metadata && blueprint.metadata.section) || "Section").replace(/[^A-Za-z0-9_-]+/g, "_") || "Section";
+      let filename = `${fallbackCode}_${fallbackSec}_OBE_Class_Record.xlsx`;
+      const disposition = res.headers.get("Content-Disposition") || "";
+      const utf8Match = disposition.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+      const basicMatch = disposition.match(/filename\s*=\s*(?:"([^"]+)"|([^;]+))/i);
+      if (utf8Match && utf8Match[1]) {
+        try {
+          const decoded = decodeURIComponent(utf8Match[1].trim());
+          if (decoded) filename = decoded;
+        } catch (_decodeErr) {
+          // Keep fallback filename
+        }
+      } else if (basicMatch) {
+        const rawName = (basicMatch[1] || basicMatch[2] || "").trim();
+        if (rawName) filename = rawName;
+      }
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      const msg = (err && err.message) ? err.message : String(err || "Network error");
+      alert(`Failed to export Excel workbook: ${msg}`);
     }
-    const blob = await res.blob();
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    const code = (blueprint.metadata.course_code || "Course").replace(/[^A-Za-z0-9_-]+/g, "_");
-    const sec = (blueprint.metadata.section || "Section").replace(/[^A-Za-z0-9_-]+/g, "_");
-    a.href = url;
-    a.download = `${code}_${sec}_OBE_Class_Record.xlsx`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.URL.revokeObjectURL(url);
   }
 
   // ======================================================================

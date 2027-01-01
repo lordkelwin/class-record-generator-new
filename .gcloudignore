@@ -22,7 +22,8 @@ data/pilot_firestore_seed.json
 Syllabus/
 Program Structure/
 extracted_curricula/
-samples/
+samples/*
+!samples/class record.xlsx
 controlled documents/
 CMO-88-s.-2017-BS-Electrical-Engineering.pdf
 *.xlsm
