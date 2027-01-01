@@ -1,5 +1,5 @@
 /* USeP CoE OBE Studio — Auth-Safe Service Worker */
-const STATIC_CACHE = 'usep-obe-static-v12';
+const STATIC_CACHE = 'usep-obe-static-v13';
 
 const PRECACHE_ASSETS = [
   '/offline.html',
@@ -27,6 +27,7 @@ const NETWORK_ONLY_PATHS = [
   '/student/logout',
   '/student/google-login',
   '/api/auth/sessions',
+  '/api/csrf-token',
   '/api/reports/semestral-program',
   '/change-password',
   '/admin',

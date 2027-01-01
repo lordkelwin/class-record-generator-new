@@ -54,7 +54,7 @@
     </div>
     <a href="/student/login" class="usep-btn-elevated usep-btn-elevated--success btn-sm">Go to Student Portal &rarr;</a>
   </div>
-  <script src="/static/auth_session_cleanup.js"></script>
+  <script src="/static/auth_session_cleanup.js?v=20270101c"></script>
   <script>
     (function () {
       function runCleanup() {
@@ -73,9 +73,13 @@
           });
         }
       } catch (_) {}
-      var form = document.querySelector('form[action*="login"]');
-      if (form) {
-        form.addEventListener("submit", runCleanup);
+      if (window.UsepAuthSession && typeof window.UsepAuthSession.bindLoginCsrfAutoRefresh === "function") {
+        window.UsepAuthSession.bindLoginCsrfAutoRefresh('form[action*="login"]');
+      } else {
+        var form = document.querySelector('form[action*="login"]');
+        if (form) {
+          form.addEventListener("submit", runCleanup);
+        }
       }
     })();
   </script>

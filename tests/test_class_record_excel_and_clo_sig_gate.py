@@ -89,7 +89,7 @@ class TestClassRecordExcelAndCloSigGate(unittest.TestCase):
         xlsx_bytes = excel_generator.generate_class_record_workbook(bp)
         wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
 
-        self.assertEqual(wb.sheetnames, ["Setup", "EE 211_EE 2A", "CLO & CQI Report"])
+        self.assertEqual(wb.sheetnames, ["EE 211_EE 2A"])
         ws = wb["EE 211_EE 2A"]
 
         # Gridlines off, Portrait A4 fit-to-1-page-wide, and exact sample margins
@@ -133,7 +133,6 @@ class TestClassRecordExcelAndCloSigGate(unittest.TestCase):
         self.assertEqual(afg_rnd_col, afg_col + 1)
         self.assertEqual(fin_col, afg_col + 2)
         self.assertEqual(rem_col, afg_col + 3)
-        self.assertIsNotNone(rpt_col)
 
         # Top header Rows 1-6 merged A1:<rem_let>6 with exact typography & bottom border on Row 6
         rem_let = get_column_letter(rem_col)
@@ -177,12 +176,11 @@ class TestClassRecordExcelAndCloSigGate(unittest.TestCase):
         for r_lo in range(9, 19):
             self.assertEqual(ws.row_dimensions[r_lo].height, 13.2, f"Row {r_lo} height")
 
-        # 3 TwoCellAnchor logos bounded cleanly within header rows (never overlapping Row 7)
-        self.assertEqual(len(ws._images), 3)
+        # 2 TwoCellAnchor logos matching samples/class record.xlsx (USeP seal + CoE logo)
+        self.assertEqual(len(ws._images), 2)
         anchor_cols = sorted(img.anchor._from.col for img in ws._images)
         self.assertEqual(anchor_cols[0], 0)  # A1
-        self.assertEqual(anchor_cols[1], max(1, rem_col - 3))  # 0-indexed col near rem_col - 3
-        self.assertEqual(anchor_cols[2], rpt_col - 1)  # 0-indexed CLO side-panel col
+        self.assertEqual(anchor_cols[1], max(25, rem_col - 3))  # right edge of main table
         for img in ws._images:
             self.assertEqual(type(img.anchor).__name__, "TwoCellAnchor")
             self.assertLessEqual(img.width, 135)
@@ -222,10 +220,10 @@ class TestClassRecordExcelAndCloSigGate(unittest.TestCase):
         self.assertEqual(ws.column_dimensions[afg_rnd_let].width, 14.5)
         self.assertTrue(ws.cell(row=18, column=afg_col).font.bold)
         self.assertEqual(ws.cell(row=18, column=afg_col).number_format, "0.00")
-        self.assertEqual(ws.cell(row=18, column=afg_rnd_col).value, f"=ROUND({afg_let}18,0)")
+        self.assertEqual(ws.cell(row=18, column=afg_rnd_col).value, f'=IF({afg_let}18="","",ROUND({afg_let}18,0))')
         self.assertEqual(ws.cell(row=18, column=afg_rnd_col).number_format, "0")
         self.assertTrue(ws.cell(row=18, column=afg_rnd_col).font.bold)
-        self.assertTrue(str(ws.cell(row=18, column=fin_col).value).startswith(f"=VLOOKUP({afg_rnd_let}18,"))
+        self.assertIn(f"VLOOKUP({afg_rnd_let}18,", str(ws.cell(row=18, column=fin_col).value))
         self.assertTrue(ws.cell(row=18, column=fin_col).font.bold)
         self.assertEqual(ws.cell(row=18, column=fin_col).number_format, "0.00")
 
@@ -237,18 +235,16 @@ class TestClassRecordExcelAndCloSigGate(unittest.TestCase):
         self.assertFalse(ws["D18"].font.bold)
         self.assertEqual(ws["D18"].number_format, "0")
 
-        # Summary COUNTIF counts are bold Arial Narrow 9pt with thin borders
+        # Summary COUNTIF counts are Arial Narrow 9pt (matching sample B55:C59)
         found_total = False
         for r in range(20, ws.max_row + 1):
             if ws.cell(row=r, column=3).value == "Passed":
                 cnt_cell = ws.cell(row=r, column=2)
-                self.assertTrue(cnt_cell.font.bold)
                 self.assertEqual(cnt_cell.font.name, "Arial Narrow")
-                self.assertEqual(cnt_cell.border.top.style, "thin")
                 self.assertIn(f"${rem_let}$18:", str(cnt_cell.value))
             if ws.cell(row=r, column=3).value == "TOTAL":
                 found_total = True
-                self.assertTrue(ws.cell(row=r, column=2).font.bold)
+                self.assertEqual(ws.cell(row=r, column=2).font.name, "Arial Narrow")
         self.assertTrue(found_total)
 
     def test_02_clo_report_pdf_and_excel_gate_unapproved_reviewer_signatures(self):

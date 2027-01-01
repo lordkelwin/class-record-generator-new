@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" sizes="192x192" href="{{ url_for('static', filename='icons/icon-192.png') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='usep-design-tokens.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css', v='20270101b') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='theme_and_shell.css', v='20270101c') }}" />
   <style>
     body {
       background:
@@ -3720,7 +3720,7 @@
 
 {% include "_firebase_web_sdk.html" %}
 <script>window.CSRF_TOKEN = "{{ csrf_token() }}";</script>
-<script src="/static/auth_session_cleanup.js"></script>
+<script src="/static/auth_session_cleanup.js?v=20270101c"></script>
 <script src="{{ url_for('static', filename='theme_toggle.js') }}" defer></script>
 <script src="{{ url_for('static', filename='idle_timeout.js') }}" defer></script>
 <script src="{{ url_for('static', filename='session_monitor.js') }}" defer></script>

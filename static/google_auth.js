@@ -239,14 +239,94 @@
 
   function resolveCsrfToken() {
     const doc = getDoc();
-    if (doc) {
+    if (doc && typeof doc.querySelector === "function") {
       const inp = doc.querySelector('input[name="_csrf"]');
       if (inp && inp.value) return inp.value;
+      const altInp = doc.querySelector('input[name="csrf_token"]');
+      if (altInp && altInp.value) return altInp.value;
       const meta = doc.querySelector('meta[name="csrf-token"]');
-      if (meta && meta.getAttribute("content")) return meta.getAttribute("content");
+      if (meta && typeof meta.getAttribute === "function" && meta.getAttribute("content")) {
+        return meta.getAttribute("content");
+      }
     }
     const win = getWin();
     return (win && win.CSRF_TOKEN) || "";
+  }
+
+  function syncCsrfToken(token) {
+    const clean = typeof token === "string" ? token.trim() : "";
+    if (!clean) return "";
+    const win = getWin();
+    if (
+      win &&
+      win.UsepAuthSession &&
+      typeof win.UsepAuthSession.syncCsrfTokenToDom === "function"
+    ) {
+      return win.UsepAuthSession.syncCsrfTokenToDom(clean, win);
+    }
+    try {
+      if (win) win.CSRF_TOKEN = clean;
+    } catch (_) {}
+    const doc = getDoc();
+    if (doc && typeof doc.querySelectorAll === "function") {
+      try {
+        const inputs = doc.querySelectorAll('input[name="_csrf"], input[name="csrf_token"]');
+        for (let i = 0; i < inputs.length; i += 1) {
+          const el = inputs[i];
+          if (!el) continue;
+          el.value = clean;
+          if (typeof el.setAttribute === "function") {
+            el.setAttribute("value", clean);
+          }
+        }
+        const metas = doc.querySelectorAll('meta[name="csrf-token"]');
+        for (let j = 0; j < metas.length; j += 1) {
+          const meta = metas[j];
+          if (meta && typeof meta.setAttribute === "function") {
+            meta.setAttribute("content", clean);
+          }
+        }
+      } catch (_) {}
+    }
+    return clean;
+  }
+
+  async function fetchFreshCsrfToken(fetchFn) {
+    const win = getWin();
+    if (
+      win &&
+      win.UsepAuthSession &&
+      typeof win.UsepAuthSession.refreshCsrfToken === "function"
+    ) {
+      return await win.UsepAuthSession.refreshCsrfToken({ win: win });
+    }
+    try {
+      const resp = await fetchFn("/api/csrf-token", {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: {
+          Accept: "application/json",
+          "X-Requested-With": "fetch",
+        },
+      });
+      if (!resp || !resp.ok) return "";
+      const data = await resp.json();
+      const fresh =
+        data && typeof data.csrf_token === "string" ? data.csrf_token.trim() : "";
+      if (!fresh) return "";
+      return syncCsrfToken(fresh);
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function isCsrfExpiredResponse(status, payload) {
+    if (status !== 400 && status !== 403) return false;
+    if (!payload || typeof payload !== "object") return false;
+    if (payload.error_code === "csrf_expired") return true;
+    const errText = typeof payload.error === "string" ? payload.error : "";
+    return /security token|csrf/i.test(errText);
   }
 
   function resolveNextUrl() {
@@ -378,24 +458,53 @@
       throw new Error("Fetch API unavailable");
     }
 
-    const resp = await fetchFn(endpoint, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: {
-        "Content-Type": "application/json",
-        "X-CSRF-Token": csrfToken,
-      },
-      body: JSON.stringify({
-        id_token: idToken,
-        _csrf: csrfToken,
-        next: nextUrl,
-      }),
-    });
+    async function postGoogleSession(token) {
+      if (token) {
+        syncCsrfToken(token);
+      }
+      const res = await fetchFn(endpoint, {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "X-Requested-With": "fetch",
+          "X-CSRF-Token": token,
+        },
+        body: JSON.stringify({
+          id_token: idToken,
+          _csrf: token,
+          next: nextUrl,
+        }),
+      });
+      let data = {};
+      try {
+        data = await res.json();
+      } catch (_) {}
+      return { resp: res, payload: data || {} };
+    }
 
-    let payload = {};
-    try {
-      payload = await resp.json();
-    } catch (_) {}
+    let result = await postGoogleSession(csrfToken);
+
+    if (isCsrfExpiredResponse(result.resp && result.resp.status, result.payload)) {
+      let freshToken = "";
+      if (
+        result.payload &&
+        typeof result.payload.csrf_token === "string" &&
+        result.payload.csrf_token.trim()
+      ) {
+        freshToken = syncCsrfToken(result.payload.csrf_token);
+      } else {
+        freshToken = await fetchFreshCsrfToken(fetchFn);
+      }
+      if (freshToken) {
+        result = await postGoogleSession(freshToken);
+      }
+    }
+
+    const resp = result.resp;
+    const payload = result.payload;
 
     if (resp.ok && payload && payload.success) {
       if (win && win.location && typeof win.location.assign === "function") {

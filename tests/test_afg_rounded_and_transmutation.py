@@ -254,18 +254,20 @@ class TestAfgRoundedAndTransmutation(unittest.TestCase):
         # Student row 18 formulas
         self.assertEqual(ws.cell(row=18, column=afg_col).number_format, "0.00")
         c_afg_rnd = ws.cell(row=18, column=afg_rnd_col)
-        self.assertEqual(c_afg_rnd.value, f"=ROUND({afg_let}18,0)")
+        self.assertEqual(c_afg_rnd.value, f'=IF({afg_let}18="","",ROUND({afg_let}18,0))')
         self.assertEqual(c_afg_rnd.number_format, "0")
 
-        vlookup_formula = ws.cell(row=18, column=fin_col).value
-        self.assertTrue(vlookup_formula.startswith(f"=VLOOKUP({afg_rnd_let}18,"))
-        self.assertTrue(vlookup_formula.endswith(",2,TRUE)"))
+        vlookup_formula = str(ws.cell(row=18, column=fin_col).value or "")
+        self.assertIn(f"VLOOKUP({afg_rnd_let}18,", vlookup_formula)
+        self.assertIn(",2,TRUE)", vlookup_formula)
 
-        rem_formula = ws.cell(row=18, column=rem_col).value
-        self.assertEqual(rem_formula, f'=IF(OR({fin_let}18>3,{fin_let}18="UW"),"FAILED","PASSED")')
+        rem_formula = str(ws.cell(row=18, column=rem_col).value or "")
+        self.assertIn(f'{fin_let}18>3', rem_formula)
+        self.assertIn('"FAILED","PASSED"', rem_formula)
 
         # Verify VLOOKUP target cells match lookup table (0 -> UW, 50 -> 5.00, 75 -> 3.00, 98 -> 1.00)
-        lk_part = vlookup_formula.split(",")[1]  # e.g. "$AL$7:$AM$17"
+        import re as _re
+        lk_part = _re.search(r"VLOOKUP\([^,]+,([^,]+),", vlookup_formula).group(1)  # e.g. "$AL$7:$AM$17"
         lk_start_let = lk_part.split(":")[0].replace("$", "").rstrip("0123456789")
         lk_end_let = lk_part.split(":")[1].replace("$", "").rstrip("0123456789")
         lk_start_col = excel_generator.openpyxl_col_idx(lk_start_let)

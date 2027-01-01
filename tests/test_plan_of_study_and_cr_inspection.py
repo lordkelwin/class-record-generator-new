@@ -825,8 +825,9 @@ class TestPlanOfStudyAndClassRecordInspection(unittest.TestCase, _IsolatedHarnes
                 break
         self.assertIsNotNone(sub_row, "SUBMITTED BY: row not found in Class Record worksheet")
         ph_date = ws.cell(row=sub_row, column=18).value
-        # Wide sheet places College Dean on sub_row cols 22-28; narrow sheet places APPROVED BY on sub_row + 3
-        if str(ws.cell(row=sub_row + 1, column=22).value or "").strip() == "College Dean":
+        # Wide sheet places Dean on sub_row cols 22-28; narrow sheet places APPROVED BY on sub_row + 3
+        dean_lbl = str(ws.cell(row=sub_row + 1, column=22).value or "").strip()
+        if "Dean" in dean_lbl:
             dean_date = ws.cell(row=sub_row, column=26).value
         else:
             dean_date = ws.cell(row=sub_row + 3, column=6).value

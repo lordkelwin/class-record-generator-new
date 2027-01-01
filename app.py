@@ -164,6 +164,11 @@ def _apply_no_store_headers(resp):
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
     resp.headers["Pragma"] = "no-cache"
     resp.headers["Expires"] = "0"
+    existing_vary = resp.headers.get("Vary", "")
+    vary_tokens = [v.strip() for v in existing_vary.split(",") if v.strip()]
+    if "Cookie" not in vary_tokens:
+        vary_tokens.append("Cookie")
+        resp.headers["Vary"] = ", ".join(vary_tokens)
     return resp
 
 
@@ -5611,7 +5616,7 @@ def student_login():
 
     user = current_user()
     if request.method == "GET" and user and user.get("role") == "student" and not (is_signed_out or is_idle_timeout or is_signed_out_elsewhere):
-        return redirect(url_for("student_dashboard"))
+        return _apply_no_store_headers(make_response(redirect(url_for("student_dashboard"))))
 
     if request.method == "GET":
         auth.get_csrf_token()
@@ -5624,48 +5629,92 @@ def student_login():
     next_url = (request.form.get("next") or request.args.get("next") or "").strip() if request.method == "POST" else (request.args.get("next") or "")
 
     if request.method == "POST":
-        student_id = (request.form.get("student_id") or "").strip()
-        secret = (request.form.get("secret") or request.form.get("student_secret") or "").strip()
-        sent_csrf = request.form.get("_csrf") or request.headers.get("X-CSRF-Token")
-        expected_csrf = session.get("_csrf", "")
-        if sent_csrf and expected_csrf and not secrets.compare_digest(sent_csrf, expected_csrf):
+        json_data = request.get_json(silent=True) if request.is_json else None
+        if not isinstance(json_data, dict):
+            json_data = {}
+        student_id = (request.form.get("student_id") or json_data.get("student_id") or "").strip()
+        secret = (
+            request.form.get("secret")
+            or request.form.get("student_secret")
+            or json_data.get("secret")
+            or json_data.get("student_secret")
+            or ""
+        ).strip()
+        next_url = (request.form.get("next") or json_data.get("next") or request.args.get("next") or "").strip()
+        csrf_required = app.config.get("WTF_CSRF_ENABLED", True)
+        if csrf_required and not auth._is_csrf_valid():
+            _revoke_existing_session_record()
             session.clear()
-            auth.get_csrf_token()
+            tok = auth.get_csrf_token()
             session.modified = True
             success = None
+            info = None
             error = "Your Student Portal sign-in token expired. A fresh security token has been issued — please submit again."
+            if auth._wants_json_response():
+                resp = make_response(jsonify({
+                    "success": False,
+                    "error_code": "csrf_expired",
+                    "csrf_token": tok,
+                    "error": error,
+                }), 403)
+                return _apply_no_store_headers(resp)
         else:
-            ok, st, err_msg = student_store.verify_student_login(student_id, secret)
-            if ok and st:
-                _revoke_existing_session_record()
-                if hasattr(auth, "establish_student_session"):
-                    auth.establish_student_session(st, auth_provider="password")
-                else:
-                    session.clear()
-                    session.permanent = True
-                    session["username"] = st["student_id"]
-                    session["student_id"] = st["student_id"]
-                    session["student_name"] = st.get("full_name") or st.get("name") or st.get("student_id")
-                    session["role"] = "student"
-                    session["email"] = st.get("email") or f"{st['student_id']}@usep.edu.ph"
-                    session["has_signature"] = bool(st.get("signature_data"))
-                    session["auth_provider"] = "password"
-                    session["session_id"] = secrets.token_urlsafe(24)
-                    auth.touch_session_activity(force=True)
-                    auth.get_csrf_token()
-
-                if next_url and next_url.startswith("/student") and not next_url.startswith("//"):
-                    return redirect(next_url)
-                return redirect(url_for("student_dashboard"))
+            key = auth._attempt_key(f"student:{student_id.lower()}") if student_id else ""
+            wait = auth._locked_seconds_left(key) if key else 0
+            if wait:
+                error = f"Too many failed attempts. Please wait {wait} seconds and try again."
+                if auth._wants_json_response():
+                    resp = make_response(jsonify({
+                        "success": False,
+                        "error_code": "rate_limited",
+                        "error": error,
+                    }), 429)
+                    return _apply_no_store_headers(resp)
             else:
-                error = err_msg or "Authentication failed. Please verify your Student ID and Last Name."
+                ok, st, err_msg = student_store.verify_student_login(student_id, secret)
+                if ok and st:
+                    if key:
+                        auth._clear_failures(key)
+                    _revoke_existing_session_record()
+                    if hasattr(auth, "establish_student_session"):
+                        auth.establish_student_session(st, auth_provider="password")
+                    else:
+                        session.clear()
+                        session.permanent = True
+                        session["username"] = st["student_id"]
+                        session["student_id"] = st["student_id"]
+                        session["student_name"] = st.get("full_name") or st.get("name") or st.get("student_id")
+                        session["role"] = "student"
+                        session["email"] = st.get("email") or f"{st['student_id']}@usep.edu.ph"
+                        session["has_signature"] = bool(st.get("signature_data"))
+                        session["auth_provider"] = "password"
+                        session["session_id"] = secrets.token_urlsafe(24)
+                        auth.touch_session_activity(force=True)
+                        auth.get_csrf_token()
+
+                    redirect_url = (
+                        next_url
+                        if (next_url and next_url.startswith("/student") and not next_url.startswith("//"))
+                        else url_for("student_dashboard")
+                    )
+                    if auth._wants_json_response():
+                        resp = make_response(jsonify({"success": True, "redirect": redirect_url}), 200)
+                        return _apply_no_store_headers(resp)
+                    return _apply_no_store_headers(make_response(redirect(redirect_url)))
+                else:
+                    if key:
+                        auth._register_failure(key)
+                    error = err_msg or "Authentication failed. Please verify your Student ID and Last Name."
+                    if auth._wants_json_response():
+                        resp = make_response(jsonify({
+                            "success": False,
+                            "error_code": "invalid_credentials",
+                            "error": error,
+                        }), 401)
+                        return _apply_no_store_headers(resp)
 
     resp = make_response(render_template("student_login.html", error=error, info=info, success=success, student_id=student_id, next_url=next_url))
-    resp.headers["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
-    resp.headers["Pragma"] = "no-cache"
-    resp.headers["Expires"] = "0"
-    resp.headers["Vary"] = "Cookie"
-    return resp
+    return _apply_no_store_headers(resp)
 
 
 def _find_student_profile_by_email(email: str) -> Optional[Dict[str, Any]]:
@@ -5740,7 +5789,17 @@ def _find_student_profile_by_email(email: str) -> Optional[Dict[str, Any]]:
 def student_google_login():
     csrf_required = app.config.get("WTF_CSRF_ENABLED", True)
     if csrf_required and not auth._is_csrf_valid():
-        return jsonify({"error": "Invalid or missing security token. Please reload the page and try again."}), 403
+        _revoke_existing_session_record()
+        session.clear()
+        tok = auth.get_csrf_token()
+        session.modified = True
+        resp = make_response(jsonify({
+            "success": False,
+            "error_code": "csrf_expired",
+            "csrf_token": tok,
+            "error": "Your sign-in security token expired. Please try again.",
+        }), 403)
+        return _apply_no_store_headers(resp)
 
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
@@ -5748,15 +5807,15 @@ def student_google_login():
     id_token = str(data.get("id_token") or "").strip()
     next_url = str(data.get("next") or request.args.get("next") or "").strip()
     if not id_token:
-        return jsonify({"error": "Missing Google ID token."}), 400
+        return _apply_no_store_headers(make_response(jsonify({"error": "Missing Google ID token."}), 400))
 
     verify_fn = getattr(auth, "verify_usep_google_id_token", None)
     if not callable(verify_fn):
-        return jsonify({"error": "Institutional Google Sign-In verification is currently unavailable."}), 503
+        return _apply_no_store_headers(make_response(jsonify({"error": "Institutional Google Sign-In verification is currently unavailable."}), 503))
 
     claims, err_msg = verify_fn(id_token)
     if err_msg or not isinstance(claims, dict):
-        return jsonify({"error": err_msg or "Only official @usep.edu.ph institutional Google accounts are permitted."}), 403
+        return _apply_no_store_headers(make_response(jsonify({"error": err_msg or "Only official @usep.edu.ph institutional Google accounts are permitted."}), 403))
 
     email = str(claims.get("email") or "").strip().lower()
     email_verified = bool(claims.get("email_verified", False))
@@ -5766,21 +5825,21 @@ def student_google_login():
         else (email.rsplit("@", 1)[-1] == "usep.edu.ph" if "@" in email else False)
     )
     if not email_verified or not is_allowed_domain or not email.split("@", 1)[0]:
-        return jsonify({"error": "Only official @usep.edu.ph institutional Google accounts are permitted."}), 403
+        return _apply_no_store_headers(make_response(jsonify({"error": "Only official @usep.edu.ph institutional Google accounts are permitted."}), 403))
 
     profile = _find_student_profile_by_email(email)
     if not profile:
-        return jsonify({
+        return _apply_no_store_headers(make_response(jsonify({
             "error": (
                 f"No enrolled student record matched '{email}'. "
                 "Please ensure your @usep.edu.ph email is listed in your course roster or sign in with your Student ID."
             )
-        }), 403
+        }), 403))
 
     is_active = profile.get("is_active", 1)
     status_str = str(profile.get("status", "active")).lower()
     if is_active in (0, False, "0", "false") or status_str in ("inactive", "disabled", "suspended"):
-        return jsonify({"error": "Your student account is currently deactivated. Please contact your department administrator."}), 403
+        return _apply_no_store_headers(make_response(jsonify({"error": "Your student account is currently deactivated. Please contact your department administrator."}), 403))
 
     if not profile.get("email"):
         profile["email"] = email
@@ -5809,7 +5868,7 @@ def student_google_login():
         pass
 
     redirect_url = next_url if (next_url.startswith("/student") and not next_url.startswith("//")) else url_for("student_dashboard")
-    return jsonify({
+    return _apply_no_store_headers(make_response(jsonify({
         "success": True,
         "redirect": redirect_url,
         "student": {
@@ -5817,7 +5876,7 @@ def student_google_login():
             "full_name": profile.get("full_name") or profile["student_id"],
             "email": email,
         },
-    }), 200
+    }), 200))
 
 
 @app.route("/student/logout", methods=["GET", "POST"], endpoint="student_logout")
@@ -5827,7 +5886,10 @@ def student_logout():
     session.clear()
     session.modified = False
     target = url_for("student_login", reason=reason) if reason else url_for("student_login", signed_out=1)
-    resp = make_response(redirect(target))
+    if auth._wants_json_response():
+        resp = make_response(jsonify({"success": True, "redirect": target}), 200)
+    else:
+        resp = make_response(redirect(target))
     auth.expire_session_cookies(resp)
     return resp
 
