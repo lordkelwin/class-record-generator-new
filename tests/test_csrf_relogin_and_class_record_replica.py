@@ -371,7 +371,8 @@ class TestCsrfReloginAndClassRecordReplica(unittest.TestCase):
 
     def test_04_client_js_contracts_and_sw_v13(self):
         sw_txt = (REPO_ROOT / "static" / "sw.js").read_text(encoding="utf-8")
-        self.assertIn("usep-obe-static-v13", sw_txt)
+        self.assertIn("usep-obe-static-v14", sw_txt)
+        self.assertIn("'/static/approved_syllabus_loader.js'", sw_txt)
         self.assertIn("'/api/csrf-token'", sw_txt)
         self.assertIn("'/student/logout'", sw_txt)
 

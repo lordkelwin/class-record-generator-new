@@ -4238,6 +4238,7 @@
           <input type="file" id="syllabusPdfInput" accept="image/*,.pdf,application/pdf" />
           <button class="btn btn-primary" onclick="uploadAndAnalyzePdf()">Import &amp; Analyze Syllabus (.pdf)</button>
           <button type="button" class="btn btn-outline-primary syl-ocr-btn" onclick="openSyllabusOcrModal('full_syllabus')" title="Upload Image, Clipboard Screenshot (Ctrl+V), or Multi-Page PDF Syllabus (.pdf) to auto-fill ALL Step 1 sections">📷 Full-Syllabus OCR Auto-Fill (Image / Ctrl+V / PDF)</button>
+          <button type="button" id="btnLoadApprovedSyllabus" class="btn btn-outline-primary" style="display:none;" onclick="window.ApprovedSyllabusLoader && window.ApprovedSyllabusLoader.openToolbarPicker()">📚 Load Approved Syllabus</button>
           <button class="btn btn-light" onclick="exportSyllabusPdf()">Save / Export Current Syllabus as PDF (.pdf)</button>
         </div>
       </div>
@@ -4262,6 +4263,7 @@
       </div>
       <div id="weightValidationSummary"></div>
     </div>
+    <div id="syllabusProvenanceBanner" style="display:none; margin-bottom:14px;"></div>
     <!-- SYLLABUS WORKFLOW & APPROVAL CHAIN STATUS BANNER -->
     <div class="card" id="syllabusWorkflowCard" style="background:#f8fafc; border:1.5px solid #cbd5e1; margin-bottom:18px;">
       <div class="card-header" style="flex-wrap:wrap; gap:12px; border-bottom:1px solid #e2e8f0; padding-bottom:10px;">
@@ -6935,7 +6937,7 @@
         <div class="grid-4" style="grid-template-columns: 1fr 1fr; margin-bottom:12px;">
           <div class="form-group">
             <label>Course Code</label>
-            <input type="text" id="modalCustCode" placeholder="e.g. EE 312, MATH 211" />
+            <input type="text" id="modalCustCode" placeholder="e.g. EE 312, MATH 211" oninput="window.ApprovedSyllabusLoader && window.ApprovedSyllabusLoader.onModalCourseInput({ courseCode: this.value, programCode: (typeof modalSelectedPrograms !== 'undefined' && modalSelectedPrograms.custom && modalSelectedPrograms.custom.length === 1) ? modalSelectedPrograms.custom[0] : '' })" />
           </div>
           <div class="form-group">
             <label>Section(s)</label>
@@ -6970,6 +6972,8 @@
           </div>
         </div>
       </div>
+
+      <div id="addCourseApprovedSyllabusBox" style="display:none; margin-top:12px;"></div>
 
       <datalist id="semAyPresets">
         <option value="1st Semester, A.Y. 2026-2027"></option>
@@ -8136,6 +8140,9 @@
 
   function resetCourseWorkspaceState() {
     // 1. Cancel stale timers, pending deltas & background polling
+    if (window.ApprovedSyllabusLoader && typeof window.ApprovedSyllabusLoader.resetForCourseSwitch === "function") {
+      try { window.ApprovedSyllabusLoader.resetForCourseSwitch(); } catch (_) {}
+    }
     if (window.CloReportManager && typeof window.CloReportManager.flushPendingSave === "function") {
       try { window.CloReportManager.flushPendingSave(); } catch (_) {}
     }
@@ -8417,6 +8424,33 @@
     try { renderClassRecordWorkflowBar(); } catch (err) { console.error("renderClassRecordWorkflowBar failed:", err); }
     try { checkSyllabusLock(); } catch (err) { console.error("checkSyllabusLock failed:", err); }
     try { checkClassRecordLock({ skipAckReload: true }); } catch (err) { console.error("checkClassRecordLock failed:", err); }
+    if (window.ApprovedSyllabusLoader) {
+      const prov = (currentCourse && currentCourse.syllabus_provenance) || (blueprint && blueprint.metadata && blueprint.metadata.syllabus_provenance) || null;
+      const adv = data.drift_advisories || (currentCourse && currentCourse.drift_advisories) || (blueprint && blueprint.metadata && blueprint.metadata.drift_advisories) || [];
+      if (typeof window.ApprovedSyllabusLoader.renderProvenanceBanner === "function") {
+        window.ApprovedSyllabusLoader.renderProvenanceBanner(prov, adv);
+      }
+      if (typeof window.ApprovedSyllabusLoader.checkForActiveCourse === "function") {
+        const wfStatus = String((currentWorkflow && currentWorkflow.status) || (currentCourse && currentCourse.workflow_status) || "draft").toLowerCase();
+        const isLockedForClone = Boolean(
+          isSyllabusWorkflowApproved(currentWorkflow) ||
+          ["revision_for_program_head", "revision_for_associate_dean", "revision_for_dean"].includes(wfStatus) ||
+          (currentWorkflow && (currentWorkflow.is_locked === true || currentWorkflow.locked === true)) ||
+          (window.SyllabusReviewGuard && typeof window.SyllabusReviewGuard.isInReview === "function"
+            ? window.SyllabusReviewGuard.isInReview(currentWorkflow)
+            : ["for_committee_review", "for_committee_chair", "for_program_head", "for_qa_countersign", "for_student_acknowledgment", "for_dean_approval"].includes(wfStatus))
+        );
+        const activeCode = (currentCourse && currentCourse.course_code) || (blueprint && blueprint.metadata && blueprint.metadata.course_code) || "";
+        const activeProg = (currentCourse && currentCourse.program_code) || (Array.isArray(currentCourse && currentCourse.programs) && currentCourse.programs.length ? currentCourse.programs[0] : "") || (blueprint && blueprint.metadata && blueprint.metadata.program_code) || "";
+        window.ApprovedSyllabusLoader.checkForActiveCourse({
+          courseId,
+          courseCode: activeCode,
+          programCode: activeProg,
+          workflow: currentWorkflow,
+          isLocked: isLockedForClone
+        });
+      }
+    }
     if (typeof loadStudentAcknowledgments === "function") {
       loadStudentAcknowledgments({ skipApprovalsRefresh: true });
     }
@@ -9084,8 +9118,20 @@
     }
   }
 
+  window.__clearSyllabusAutoSaveTimers = function() {
+    if (autoSaveTimer) {
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = null;
+    }
+    if (deltaSaveTimer) {
+      clearTimeout(deltaSaveTimer);
+      deltaSaveTimer = null;
+    }
+  };
+
   function queueAutoSave(delayMs = 800) {
     if (!blueprint) return;
+    if (window._isLoadingApprovedSyllabus) return;
     const isSylTabActive = currentSyllabusStep === "tab-syllabus" || Boolean(document.getElementById("tab-syllabus")?.classList.contains("active"));
     if (isNonAuthorLockedViewer() || (isSyllabusWorkflowLockedForEdits() && isSylTabActive)) {
       clearTimeout(autoSaveTimer);
@@ -9139,6 +9185,9 @@
 
   // Modals: New Subject
   function openNewSubjectModal() {
+    if (window.ApprovedSyllabusLoader && typeof window.ApprovedSyllabusLoader.resetModalBox === "function") {
+      window.ApprovedSyllabusLoader.resetModalBox();
+    }
     modalSelectedPrograms = { catalog: [], custom: [] };
     activeModalTab = "catalog";
     const mYr = document.getElementById("modalCatYearLevel"); if (mYr) mYr.value = "All";
@@ -9164,6 +9213,23 @@
     document.getElementById("modalPanelCatalog").style.display = tab === "catalog" ? "block" : "none";
     document.getElementById("modalPanelCustom").style.display = tab === "custom" ? "block" : "none";
     renderModalProgramPills(tab);
+    if (window.ApprovedSyllabusLoader) {
+      if (typeof window.ApprovedSyllabusLoader.resetModalBox === "function") {
+        window.ApprovedSyllabusLoader.resetModalBox();
+      }
+      if (typeof window.ApprovedSyllabusLoader.onModalCourseInput === "function") {
+        if (tab === "catalog") {
+          onModalCourseChange();
+        } else {
+          const custCodeEl = document.getElementById("modalCustCode");
+          const custCode = custCodeEl ? custCodeEl.value.trim() : "";
+          const custProg = (modalSelectedPrograms.custom && modalSelectedPrograms.custom.length === 1) ? modalSelectedPrograms.custom[0] : "";
+          if (custCode) {
+            window.ApprovedSyllabusLoader.onModalCourseInput({ courseCode: custCode, programCode: custProg });
+          }
+        }
+      }
+    }
   }
 
   function populateModalCatalog() {
@@ -9414,6 +9480,9 @@
 
     if (crsVal === "" || crsVal === undefined || isNaN(parseInt(crsVal, 10))) {
       prev.innerHTML = `<div style="color:#94a3b8; font-style:italic;">No course selected or matching the filters.</div>`;
+      if (window.ApprovedSyllabusLoader && typeof window.ApprovedSyllabusLoader.resetModalBox === "function") {
+        window.ApprovedSyllabusLoader.resetModalBox();
+      }
       return;
     }
 
@@ -9423,6 +9492,9 @@
     const course = dept?.courses?.[crsIdx];
     if (!course) {
       prev.innerHTML = `<div style="color:#94a3b8; font-style:italic;">No course selected.</div>`;
+      if (window.ApprovedSyllabusLoader && typeof window.ApprovedSyllabusLoader.resetModalBox === "function") {
+        window.ApprovedSyllabusLoader.resetModalBox();
+      }
       return;
     }
 
@@ -9452,6 +9524,16 @@
       </div>
       <div style="margin-top:5px; color:#1e40af; font-size:0.75rem;"><strong>Weekly Topics:</strong> ${(course.topics || []).length} topics configured in master catalog.</div>
     `;
+
+    if (window.ApprovedSyllabusLoader && typeof window.ApprovedSyllabusLoader.onModalCourseInput === "function") {
+      const catProg = (modalSelectedPrograms && modalSelectedPrograms.catalog && modalSelectedPrograms.catalog.length === 1)
+        ? modalSelectedPrograms.catalog[0]
+        : "";
+      window.ApprovedSyllabusLoader.onModalCourseInput({
+        courseCode: course.code || "",
+        programCode: catProg
+      });
+    }
   }
 
   async function submitCreateNewSubject() {
@@ -9507,17 +9589,33 @@
       };
     }
 
+    const selectedSourceSyllabusId = (window.ApprovedSyllabusLoader && typeof window.ApprovedSyllabusLoader.getSelectedSourceSyllabusIdForModal === "function")
+      ? window.ApprovedSyllabusLoader.getSelectedSourceSyllabusIdForModal()
+      : "";
+    if (selectedSourceSyllabusId) {
+      payload.source_syllabus_id = selectedSourceSyllabusId;
+    }
+
     try {
+      const postHeaders = { "Content-Type": "application/json" };
+      if (window.CSRF_TOKEN) postHeaders["X-CSRFToken"] = window.CSRF_TOKEN;
       const res = await fetch("/api/courses", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: postHeaders,
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data.error || `Failed to create subject (HTTP ${res.status}).`);
+        return;
+      }
       closeNewSubjectModal();
       await loadCoursesList(data.course.id);
       // Switch to Tab 1 (Syllabus Creator) so user can immediately edit syllabus
       switchTab("tab-syllabus", null);
+      if (window.ApprovedSyllabusLoader && typeof window.ApprovedSyllabusLoader.renderProvenanceBanner === "function" && (data.provenance || (data.drift_advisories && data.drift_advisories.length))) {
+        window.ApprovedSyllabusLoader.renderProvenanceBanner(data.provenance, data.drift_advisories);
+      }
       alert(`✔ Subject '${data.course.course_code} (${data.course.section})' created under ${data.course.semester_ay}!`);
     } catch (e) {
       alert("Failed to create subject: " + e.message);
@@ -19594,6 +19692,10 @@
     if (saveBtn) {
       saveBtn.disabled = isLocked;
       saveBtn.title = isLocked ? "Syllabus is locked while In Review or Approved." : "";
+    }
+
+    if (window.ApprovedSyllabusLoader && typeof window.ApprovedSyllabusLoader.syncToolbarLockState === "function") {
+      window.ApprovedSyllabusLoader.syncToolbarLockState({ isLocked, workflow: currentWorkflow });
     }
   }
 
@@ -34730,6 +34832,7 @@ bindGridKeyboardNavigation(document);
 <script src="/static/grade_outcomes_charts.js"></script>
 <script src="/static/attendance_manager.js"></script>
 <script src="/static/assessment_uploads_manager.js"></script>
+<script src="/static/approved_syllabus_loader.js?v=20270101d"></script>
 <script src="/static/cqi_revisit_manager.js"></script>
 <script src="/static/session_monitor.js"></script>
 <script src="{{ url_for('static', filename='cdio_iga_report.js') }}"></script>

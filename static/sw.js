@@ -1,5 +1,5 @@
 /* USeP CoE OBE Studio — Auth-Safe Service Worker */
-const STATIC_CACHE = 'usep-obe-static-v13';
+const STATIC_CACHE = 'usep-obe-static-v14';
 
 const PRECACHE_ASSETS = [
   '/offline.html',
@@ -16,6 +16,7 @@ const PRECACHE_ASSETS = [
   '/static/cdio_iga_report.js',
   '/static/curriculum_cdio_map.js',
   '/static/iga_cdio_dashboards.js',
+  '/static/approved_syllabus_loader.js',
 ];
 
 const NETWORK_ONLY_PATHS = [

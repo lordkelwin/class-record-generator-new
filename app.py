@@ -2,6 +2,7 @@ import config
 import copy
 import time_utils
 import syllabus_workflow
+import approved_syllabus_loader
 import class_record_workflow
 import clo_report_workflow
 import clo_narrative_engine
@@ -1785,6 +1786,25 @@ def api_create_course():
 
     data = request.get_json(silent=True) or {}
 
+    source_syllabus_id = str(data.get("source_syllabus_id") or "").strip()
+    source_doc = None
+    if source_syllabus_id:
+        if not user:
+            return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+        source_doc = courses_store.find_course(source_syllabus_id)
+        if not source_doc:
+            return _apply_no_store_headers(jsonify({"error": f"Approved syllabus '{source_syllabus_id}' not found."})), 404
+        if not approved_syllabus_loader.is_genuinely_approved_syllabus(source_doc):
+            return _apply_no_store_headers(jsonify({"error": "Selected source syllabus is not approved."})), 400
+        try:
+            approved_syllabus_loader.build_approved_syllabus_preview(
+                user, source_syllabus_id, source_doc=source_doc
+            )
+        except LookupError as exc:
+            return _apply_no_store_headers(jsonify({"error": str(exc)})), 404
+        except PermissionError as exc:
+            return _apply_no_store_headers(jsonify({"error": str(exc)})), 403
+
 
 
 
@@ -1848,6 +1868,18 @@ def api_create_course():
             }
         )
 
+        if source_doc is not None:
+            cloned_doc, drift_advisories = approved_syllabus_loader.clone_approved_syllabus_into_course(
+                user, new_doc, source_doc, confirm_replace_draft=True
+            )
+            saved_doc = courses_store.save_course_doc(cloned_doc) or cloned_doc
+            return _apply_no_store_headers(jsonify({
+                "course": saved_doc,
+                "provenance": saved_doc.get("syllabus_provenance"),
+                "drift_advisories": drift_advisories,
+                "message": f"Subject '{c_code} ({sec})' created under {sem_ay} from approved syllabus."
+            })), 201
+
         return jsonify({
 
             "course": new_doc,
@@ -1907,6 +1939,18 @@ def api_create_course():
         lab_units=data.get("lab_units"),
         schedule=data.get("schedule"),
     )
+
+    if source_doc is not None:
+        cloned_doc, drift_advisories = approved_syllabus_loader.clone_approved_syllabus_into_course(
+            user, doc, source_doc, confirm_replace_draft=True
+        )
+        saved_doc = courses_store.save_course_doc(cloned_doc) or cloned_doc
+        return _apply_no_store_headers(jsonify({
+            "course": saved_doc,
+            "provenance": saved_doc.get("syllabus_provenance"),
+            "drift_advisories": drift_advisories,
+            "message": f"Subject '{c_code} ({sec})' created under {sem_ay} from approved syllabus."
+        })), 201
 
     return jsonify({
 
@@ -2122,6 +2166,118 @@ def api_duplicate_course(course_id):
         "message": f"Duplicated subject for Section '{dup.get('section')}'."
 
     }), 201
+
+
+@app.route("/api/syllabi/approved-candidates", methods=["GET"])
+@faculty_tools_required
+def api_list_approved_syllabus_candidates():
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+
+    course_code = (request.args.get("course_code") or "").strip()
+    program_code = (request.args.get("program_code") or "").strip()
+    exclude_course_id = (request.args.get("exclude_course_id") or "").strip()
+
+    try:
+        candidates = approved_syllabus_loader.list_approved_syllabus_candidates(
+            user,
+            course_code=course_code,
+            program_code=program_code,
+            exclude_course_id=exclude_course_id,
+        )
+    except PermissionError as exc:
+        return _apply_no_store_headers(jsonify({"error": str(exc)})), 403
+
+    return _apply_no_store_headers(jsonify({
+        "success": True,
+        "course_code": course_code,
+        "normalized_code": approved_syllabus_loader.normalize_course_code(course_code),
+        "candidates": candidates,
+        "count": len(candidates),
+    }))
+
+
+@app.route("/api/syllabi/approved-candidates/<source_course_id>/preview", methods=["GET"])
+@faculty_tools_required
+def api_preview_approved_syllabus_candidate(source_course_id):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+
+    try:
+        preview = approved_syllabus_loader.build_approved_syllabus_preview(user, source_course_id)
+    except LookupError as exc:
+        return _apply_no_store_headers(jsonify({"error": str(exc)})), 404
+    except PermissionError as exc:
+        return _apply_no_store_headers(jsonify({"error": str(exc)})), 403
+
+    return _apply_no_store_headers(jsonify({
+        "success": True,
+        "preview": preview,
+    }))
+
+
+@app.route("/api/courses/<target_course_id>/load-approved-syllabus", methods=["POST"])
+@faculty_tools_required
+def api_load_approved_syllabus_into_course(target_course_id):
+    user = current_user()
+    if not user:
+        return _apply_no_store_headers(jsonify({"error": "Authentication required."})), 401
+
+    data = request.get_json(silent=True) or {}
+    source_id = str(data.get("source_syllabus_id") or data.get("source_course_id") or "").strip()
+    if not source_id:
+        return _apply_no_store_headers(jsonify({"error": "source_syllabus_id is required."})), 400
+
+    confirm_raw = data.get("confirm_replace_draft", False)
+    if isinstance(confirm_raw, bool):
+        confirm_replace = confirm_raw
+    else:
+        confirm_replace = str(confirm_raw).strip().lower() in ("1", "true", "yes")
+
+    target_doc = courses_store.find_course(target_course_id)
+    if not target_doc:
+        return _apply_no_store_headers(jsonify({"error": f"Course '{target_course_id}' not found."})), 404
+
+    if not _user_can_edit_course(user, target_doc):
+        return _apply_no_store_headers(jsonify({"error": "Forbidden: you do not own or co-author this course."})), 403
+
+    source_doc = courses_store.find_course(source_id)
+    if not source_doc:
+        return _apply_no_store_headers(jsonify({"error": f"Approved syllabus '{source_id}' not found."})), 404
+
+    try:
+        cloned_doc, drift_advisories = approved_syllabus_loader.clone_approved_syllabus_into_course(
+            user,
+            target_doc,
+            source_doc,
+            confirm_replace_draft=confirm_replace,
+        )
+    except approved_syllabus_loader.SyllabusLockedError as exc:
+        return _apply_no_store_headers(jsonify({"error": str(exc), "locked": True})), 423
+    except approved_syllabus_loader.DraftReplaceConfirmationRequired as exc:
+        return _apply_no_store_headers(jsonify({"error": str(exc), "requires_confirmation": True})), 409
+    except PermissionError as exc:
+        return _apply_no_store_headers(jsonify({"error": str(exc)})), 403
+    except ValueError as exc:
+        return _apply_no_store_headers(jsonify({"error": str(exc)})), 400
+
+    saved_doc = courses_store.save_course_doc(cloned_doc) or cloned_doc
+    passing_pct = float(((cloned_doc.get("blueprint") or {}).get("metadata") or {}).get("passing_percentage") or 75.0)
+    transmutation = build_transmutation_table(passing_pct)
+
+    return _apply_no_store_headers(jsonify({
+        "success": True,
+        "course": saved_doc,
+        "blueprint": saved_doc.get("blueprint"),
+        "workflow": saved_doc.get("workflow"),
+        "class_record_workflow": saved_doc.get("class_record_workflow"),
+        "provenance": saved_doc.get("syllabus_provenance"),
+        "drift_advisories": drift_advisories,
+        "transmutation": transmutation,
+        "message": "Approved syllabus loaded into draft. Review and submit fresh for this term.",
+    }))
 
 
 
