@@ -586,8 +586,8 @@ class TestMetadataSignatoriesAndCoercion(unittest.TestCase):
         )
         xlsx_bytes = excel_generator.generate_class_record_workbook(bp)
         wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
-        # Sheet 1 matches samples/class record.xlsx; Sheet 2 is official FM-USeP-MID-10 CLO Evaluation
-        self.assertEqual(wb.sheetnames, ["EE 211_EE 2A", "CLO Evaluation (FM-USeP-MID-10)"])
+        # 4-sheet workbook: Class Record, CLO Report (FM-USeP-MID-10), CDIO & IGA Report, CQI Plan
+        self.assertEqual(wb.sheetnames, ["EE 211_EE 2A", "CLO Report (FM-USeP-MID-10)", "CDIO & IGA Report", "CQI Plan"])
         ws = wb.active
         self.assertEqual(ws["A7"].value, "EE 211")
         self.assertEqual(ws["A12"].value, "PROGRAM")
@@ -701,16 +701,16 @@ class TestMetadataSignatoriesAndCoercion(unittest.TestCase):
                 )
 
     def test_04_sheet3_clo_cqi_report_includes_ph_dean_and_outcome_summary(self):
-        # Export now includes Sheet 1 (Class Record replica) + Sheet 2 (FM-USeP-MID-10 CLO Evaluation).
+        # Export now includes 4 sheets: Class Record, CLO Report (FM-USeP-MID-10), CDIO & IGA Report, CQI Plan.
         bp = _make_narrow_blueprint(students=[_make_student(i) for i in range(1, 5)])
         xlsx_bytes = excel_generator.generate_class_record_workbook(bp)
         wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
-        self.assertEqual(wb.sheetnames, ["EE 211_EE 2A", "CLO Evaluation (FM-USeP-MID-10)"])
+        self.assertEqual(wb.sheetnames, ["EE 211_EE 2A", "CLO Report (FM-USeP-MID-10)", "CDIO & IGA Report", "CQI Plan"])
         ws_text = "\n".join(_collect_sheet_text(wb.active))
         for lbl in ("Passed", "Failed", "Dropped", "Incomplete", "TOTAL", "CHARITO O. CLARO"):
             self.assertIn(lbl, ws_text, f"Expected '{lbl}' in replicated Class Record sheet")
         self.assertNotIn("JOIE D. CATAYTAY", ws_text)
-        ws2 = wb["CLO Evaluation (FM-USeP-MID-10)"]
+        ws2 = wb["CLO Report (FM-USeP-MID-10)"]
         ws2_text = "\n".join(_collect_sheet_text(ws2))
         self.assertIn("FM-USeP-MID-10", ws2_text)
         self.assertIn("'EE 211_EE 2A'!", ws2_text)

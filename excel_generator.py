@@ -12,7 +12,7 @@ import openpyxl
 from openpyxl.drawing.image import Image as XLImage
 from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, TwoCellAnchor
 from openpyxl.formatting.rule import CellIsRule
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.styles import Alignment, Border, Color, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 import time_utils
@@ -345,11 +345,83 @@ def _parse_numeric_units(raw_units: Any, meta: Any = None):
     return s
 
 
+def _valid_argb_hex(raw_rgb: Any) -> Optional[str]:
+    """Returns normalized 8-char uppercase ARGB hex if valid, else None."""
+    if not isinstance(raw_rgb, str):
+        return None
+    s = raw_rgb.strip().upper()
+    if len(s) == 6 and all(ch in "0123456789ABCDEF" for ch in s):
+        return "FF" + s
+    if len(s) == 8 and all(ch in "0123456789ABCDEF" for ch in s):
+        return s
+    return None
+
+
+def _normalize_color_to_rgb(color_obj: Any, default_rgb: str = "FF000000", *, fallback_on_indexed: bool = True) -> Color:
+    """Normalizes theme/auto/indexed colors to explicit ARGB Color objects."""
+    if color_obj is None:
+        return Color(rgb=default_rgb)
+    ctype = getattr(color_obj, "type", None)
+    if ctype == "rgb":
+        rgb = _valid_argb_hex(getattr(color_obj, "rgb", None))
+        return Color(rgb=rgb or default_rgb)
+    if ctype in ("theme", "auto"):
+        return Color(rgb=default_rgb)
+    if ctype == "indexed":
+        if fallback_on_indexed:
+            return Color(rgb=default_rgb)
+        rgb = _valid_argb_hex(getattr(color_obj, "rgb", None))
+        return Color(rgb=rgb or default_rgb)
+    rgb = _valid_argb_hex(getattr(color_obj, "rgb", None))
+    return Color(rgb=rgb or default_rgb)
+
+
+def _normalize_font(raw_font: Any) -> Font:
+    """Copies Font cleanly with explicit ARGB color (independent of template theme1.xml)."""
+    f = copy.copy(raw_font)
+    f.color = _normalize_color_to_rgb(getattr(raw_font, "color", None), default_rgb="FF000000")
+    return f
+
+
+def _normalize_border(raw_border: Any) -> Border:
+    """Copies Border cleanly, normalizing any themed/auto/indexed side colors to explicit RGB black."""
+    kwargs: Dict[str, Any] = {}
+    for side_name in ("left", "right", "top", "bottom", "diagonal"):
+        side = getattr(raw_border, side_name, None)
+        if side is not None and getattr(side, "style", None):
+            norm_color = _normalize_color_to_rgb(getattr(side, "color", None), default_rgb="FF000000")
+            kwargs[side_name] = Side(border_style=side.style, color=norm_color)
+        else:
+            kwargs[side_name] = Side(border_style=None)
+    for flag in ("diagonalUp", "diagonalDown", "outline"):
+        if getattr(raw_border, flag, None) is not None:
+            kwargs[flag] = getattr(raw_border, flag)
+    return Border(**kwargs)
+
+
+def _normalize_fill(raw_fill: Any) -> PatternFill:
+    """Copies Fill cleanly, ensuring solid fills use explicit ARGB colors."""
+    ftype = getattr(raw_fill, "fill_type", None)
+    if ftype == "solid":
+        fg_src = getattr(raw_fill, "fgColor", None) or getattr(raw_fill, "start_color", None)
+        bg_src = getattr(raw_fill, "bgColor", None) or getattr(raw_fill, "end_color", None)
+        fg_col = _normalize_color_to_rgb(fg_src, default_rgb="FFC0C0C0")
+        bg_type = getattr(bg_src, "type", None) if bg_src is not None else None
+        if bg_type == "rgb" and _valid_argb_hex(getattr(bg_src, "rgb", None)):
+            bg_col = _normalize_color_to_rgb(bg_src, default_rgb=fg_col.rgb)
+        else:
+            bg_col = Color(rgb=fg_col.rgb)
+        return PatternFill(fill_type="solid", start_color=fg_col, end_color=bg_col)
+    if not ftype:
+        return PatternFill(fill_type=None)
+    return copy.copy(raw_fill)
+
+
 def _capture_style(cell) -> Dict[str, Any]:
     return {
-        "font": copy.copy(cell.font),
-        "fill": copy.copy(cell.fill),
-        "border": copy.copy(cell.border),
+        "font": _normalize_font(cell.font),
+        "fill": _normalize_fill(cell.fill),
+        "border": _normalize_border(cell.border),
         "alignment": copy.copy(cell.alignment),
         "number_format": cell.number_format,
     }
@@ -539,7 +611,11 @@ def resolve_class_record_superior_signatory(
     (CLO Evaluation FM-USeP-MID-10) purely from authoritative server-side user
     records and workflow state. Never trusts client-supplied role strings.
     """
-    doc_dict = doc if isinstance(doc, dict) else {}
+    doc_dict = dict(doc) if isinstance(doc, dict) else {}
+    if not doc_dict.get("id") and doc_dict.get("course_id"):
+        doc_dict["id"] = doc_dict["course_id"]
+    elif not doc_dict.get("course_id") and doc_dict.get("id"):
+        doc_dict["course_id"] = doc_dict["id"]
     doc_bp = doc_dict.get("blueprint") if isinstance(doc_dict.get("blueprint"), dict) else {}
     doc_meta = doc_bp.get("metadata") if isinstance(doc_bp.get("metadata"), dict) else {}
 
@@ -845,14 +921,16 @@ def generate_class_record_workbook(
     cr_workflow: Optional[Dict[str, Any]] = None,
 ) -> bytes:
     """
-    Generates a two-sheet USeP College of Engineering OBE Class Record Excel (.xlsx)
-    workbook:
-      - Sheet 1: Class Record replicated directly in memory from the read-only
-        'samples/class record.xlsx' template, preserving exact visual styles, fonts,
-        fills, borders, logos, page setup, live Excel formulas, transmutation lookup
+    Generates a four-sheet USeP College of Engineering OBE Class Record Excel (.xlsx)
+    workbook inside a brand-new clean openpyxl Workbook (zero inherited external links,
+    orphaned dxfs/cellXfs, duplicate sheetView selections, or zero DPI metadata):
+      - Sheet 1: Class Record (styles/logos/layout snapshotted read-only from
+        'samples/class record.xlsx'), with live Excel formulas, transmutation lookup
         table, dynamic footer summaries, and a role-based 2-box signatory block.
-      - Sheet 2: 'CLO Evaluation (FM-USeP-MID-10)' linked via cross-sheet formulas
+      - Sheet 2: 'CLO Report (FM-USeP-MID-10)' linked via cross-sheet formulas
         to Sheet 1 and appended via clo_evaluation_excel_generator.
+      - Sheet 3: 'CDIO & IGA Report' appended via class_record_reports_excel.
+      - Sheet 4: 'CQI Plan' appended via class_record_reports_excel.
     """
     bp_cr_wf = (
         bp.get("_class_record_workflow")
@@ -864,7 +942,11 @@ def generate_class_record_workbook(
     else:
         blueprint = bp
 
-    doc_dict = doc if isinstance(doc, dict) else {}
+    doc_dict = dict(doc) if isinstance(doc, dict) else {}
+    if not doc_dict.get("id") and doc_dict.get("course_id"):
+        doc_dict["id"] = doc_dict["course_id"]
+    elif not doc_dict.get("course_id") and doc_dict.get("id"):
+        doc_dict["course_id"] = doc_dict["id"]
     doc_bp = doc_dict.get("blueprint") if isinstance(doc_dict.get("blueprint"), dict) else {}
     doc_meta = doc_bp.get("metadata") if isinstance(doc_bp.get("metadata"), dict) else {}
     active_cr_wf = (
@@ -925,24 +1007,14 @@ def generate_class_record_workbook(
     lec_lab_val = _resolve_meta("lec_lab", "lec_lab", default="Lecture")
     passing_pct = float(getattr(meta, "passing_percentage", 75.0) or 75.0)
 
-    # 1. Load template strictly read-only into memory
+    # 1. Load template strictly read-only into memory to snapshot styles, banner, heights, logos & orientation
     template_path = resolve_class_record_template_path()
-    wb = openpyxl.load_workbook(template_path, data_only=False)
-    ws = wb.active
+    tpl_wb = openpyxl.load_workbook(template_path, data_only=False)
+    tpl_ws = tpl_wb.active
 
-    # Enforce single-sheet workbook
-    for extra_name in list(wb.sheetnames):
-        if wb[extra_name] is not ws:
-            del wb[extra_name]
-    ws.title = _safe_sheet_name(course_code_val, section_val)
-
-    # Remove stale template defined names referencing external/missing sheets
-    wb.defined_names.clear()
-    wb.calculation.fullCalcOnLoad = True
-
-    # 2. Extract raw logo image bytes BEFORE modifying/clearing worksheet
+    # 2. Extract raw logo image bytes BEFORE closing template
     extracted_images: List[Tuple[bytes, int, int]] = []
-    for im in list(ws._images):
+    for im in list(tpl_ws._images):
         try:
             raw_bytes = im._data()
             w_px = int(im.width) if im.width else 125
@@ -950,27 +1022,32 @@ def generate_class_record_workbook(
             extracted_images.append((raw_bytes, w_px, h_px))
         except Exception:
             pass
-    ws._images = []
 
-    # 3. Snapshot template banner values (rows 1..6) and exact style prototypes
+    # 3. Snapshot template banner values (rows 1..6), heights, normalized styles & orientation
     banner_texts = {
-        1: ws["A1"].value or "REPUBLIC OF THE PHILIPPINES",
-        2: ws["A2"].value or "University of Southeastern Philippines",
-        3: ws["A3"].value or "COLLEGE OF ENGINEERING",
-        4: ws["A4"].value or "Obrero, Davao City 8000",
-        5: ws["A5"].value,
-        6: ws["A6"].value or "CLASS RECORD",
+        1: tpl_ws["A1"].value or "REPUBLIC OF THE PHILIPPINES",
+        2: tpl_ws["A2"].value or "University of Southeastern Philippines",
+        3: tpl_ws["A3"].value or "COLLEGE OF ENGINEERING",
+        4: tpl_ws["A4"].value or "Obrero, Davao City 8000",
+        5: tpl_ws["A5"].value,
+        6: tpl_ws["A6"].value or "CLASS RECORD",
     }
-    banner_heights = {r: (ws.row_dimensions[r].height or (15.0 if r == 2 else 13.8)) for r in range(1, 7)}
-    hdr_row_heights = {r: (ws.row_dimensions[r].height or (13.8 if r <= 8 else 13.2)) for r in range(7, 18)}
-    styles = _snapshot_template_styles(ws)
-    tpl_orientation = ws.page_setup.orientation or ws.ORIENTATION_PORTRAIT
+    banner_heights = {r: (tpl_ws.row_dimensions[r].height or (15.0 if r == 2 else 13.8)) for r in range(1, 7)}
+    hdr_row_heights = {r: (tpl_ws.row_dimensions[r].height or (13.8 if r <= 8 else 13.2)) for r in range(7, 18)}
+    styles = _snapshot_template_styles(tpl_ws)
+    raw_orient = tpl_ws.page_setup.orientation
+    tpl_orientation = raw_orient if raw_orient in ("portrait", "landscape") else "portrait"
+    tpl_wb.close()
 
-    # Capture reusable clean styles cloned from template
-    blank_fill = PatternFill(fill_type=None)
-    blank_border = Border()
-    blank_font = copy.copy(styles["D18"]["font"])
-    blank_align = Alignment()
+    # 4. Rebuild Sheet 1 inside a brand-new, clean Workbook (no external links, no orphaned dxfs/cellXfs, no template view offsets)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = _safe_sheet_name(course_code_val, section_val)
+    wb.calculation.fullCalcOnLoad = True
+    wb._external_links = []
+    wb.defined_names.clear()
+
+    # Capture reusable clean styles cloned from normalized template snapshots
     hdr_gray_fill = copy.copy(styles["A7"]["fill"])
     thin_side = Side(border_style="thin", color="000000")
     grid_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
@@ -992,28 +1069,6 @@ def generate_class_record_workbook(
     f_fail = Font(name=reg_narrow_font.name or "Arial Narrow", size=9, bold=True, color="991B1B")
     f_inc = Font(name=reg_narrow_font.name or "Arial Narrow", size=9, bold=True, color="92400E")
     f_drp = Font(name=reg_narrow_font.name or "Arial Narrow", size=9, bold=True, color="334155")
-
-    # 4. Clear existing merges, conditional formatting, old column widths, and cell content
-    old_max_row = max(ws.max_row, 65)
-    old_max_col = max(ws.max_column, 50)
-    for mr in list(ws.merged_cells.ranges):
-        ws.unmerge_cells(str(mr))
-    ws.conditional_formatting._cf_rules.clear()
-    ws.column_dimensions.clear()
-
-    for rr in range(1, old_max_row + 1):
-        for cc in range(1, old_max_col + 1):
-            c = ws.cell(row=rr, column=cc)
-            if rr >= 7 or cc > 1:
-                c.value = None
-            if rr >= 7:
-                c.fill = copy.copy(blank_fill)
-                c.border = copy.copy(blank_border)
-                c.font = copy.copy(blank_font)
-                c.alignment = copy.copy(blank_align)
-                c.number_format = "General"
-        if rr >= 7:
-            ws.row_dimensions[rr].height = None
 
     # 5. Build Left Metadata Block (A7:C16) and Row 17 (#, ID #, Name)
     ws.merge_cells("A7:B8")
@@ -1845,12 +1900,28 @@ def generate_class_record_workbook(
     ws.column_dimensions["C"].width = 26.21875
 
     ws.freeze_panes = "D17"
-    ws.views.sheetView[0].showGridLines = False
+    sv = ws.views.sheetView[0]
+    sv.showGridLines = False
+    sv.tabSelected = True
+    # Keep at most 1 selection per pane (max 4, ECMA-376 CT_SheetView)
+    seen_panes = set()
+    dedup_sel = []
+    for sel in reversed(list(sv.selection or [])):
+        pkey = getattr(sel, "pane", None) or "__default__"
+        if pkey in seen_panes:
+            continue
+        seen_panes.add(pkey)
+        dedup_sel.append(sel)
+    sv.selection = list(reversed(dedup_sel))[:4]
+
     ws.page_setup.orientation = tpl_orientation
     ws.page_setup.paperSize = 9  # A4
+    ws.page_setup.horizontalDpi = None
+    ws.page_setup.verticalDpi = None
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = 0
+    ws.print_title_rows = "1:17"
     ws.page_margins.left = 0.7
     ws.page_margins.right = 0.7
     ws.page_margins.top = 0.75
@@ -1882,19 +1953,55 @@ def generate_class_record_workbook(
         )
         ws.add_image(xl_img1, anchor1)
 
-    # 15. Append Sheet 2: CLO Evaluation (FM-USeP-MID-10) linked to Sheet 1
+    # 15. Append All 3 Companion Report Worksheets (Total 4 Sheets)
     import clo_evaluation_excel_generator
     clo_evaluation_excel_generator.append_clo_evaluation_worksheet(
         wb,
         blueprint,
         doc=doc_dict,
-        sheet_title="CLO Evaluation (FM-USeP-MID-10)",
+        sheet_title="CLO Report (FM-USeP-MID-10)",
         class_record_sheet_name=ws.title,
         cr_clo_context=cr_clo_context,
         superior_sig=superior_sig,
         cr_workflow=active_cr_wf,
     )
+
+    import class_record_reports_excel
+    class_record_reports_excel.append_cdio_iga_worksheet(
+        wb,
+        blueprint,
+        doc=doc_dict,
+        superior_sig=superior_sig,
+        logos=extracted_images,
+        sheet_title="CDIO & IGA Report",
+    )
+    class_record_reports_excel.append_cqi_plan_worksheet(
+        wb,
+        blueprint,
+        doc=doc_dict,
+        superior_sig=superior_sig,
+        logos=extracted_images,
+        sheet_title="CQI Plan",
+    )
+
+    # 16. Final workbook OOXML hygiene pass before saving
+    wb._external_links = []
     wb.active = 0
+    for idx, sh in enumerate(wb.worksheets):
+        if sh.views.sheetView:
+            sv_i = sh.views.sheetView[0]
+            sv_i.tabSelected = (idx == 0)
+            if len(sv_i.selection or []) > 4:
+                seen_p = set()
+                ds = []
+                for sel in reversed(list(sv_i.selection or [])):
+                    pk = getattr(sel, "pane", None) or "__default__"
+                    if pk not in seen_p:
+                        seen_p.add(pk)
+                        ds.append(sel)
+                sv_i.selection = list(reversed(ds))[:4]
+        sh.page_setup.horizontalDpi = None
+        sh.page_setup.verticalDpi = None
 
     out = io.BytesIO()
     wb.save(out)

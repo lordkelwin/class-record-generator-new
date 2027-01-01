@@ -411,9 +411,9 @@ class TestCsrfReloginAndClassRecordReplica(unittest.TestCase):
             wb_ref = openpyxl.load_workbook(SAMPLE_PATH, data_only=False)
             wb_gen = openpyxl.load_workbook(tmp_out, data_only=False)
 
-            # Two-sheet parity: Sheet 1 Class Record replica + Sheet 2 FM-USeP-MID-10 (NO legacy Setup or CLO & CQI Report sheets!)
-            self.assertEqual(len(wb_gen.sheetnames), 2)
-            self.assertEqual(wb_gen.sheetnames, ["EE 211_EE 2A", "CLO Evaluation (FM-USeP-MID-10)"])
+            # Four-sheet export: Class Record, CLO Report (FM-USeP-MID-10), CDIO & IGA Report, CQI Plan
+            self.assertEqual(len(wb_gen.sheetnames), 4)
+            self.assertEqual(wb_gen.sheetnames, ["EE 211_EE 2A", "CLO Report (FM-USeP-MID-10)", "CDIO & IGA Report", "CQI Plan"])
             self.assertEqual(wb_gen.active.title, "EE 211_EE 2A")
             self.assertNotIn("Setup", wb_gen.sheetnames)
             self.assertNotIn("CLO & CQI Report", wb_gen.sheetnames)

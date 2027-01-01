@@ -24,6 +24,7 @@ Program Structure/
 extracted_curricula/
 samples/*
 !samples/class record.xlsx
+!samples/FM-USeP-MID-10 Course Learning Outcome Evaluation Result.xlsx
 controlled documents/
 CMO-88-s.-2017-BS-Electrical-Engineering.pdf
 *.xlsm

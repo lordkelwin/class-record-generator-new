@@ -405,9 +405,11 @@ class TestCrFa100Mid10AndSignatories(unittest.TestCase):
             xlsx = excel_generator.generate_class_record_workbook(bp)
         wb = openpyxl.load_workbook(io.BytesIO(xlsx), data_only=False)
 
-        self.assertEqual(len(wb.sheetnames), 2)
-        s1_name, s2_name = wb.sheetnames
-        self.assertEqual(s2_name, "CLO Evaluation (FM-USeP-MID-10)")
+        self.assertEqual(len(wb.sheetnames), 4)
+        s1_name, s2_name, s3_name, s4_name = wb.sheetnames
+        self.assertEqual(s2_name, "CLO Report (FM-USeP-MID-10)")
+        self.assertEqual(s3_name, "CDIO & IGA Report")
+        self.assertEqual(s4_name, "CQI Plan")
         self.assertLessEqual(len(s2_name), 31)
         self.assertEqual(wb.active.title, s1_name)
 
@@ -459,7 +461,7 @@ class TestCrFa100Mid10AndSignatories(unittest.TestCase):
             # Case A: Zero enrolled students
             bp_zero = _make_bp(students=[])
             wb_z = openpyxl.load_workbook(io.BytesIO(excel_generator.generate_class_record_workbook(bp_zero)), data_only=False)
-            ws2_z = wb_z["CLO Evaluation (FM-USeP-MID-10)"]
+            ws2_z = wb_z["CLO Report (FM-USeP-MID-10)"]
             _assert_no_overlapping_merges(self, wb_z.worksheets[0])
             _assert_no_overlapping_merges(self, ws2_z)
             for bad in ("#DIV/0!", "#VALUE!", "#REF!", "#NAME?"):
@@ -469,7 +471,7 @@ class TestCrFa100Mid10AndSignatories(unittest.TestCase):
             # Case B: Unmapped CLOs
             bp_unmapped = _make_bp(mapped_clos=False)
             wb_u = openpyxl.load_workbook(io.BytesIO(excel_generator.generate_class_record_workbook(bp_unmapped)), data_only=False)
-            ws2_u = wb_u["CLO Evaluation (FM-USeP-MID-10)"]
+            ws2_u = wb_u["CLO Report (FM-USeP-MID-10)"]
             _assert_no_overlapping_merges(self, wb_u.worksheets[0])
             _assert_no_overlapping_merges(self, ws2_u)
             u_txt = _all_sheet_text(ws2_u)
