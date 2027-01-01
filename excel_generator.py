@@ -919,6 +919,7 @@ def generate_class_record_workbook(
     bp,
     doc: Optional[Dict[str, Any]] = None,
     cr_workflow: Optional[Dict[str, Any]] = None,
+    clo_report_payload: Optional[Dict[str, Any]] = None,
 ) -> bytes:
     """
     Generates a four-sheet USeP College of Engineering OBE Class Record Excel (.xlsx)
@@ -1964,6 +1965,7 @@ def generate_class_record_workbook(
         cr_clo_context=cr_clo_context,
         superior_sig=superior_sig,
         cr_workflow=active_cr_wf,
+        clo_report_payload=clo_report_payload,
     )
 
     import class_record_reports_excel

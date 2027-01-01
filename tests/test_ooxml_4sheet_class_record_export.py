@@ -442,15 +442,22 @@ class TestOOXML4SheetClassRecordExport(unittest.TestCase):
         txt = _sheet_text(ws2)
         for tok in (
             "FM-USeP-MID-10",
-            "COURSE ASSESSMENT PLAN",
-            "COURSE LEARNING OUTCOME EVALUATION RESULT",
+            "SAMPLE COURSE ASSESSMENT PLAN (As declared in the Syllabus)",
+            "SAMPLE COURSE LEARNING OUTCOME EVALUATION RESULT (Based on Class Record)",
             "Written problem-solving rubric for CLO1 (Q1).",
-            "In-app remark for CLO1",
+            "In-app action taken for CLO1.",
+            "In-app action needed for CLO1.",
             "'EE 211_EE 2A'!",
             "IFERROR(",
-            "Gap (%)",
+            "Note: Weigted Average is computed",
+            "Faculty",
+            "Program Head",
+            "Actions Needed:",
         ):
             self.assertIn(tok, txt, f"Sheet 2 missing token: {tok}")
+        # Strict controlled-form guard: NO added custom tables/columns/banners on Sheet 2
+        for forbidden in ("TABLE 3", "Gap (%)", "Weight / Indicator", "No CLO-mapped assessments recorded yet", "Academic Rank:"):
+            self.assertNotIn(forbidden, txt, f"Non-form element leaked onto verbatim Sheet 2: {forbidden}")
 
     def test_03_sheet3_cdio_iga_and_sheet4_cqi_parity_and_fallbacks(self):
         # Populated
@@ -513,8 +520,13 @@ class TestOOXML4SheetClassRecordExport(unittest.TestCase):
                     for ws in wb.worksheets:
                         _assert_no_merge_overlaps(self, ws)
                         stxt = _sheet_text(ws)
-                        self.assertIn(exp_title, stxt, f"Missing '{exp_title}' on {ws.title} for {owner}")
-                        self.assertIn(exp_name, stxt.upper(), f"Missing '{exp_name}' on {ws.title} for {owner}")
+                        if ws.title == "CLO Report (FM-USeP-MID-10)":
+                            # Strict verbatim FM-USeP-MID-10 preserves sample signatory labels
+                            self.assertIn("Faculty", stxt)
+                            self.assertIn("Program Head", stxt)
+                        else:
+                            self.assertIn(exp_title, stxt, f"Missing '{exp_title}' on {ws.title} for {owner}")
+                            self.assertIn(exp_name, stxt.upper(), f"Missing '{exp_name}' on {ws.title} for {owner}")
 
     def test_05_packaging_guards_and_sample_shas_unchanged(self):
         gi = (REPO_ROOT / ".gcloudignore").read_text(encoding="utf-8")
@@ -527,6 +539,126 @@ class TestOOXML4SheetClassRecordExport(unittest.TestCase):
 
         self.assertEqual(hashlib.sha256(SAMPLE_CR.read_bytes()).hexdigest().upper(), SHA_CR)
         self.assertEqual(hashlib.sha256(SAMPLE_MID10.read_bytes()).hexdigest().upper(), SHA_MID10)
+
+
+class TestMid10VerbatimControlledFormDiff(unittest.TestCase):
+    """Direct cell-by-cell diff verifying Sheet 2 is a strict 1:1 replica of samples/FM-USeP-MID-10."""
+
+    def test_01_cell_by_cell_static_boilerplate_styles_and_print_setup(self):
+        import datetime
+
+        bp, doc = _build_full_payload(num_students=6, num_clos=3, with_cqi=True)
+        with mock.patch.object(auth, "_load_users", return_value=_mock_users()), \
+             mock.patch.object(db_persistence, "get_cqi_plan_db", return_value=None), \
+             mock.patch.object(db_persistence, "get_archived_cqi_cycle_by_course_db", return_value=None):
+            xlsx = excel_generator.generate_class_record_workbook(bp, doc=doc)
+        _validate_ooxml_zip(self, xlsx)
+
+        wb_ref = openpyxl.load_workbook(SAMPLE_MID10, data_only=False)
+        ws_ref = wb_ref.active
+        wb_gen = openpyxl.load_workbook(io.BytesIO(xlsx), data_only=False)
+        ws_gen = wb_gen["CLO Report (FM-USeP-MID-10)"]
+
+        # Exact 7-col grid & widths (A..G)
+        self.assertEqual(ws_gen.max_column, 7)
+        for col in ("A", "B", "C", "D", "E", "F", "G"):
+            self.assertAlmostEqual(ws_gen.column_dimensions[col].width, ws_ref.column_dimensions[col].width, places=2)
+
+        # Exact row heights 1..8 & 14..17
+        for r in (1, 2, 3, 4, 5, 6, 7, 8, 14, 15, 16, 17):
+            self.assertAlmostEqual(ws_gen.row_dimensions[r].height, ws_ref.row_dimensions[r].height, places=2, msg=f"Row {r} height")
+
+        # Exact verbatim boilerplate cells
+        for coord in ("B2", "F2", "G2", "F3", "G3", "F4", "G4", "F5", "F6", "G6", "A7",
+                      "A9", "A10", "A11", "A12", "A13", "A15", "A16", "C16",
+                      "A23", "A24", "C24", "A30", "A31", "A33", "D33", "A36", "D36", "A37", "D37"):
+            self.assertEqual(ws_gen[coord].value, ws_ref[coord].value, f"Mismatch at {coord}")
+
+        self.assertEqual(ws_gen["G5"].value, datetime.datetime(2026, 8, 18, 0, 0))
+        self.assertEqual(ws_gen["G5"].number_format, "d mmmm yyyy")
+        self.assertEqual(ws_gen["A31"].font.name, "Lexend")
+        self.assertEqual(ws_gen["A31"].font.size, 9.0)
+        self.assertTrue(str(ws_gen["A39"].value).startswith("Actions Needed:"))
+        self.assertEqual(ws_gen["D39"].value, "Actions Needed:")
+
+        # Exact Gold & Green OBTL fills
+        for coord, exp_rgb in [
+            ("A15", "FFFFFFFF"), ("A16", "FFFFD966"), ("C16", "FFF1C232"), ("A18", "FFFFF2CC"),
+            ("A23", "FFFFFFFF"), ("A24", "FF93C47D"), ("C24", "FF6AA84F"), ("A26", "FFD9EAD3"),
+        ]:
+            self.assertEqual(str(ws_gen[coord].fill.fgColor.rgb).upper(), exp_rgb, f"Fill mismatch at {coord}")
+
+        # Exact 1 USeP seal logo with OneCellAnchor offsets & EMU dimensions
+        self.assertEqual(len(ws_gen._images), 1)
+        a_ref = ws_ref._images[0].anchor
+        a_gen = ws_gen._images[0].anchor
+        self.assertEqual(type(a_gen).__name__, "OneCellAnchor")
+        self.assertEqual((a_gen._from.col, a_gen._from.row, a_gen._from.colOff, a_gen._from.rowOff),
+                         (a_ref._from.col, a_ref._from.row, a_ref._from.colOff, a_ref._from.rowOff))
+        self.assertEqual((a_gen.ext.cx, a_gen.ext.cy), (a_ref.ext.cx, a_ref.ext.cy))
+
+        # Exact Portrait A4 print setup & margins
+        self.assertEqual(ws_gen.page_setup.orientation, "portrait")
+        self.assertEqual(str(ws_gen.page_setup.paperSize), "9")
+        self.assertAlmostEqual(ws_gen.page_margins.left, 0.7, places=2)
+        self.assertAlmostEqual(ws_gen.page_margins.right, 0.7, places=2)
+        self.assertAlmostEqual(ws_gen.page_margins.top, 0.75, places=2)
+        self.assertAlmostEqual(ws_gen.page_margins.bottom, 0.75, places=2)
+        self.assertAlmostEqual(ws_gen.page_margins.header, 0.0, places=2)
+        self.assertAlmostEqual(ws_gen.page_margins.footer, 0.0, places=2)
+
+    def test_02_dynamic_scaling_7_clos_6_assessments_and_zero_student_blank_grid(self):
+        # 7 CLOs + 6 summative assessments
+        bp, doc = _build_full_payload(num_students=6, num_clos=7, with_cqi=True)
+        clo_payload = {
+            "course_assessment_plan": [
+                {"code": f"SA{i}", "component_name": f"Task {i} (16%)", "weight_pct": 16.0, "clo_plans": {f"CLO{k}": f"Plan {i}.{k}" for k in range(1, 8)}}
+                for i in range(1, 7)
+            ],
+            "sa_rows": [
+                {"sa_code": f"SA{i}", "label": f"Task {i} (16%)", "weight_pct": 16.0, "clo_aligned": {f"CLO{k}": True for k in range(1, 8)}}
+                for i in range(1, 7)
+            ],
+            "clo_report": {
+                "remarks_by_clo": {"CLO1": "Synced payload remark"},
+                "actions_needed_by_clo": {"CLO2": "Synced payload action"},
+                "action_taken_by_clo": {},
+                "general_remarks": "",
+            },
+        }
+        with mock.patch.object(auth, "_load_users", return_value=_mock_users()), \
+             mock.patch.object(db_persistence, "get_cqi_plan_db", return_value=None), \
+             mock.patch.object(db_persistence, "get_archived_cqi_cycle_by_course_db", return_value=None):
+            xlsx = excel_generator.generate_class_record_workbook(bp, doc=doc, clo_report_payload=clo_payload)
+        _validate_ooxml_zip(self, xlsx)
+        wb = openpyxl.load_workbook(io.BytesIO(xlsx), data_only=False)
+        ws2 = wb["CLO Report (FM-USeP-MID-10)"]
+        _assert_no_merge_overlaps(self, ws2)
+        self.assertEqual(ws2.max_column, 9)  # 2 label cols + 7 CLO cols (A..I)
+        txt = _sheet_text(ws2)
+        self.assertIn("Synced payload action", txt)
+        self.assertIn("Task 6 (16%)", txt)
+        self.assertIn("CLO7", txt)
+        self.assertIn("Program Head", txt)
+
+        # 0-student / unmapped leaves clean blank controlled grid (no custom notices, no #DIV/0!)
+        bp0, doc0 = _build_full_payload(num_students=0, num_clos=0, with_cqi=False)
+        bp0.metadata.course_assessment_plan = []
+        bp0.categories = []
+        doc0["blueprint"]["metadata"]["course_assessment_plan"] = []
+        doc0["blueprint"]["categories"] = []
+        empty_clo_payload = {"course_assessment_plan": [], "sa_rows": [], "clo_report": {}}
+        with mock.patch.object(auth, "_load_users", return_value=_mock_users()), \
+             mock.patch.object(db_persistence, "get_cqi_plan_db", return_value=None), \
+             mock.patch.object(db_persistence, "get_archived_cqi_cycle_by_course_db", return_value=None):
+            xlsx0 = excel_generator.generate_class_record_workbook(bp0, doc=doc0, clo_report_payload=empty_clo_payload)
+        _validate_ooxml_zip(self, xlsx0)
+        ws2_0 = openpyxl.load_workbook(io.BytesIO(xlsx0), data_only=False)["CLO Report (FM-USeP-MID-10)"]
+        self.assertEqual(ws2_0.max_column, 7)
+        self.assertIsNone(ws2_0["A18"].value)
+        self.assertIsNone(ws2_0["A26"].value)
+        self.assertEqual(ws2_0["A36"].value, "Faculty")
+        self.assertEqual(ws2_0["D36"].value, "Program Head")
 
 
 if __name__ == "__main__":

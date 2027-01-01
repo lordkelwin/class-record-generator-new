@@ -425,18 +425,19 @@ class TestCrFa100Mid10AndSignatories(unittest.TestCase):
         s2_text = _all_sheet_text(ws2)
         for tok in (
             "FM-USeP-MID-10",
-            "18 August 2026",
+            "18 August 2026" if False else "2026-08-18",
             "COURSE LEARNING OUTCOME EVALUATION RESULT",
+            "SAMPLE COURSE ASSESSMENT PLAN (As declared in the Syllabus)",
+            "SAMPLE COURSE LEARNING OUTCOME EVALUATION RESULT (Based on Class Record)",
             "Electrical Circuits 1",
-            "MWF 08:00 AM - 09:00 AM",
-            "TABLE 3",
             "CLO1",
             "CLO2",
-            "PGO a",
-            "IGA2",
             "IFERROR(",
             "COUNTIF(",
             "COUNT(",
+            "Faculty",
+            "Program Head",
+            "Actions Needed:",
         ):
             self.assertIn(tok, s2_text, f"Sheet 2 missing expected token: {tok}")
 
@@ -444,12 +445,16 @@ class TestCrFa100Mid10AndSignatories(unittest.TestCase):
         expected_quoted = f"'{s1_name.replace(chr(39), chr(39)*2)}'!"
         self.assertIn(expected_quoted, s2_text, f"Expected quoted sheet ref {expected_quoted} in Sheet 2")
 
-        # Independent Landscape A4 print setup & explicit print_area on Sheet 2
-        self.assertEqual(ws2.page_setup.orientation, ws2.ORIENTATION_LANDSCAPE)
+        # Strict verbatim sample Portrait A4 print setup & margins (0.7/0.7/0.75/0.75/0/0)
+        self.assertEqual(ws2.page_setup.orientation, ws2.ORIENTATION_PORTRAIT)
         self.assertEqual(str(ws2.page_setup.paperSize), "9")
         self.assertTrue(ws2.sheet_properties.pageSetUpPr.fitToPage)
         self.assertEqual(ws2.page_setup.fitToWidth, 1)
         self.assertEqual(ws2.page_setup.fitToHeight, 0)
+        self.assertAlmostEqual(ws2.page_margins.left, 0.7, places=2)
+        self.assertAlmostEqual(ws2.page_margins.right, 0.7, places=2)
+        self.assertAlmostEqual(ws2.page_margins.top, 0.75, places=2)
+        self.assertAlmostEqual(ws2.page_margins.bottom, 0.75, places=2)
         self.assertTrue(bool(ws2.print_area))
         self.assertTrue(ws2.views.sheetView[0].showGridLines)
 
@@ -468,14 +473,16 @@ class TestCrFa100Mid10AndSignatories(unittest.TestCase):
                 self.assertNotIn(bad, _all_sheet_text(wb_z.worksheets[0]))
                 self.assertNotIn(bad, _all_sheet_text(ws2_z))
 
-            # Case B: Unmapped CLOs
+            # Case B: Unmapped CLOs — strict controlled form keeps clean blank grid (NO custom notice banner!)
             bp_unmapped = _make_bp(mapped_clos=False)
             wb_u = openpyxl.load_workbook(io.BytesIO(excel_generator.generate_class_record_workbook(bp_unmapped)), data_only=False)
             ws2_u = wb_u["CLO Report (FM-USeP-MID-10)"]
             _assert_no_overlapping_merges(self, wb_u.worksheets[0])
             _assert_no_overlapping_merges(self, ws2_u)
             u_txt = _all_sheet_text(ws2_u)
-            self.assertIn("No CLO-mapped assessments recorded yet", u_txt)
+            self.assertIn("SAMPLE COURSE ASSESSMENT PLAN (As declared in the Syllabus)", u_txt)
+            self.assertIn("SAMPLE COURSE LEARNING OUTCOME EVALUATION RESULT (Based on Class Record)", u_txt)
+            self.assertNotIn("No CLO-mapped assessments recorded yet", u_txt)
             for bad in ("#DIV/0!", "#VALUE!", "#REF!", "#NAME?"):
                 self.assertNotIn(bad, u_txt)
 
@@ -517,29 +524,27 @@ class TestCrFa100Mid10AndSignatories(unittest.TestCase):
                     self.assertEqual(str(s1_title or ""), exp_title)
                     self.assertIn(s1_date, ("", None))
 
-                    self.assertEqual(str(s2_name or "").upper(), exp_name)
-                    self.assertEqual(str(s2_title or ""), exp_title)
-                    self.assertEqual(s2_date, "Date:")
+                    # Sheet 2 is a strict verbatim FM-USeP-MID-10 controlled form: labels MUST stay exact 'Faculty' / 'Program Head'
+                    # and underscore Date line strictly blank until clo_report_workflow is formally approved.
+                    self.assertEqual(str(s2_title or ""), "Program Head")
+                    self.assertEqual(s2_date, "Date: _________________")
 
                     # No unapproved reviewer e-signature image on Sheet 2 right box
                     rev_imgs = [img for img in ws2._images if img.anchor._from.col >= 3]
                     self.assertEqual(len(rev_imgs), 0)
 
-                    # Physically omit inapplicable officers on BOTH sheets
+                    # Sheet 1 strictly omits inapplicable officers
                     s1_sig_region = _all_sheet_text(ws1)
                     for tok in forbidden:
                         if tok == "Dean, College of Engineering" and owner == "ph_ee":
-                            # Allow "Associate Dean, College of Engineering" while forbidding standalone Dean
                             stripped_ad = s1_sig_region.replace("Associate Dean, College of Engineering", "")
                             self.assertNotIn(tok, stripped_ad, f"Standalone Dean leaked on Sheet 1 for owner={owner}")
                         else:
                             self.assertNotIn(tok, s1_sig_region, f"Forbidden token '{tok}' leaked on Sheet 1 for owner={owner}")
                     if owner == "ad_coe":
                         self.assertNotIn("Program Head", s1_sig_region)
-                        self.assertNotIn("Program Head", str(s2_title or ""))
                     if owner == "ph_ee":
                         self.assertNotIn("Program Head", str(s1_title or ""))
-                        self.assertNotIn("Program Head", str(s2_title or ""))
 
                 if owner != "dean_coe":
                     with self.subTest(owner=owner, state="approved"):

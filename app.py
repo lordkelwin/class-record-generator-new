@@ -1517,13 +1517,48 @@ def api_export_excel():
         if cr_wf_for_export is not None:
             setattr(bp, "_class_record_workflow", cr_wf_for_export)
 
+        clo_report_payload = None
+        try:
+            doc_for_clo = copy.deepcopy(doc) if isinstance(doc, dict) else {}
+            orig_doc_bp = doc_for_clo.get("blueprint") if isinstance(doc_for_clo.get("blueprint"), dict) else {}
+            clo_bp = copy.deepcopy(hydrated_bp) if isinstance(hydrated_bp, dict) else {}
+            for key in ("clo_report", "course_outcomes", "categories", "students", "rubrics"):
+                if not clo_bp.get(key) and orig_doc_bp.get(key):
+                    clo_bp[key] = copy.deepcopy(orig_doc_bp[key])
+            orig_doc_meta = orig_doc_bp.get("metadata") if isinstance(orig_doc_bp.get("metadata"), dict) else {}
+            if orig_doc_meta:
+                clo_meta = clo_bp.get("metadata")
+                if not isinstance(clo_meta, dict):
+                    clo_meta = {}
+                    clo_bp["metadata"] = clo_meta
+                for mkey in ("course_assessment_plan", "syllabus_assessment_activities"):
+                    if not clo_meta.get(mkey) and orig_doc_meta.get(mkey):
+                        clo_meta[mkey] = copy.deepcopy(orig_doc_meta[mkey])
+            doc_for_clo["blueprint"] = clo_bp
+            clo_report_payload = _build_synced_clo_report_payload(
+                doc_for_clo,
+                force_sync=False,
+                regenerate_narratives=False,
+                use_ai=False,
+            )
+        except Exception as exc:
+            app.logger.debug(
+                "Skipping synced CLO report payload during export [error_id=%s]: %s",
+                error_id,
+                exc,
+            )
+            clo_report_payload = None
+
         gen_params = inspect.signature(generate_class_record_workbook).parameters
-        if "cr_workflow" in gen_params:
-            xlsx_bytes = generate_class_record_workbook(bp, doc=doc, cr_workflow=cr_wf_for_export)
-        elif "doc" in gen_params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in gen_params.values()):
-            xlsx_bytes = generate_class_record_workbook(bp, doc=doc)
-        else:
-            xlsx_bytes = generate_class_record_workbook(bp)
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in gen_params.values())
+        gen_kwargs: Dict[str, Any] = {}
+        if "doc" in gen_params or has_varkw:
+            gen_kwargs["doc"] = doc
+        if "cr_workflow" in gen_params or has_varkw:
+            gen_kwargs["cr_workflow"] = cr_wf_for_export
+        if "clo_report_payload" in gen_params or has_varkw:
+            gen_kwargs["clo_report_payload"] = clo_report_payload
+        xlsx_bytes = generate_class_record_workbook(bp, **gen_kwargs)
     except FileNotFoundError:
         app.logger.exception(
             "Class Record export failed [error_id=%s] missing template course_id=%s",
